@@ -103,10 +103,60 @@ export interface ForgeCore {
     profiles?: ProfilesApi;
     /** About and updates: rpf's update check and `rpf update` (forge-core/update, rpforge/src/commands/update.ts). */
     update?: UpdateApi;
+    /** The new-project wizard (rpforge/src/commands/forge-create.ts): rpf init's and rpf pull's steps. */
+    create?: CreateApi;
     /** How to run `rpf mcp` for a project (the CLI's own entry, so the same tools and gates apply). */
     mcpCommand(): McpCommand;
     /** The bundled `react-portal` skill text (forge-core/guides), one source with the CLI skills and MCP resources. */
     agentGuide(): string;
+}
+
+/** The local extras the wizard offers (rpf init's "Also write"). */
+export interface CreateExtras {
+    prettierrc: boolean;
+    gitignore: boolean;
+    readme: boolean;
+    skills: boolean;
+    git: boolean;
+}
+
+/**
+ * The new-project wizard's instance side (design §3.2), the same functions `rpf init` and `rpf pull` use. Errors carry
+ * a `code` (no_profile, forge_mcp_disabled, forbidden, incompatible, helper_missing, no_apps, bad_answers,
+ * folder_not_empty, …). Only `create` writes to the instance, and only the approved plan.
+ */
+export interface CreateApi {
+    preflight(profile: string): Promise<Record<string, any>>;
+    updateSets(profile: string, appId: string): Promise<any[]>;
+    portals(profile: string): Promise<any[]>;
+    portal(profile: string, ref: string): Promise<Record<string, any>>;
+    themes(profile: string): Promise<any[]>;
+    layouts(profile: string): Promise<any[]>;
+    slugAvailable(profile: string, slug: string): Promise<Record<string, any>>;
+    /** A brand color's theme tokens and the contrast pairs below target (local). */
+    brandTheme(theme: Record<string, any>): Promise<{ tokens?: Record<string, any>; contrast: string[] }>;
+    /** Whether a folder is empty or new, and whether its parent is inside a git repository. */
+    defaults(folder: string): { empty: boolean; inRepo: boolean };
+    slugFromName(name: string): string;
+    /** The dry run: plan, hash, counts, the update set plan, local steps. Writes nothing. */
+    plan(
+        profile: string,
+        answers: Record<string, any>,
+        o: { folder: string; extras: CreateExtras }
+    ): Promise<Record<string, any>>;
+    /** Runs the approved plan, then pulls; a failed pull comes back as `pullError` (the draft exists). */
+    create(
+        profile: string,
+        answers: Record<string, any>,
+        o: { folder: string; extras: CreateExtras; planHash: string; requestId?: string },
+        step: (line: string) => void
+    ): Promise<Record<string, any>>;
+    /** Pulls an existing portal into an empty folder (the Pull start; Retry pull). */
+    pull(
+        profile: string,
+        o: { portal: string; folder: string; updateSet: string; extras: CreateExtras; retry?: boolean },
+        step: (line: string) => void
+    ): Promise<Record<string, any>>;
 }
 
 /** What Settings › About and updates knows about rpf's own version. */

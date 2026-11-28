@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { WelcomeHint } from './welcome';
 import { useQuery } from '@tanstack/react-query';
 import { useTRPC } from '@/lib/trpc';
 import { useUi } from '@/lib/ui-state';
@@ -51,6 +52,7 @@ function DraftHero({ projectId, name }: { projectId: string; name: string }) {
             <div className="flex min-h-0 flex-1 flex-col px-3 sm:px-12">
                 <div className="shrink-0" style={{ flexBasis: 'max(0px, calc(50% - 5rem))' }} />
                 <div className="mx-auto flex w-full max-w-5xl flex-col items-center pb-4">
+                    <WelcomeHint />
                     <h1 className="text-center text-2xl font-normal tracking-tight text-foreground sm:text-3xl">
                         What should we build in <span className="font-medium">{name || '…'}</span>?
                     </h1>

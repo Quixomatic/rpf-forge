@@ -11,6 +11,7 @@ import type { EventBus } from './events.ts';
 import type { SettingsStore } from './settings.ts';
 import type { Store } from './store.ts';
 import type { ClaudeProvider } from './claude/provider.ts';
+import type { CreateManager } from './create.ts';
 
 /** Everything a request handler needs: one instance per `rpf forge` run. */
 export interface ForgeContext {
@@ -44,6 +45,8 @@ export interface ForgeContext {
     logins: Map<string, { id: string; profile: string; url: string }>;
     /** The Claude provider (Agent SDK): status probe, turns, parked approvals. */
     claude: ClaudeProvider;
+    /** The new-project wizard's runs (create + pull, pull, retry). */
+    create: CreateManager;
     /** The built client folder; its parent holds THIRD_PARTY_NOTICES.txt (Settings › Open-source licenses). */
     appDir: string;
     /** Forge's own origin (http://127.0.0.1:<port>), known once listening; dev servers allow it to frame them. */

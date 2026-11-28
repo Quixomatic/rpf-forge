@@ -1199,7 +1199,7 @@ function PriceRow({
 }
 
 /** The Add provider dialog: Provider → Identity → Config (the reference app's steps and validation). */
-function AddProviderDialog({
+export function AddProviderDialog({
     open,
     onOpenChange,
     existing,

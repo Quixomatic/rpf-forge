@@ -27,6 +27,8 @@ import { ProjectPage } from './pages/project';
 import { SettingsModal } from './pages/settings';
 import { UsageModal } from './pages/usage';
 import { useOpenSettings } from './lib/settings-nav';
+import { NewProjectDialog } from './components/new-project';
+import { WelcomePage } from './pages/welcome';
 
 /**
  * The Forge client: routes `/`, `/p/<project>`, `/p/<project>/c/<chat>`, `/settings/<section>` (design §2 deep
@@ -102,6 +104,23 @@ function useShortcuts(overrides: KeyOverrides) {
     }, [nav, router, openSettings]);
 }
 
+/**
+ * The first-run gate (the reference app's FirstRunGate, design §17): with no finished onboarding, no connection and
+ * no project, the first visit goes to /welcome once. The page itself stamps forge.json when it finishes or is skipped.
+ */
+function useFirstRunGate() {
+    const trpc = useTRPC();
+    const nav = useNavigate();
+    const path = useRouterState({ select: (s) => s.location.pathname });
+    const ctxQ = useQuery(trpc.wizard.context.queryOptions()) as unknown as { data?: { firstRun: boolean } };
+    const sent = React.useRef(false);
+    React.useEffect(() => {
+        if (sent.current || !ctxQ.data?.firstRun || path === '/welcome') return;
+        sent.current = true;
+        nav({ to: '/welcome' });
+    }, [ctxQ.data?.firstRun, path, nav]);
+}
+
 /** The shell: sidebar + the routed page. */
 function Shell() {
     const ui = useUi();
@@ -110,7 +129,9 @@ function Shell() {
     const settings = useQuery(trpc.settings.get.queryOptions());
     const search = useSearch({ strict: false }) as { settings?: string };
     const openSettings = useOpenSettings();
+    const onWelcome = useRouterState({ select: (st) => st.location.pathname }) === '/welcome';
     useShortcuts(((settings.data as any)?.keybindings || []) as KeyOverrides);
+    useFirstRunGate();
     // Settings › Diffs colors: one attribute on <html> switches the diff tokens (styles.css).
     const diffColors = (settings.data as any)?.diffs?.colors || 'red-green';
     React.useEffect(() => {
@@ -118,10 +139,11 @@ function Shell() {
     }, [diffColors]);
     return (
         <div className="flex h-full overflow-hidden">
-            {ui.sidebarOpen && <Sidebar />}
+            {ui.sidebarOpen && !onWelcome && <Sidebar />}
             <main className="flex min-w-0 flex-1 bg-background">
                 <Outlet />
             </main>
+            <NewProjectDialog />
             {search.settings === 'usage' ? (
                 <UsageModal onClose={() => openSettings(null)} />
             ) : (
@@ -161,6 +183,7 @@ const chat = createRoute({
     },
 });
 // Deep link: /settings/<section> opens the Settings modal over the projects home.
+const welcome = createRoute({ getParentRoute: () => root, path: '/welcome', component: WelcomePage });
 const settings = createRoute({
     getParentRoute: () => root,
     path: '/settings/$section',
@@ -169,7 +192,7 @@ const settings = createRoute({
     },
 });
 
-const router = createRouter({ routeTree: root.addChildren([index, project, chat, settings]) });
+const router = createRouter({ routeTree: root.addChildren([index, welcome, project, chat, settings]) });
 
 declare module '@tanstack/react-router' {
     interface Register {

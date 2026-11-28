@@ -4,6 +4,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { FolderIcon, FolderOpenIcon, FolderPlusIcon, XIcon } from 'lucide-react';
 import { useTRPC, type ProjectRow } from '@/lib/trpc';
 import { cn, relTime } from '@/lib/utils';
+import { setUi } from '@/lib/ui-state';
 import { devDot } from '@/components/workspace-bar';
 import { useOpenProject } from '@/components/sidebar';
 import { Button } from '@/components/ui/button';
@@ -11,8 +12,8 @@ import { Badge } from '@/components/ui/primitives';
 import { Empty } from '@/components/empty';
 
 /**
- * The projects home (design §3.1): every known project with its state, and "Open folder" by path. (The full
- * table with instance, app, update set and git columns, and the New project wizard, come in F1 and F7.)
+ * The projects home (design §3.1): every known project with its state, "Open folder" by path, and New (the
+ * new-project wizard, components/new-project.tsx).
  */
 export function HomePage() {
     const trpc = useTRPC();
@@ -51,7 +52,7 @@ export function HomePage() {
                         <Button type="submit" disabled={!path.trim() || open.isPending}>
                             Open folder
                         </Button>
-                        <Button variant="outline" disabled title="The New project wizard comes in F7">
+                        <Button variant="outline" onClick={() => setUi({ newProject: 'choose' })}>
                             <FolderPlusIcon /> New
                         </Button>
                     </form>
@@ -59,10 +60,21 @@ export function HomePage() {
 
                     {projects.data && projects.data.length === 0 ? (
                         <div className="h-72 rounded-xl border border-dashed">
-                            <Empty icon={FolderIcon} title="Open your first project">
-                                A project is a workspace folder (one with forge.workspace.json), or any folder you want
-                                to work in. Run <code className="font-mono">rpf forge</code> inside one to open it
-                                directly.
+                            <Empty icon={FolderIcon} title="Create your first project">
+                                Start a new portal, pull an existing one, or copy one, all from the New button. A folder
+                                with forge.workspace.json opens with Open folder, or run{' '}
+                                <code className="font-mono">rpf forge</code> inside it.
+                                <div className="mt-4 flex justify-center gap-2">
+                                    <Button size="sm" onClick={() => setUi({ newProject: 'new' })}>
+                                        New portal
+                                    </Button>
+                                    <Button size="sm" variant="outline" onClick={() => setUi({ newProject: 'pull' })}>
+                                        Pull a portal
+                                    </Button>
+                                    <Button size="sm" variant="outline" onClick={() => setUi({ newProject: 'copy' })}>
+                                        Copy a portal
+                                    </Button>
+                                </div>
                             </Empty>
                         </div>
                     ) : (

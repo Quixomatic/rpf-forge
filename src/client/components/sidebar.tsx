@@ -109,13 +109,15 @@ export function Sidebar() {
                         </MenuItem>
                     </MenuContent>
                 </MenuRoot>
-                <Tip label="Open a project">
-                    <Link
-                        to="/"
+                <Tip label="New project">
+                    <button
+                        type="button"
+                        aria-label="New project"
+                        onClick={() => setUi({ newProject: 'choose' })}
                         className="inline-flex size-7 items-center justify-center rounded-md text-sidebar-icon hover:bg-sidebar-row-hover hover:text-sidebar-foreground"
                     >
                         <FolderPlusIcon className="size-4" />
-                    </Link>
+                    </button>
                 </Tip>
                 <NewChatButton projectId={params.projectId} />
             </div>
@@ -131,12 +133,13 @@ export function Sidebar() {
                             <div className="py-6 text-center text-xs text-muted-foreground/60">
                                 No projects yet
                                 <div className="mt-2">
-                                    <Link
-                                        to="/"
+                                    <button
+                                        type="button"
+                                        onClick={() => setUi({ newProject: 'choose' })}
                                         className="inline-flex items-center gap-1 rounded-md border border-sidebar-border px-2 py-1 text-2xs text-sidebar-muted-foreground hover:text-sidebar-foreground"
                                     >
-                                        <FolderPlusIcon className="size-3" /> Open a project
-                                    </Link>
+                                        <FolderPlusIcon className="size-3" /> New project
+                                    </button>
                                 </div>
                             </div>
                         )}

@@ -414,7 +414,7 @@ function SignInWait({ login }: { login: Login }) {
 }
 
 /** Add or edit a profile: every CLI sign-in kind, secrets write-only. */
-function ProfileForm({
+export function ProfileForm({
     profile,
     kinds,
     kindSecrets,

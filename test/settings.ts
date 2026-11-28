@@ -504,7 +504,7 @@ try {
             n.entries[0].text === 'MIT License text'
     );
     const parsed = parseNotices(readFileSync(join(TMP, 'THIRD_PARTY_NOTICES.txt'), 'utf8'));
-    ok('licenses: npm links', parsed.entries[0].sourceUrl === 'https://www.npmjs.com/package/alpha');
+    ok('licenses: npm links', parsed.entries[0]?.sourceUrl === 'https://www.npmjs.com/package/alpha');
     await trpc('settings.setOnboarded', { done: true }, true);
     ok('onboarding: completed stamp', !!(await trpc('settings.get')).onboarding.completedAt);
 } catch (e) {

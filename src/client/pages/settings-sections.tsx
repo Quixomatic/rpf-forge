@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { useRouterState } from '@tanstack/react-router';
+import { useNavigate, useRouterState } from '@tanstack/react-router';
 import {
     ArrowLeftIcon,
     ChevronRightIcon,
@@ -670,6 +670,8 @@ export function AboutSettings() {
     const meta = useQuery(trpc.meta.queryOptions());
     const upd = useQuery(trpc.about.update.queryOptions());
     const check = useMutation(trpc.about.checkUpdate.mutationOptions());
+    const onboard = useMutation(trpc.settings.setOnboarded.mutationOptions());
+    const nav = useNavigate();
     const [copied, setCopied] = React.useState(false);
     const version = meta.data?.version || '';
     const st = check.data || upd.data;
@@ -733,6 +735,23 @@ export function AboutSettings() {
                             )}
                         </Button>
                     }
+                </SettingsRow>
+                <SettingsRow
+                    title="Welcome page"
+                    description="See your instances and AI providers, and start a first project."
+                >
+                    <Button
+                        size="sm"
+                        variant="outline"
+                        onClick={() =>
+                            onboard.mutate(
+                                { done: false },
+                                { onSuccess: () => nav({ to: '/welcome', search: {} as any }) }
+                            )
+                        }
+                    >
+                        Open
+                    </Button>
                 </SettingsRow>
             </SettingsSection>
             <SettingsSection title="Legal">

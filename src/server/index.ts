@@ -15,6 +15,8 @@ import { Ledger } from './ledger.ts';
 import { FileWatchers } from './diffs.ts';
 import { PushManager } from './push.ts';
 import { mockWorkspaceEngine } from './mock-engine.ts';
+import { mockCreateEngine } from './mock-create.ts';
+import { CreateManager } from './create.ts';
 import { WebSocketServer } from 'ws';
 import { CSRF_COOKIE, RUN_COOKIE, cookie, safeEqual } from './security.ts';
 import { newKeys, type Keys } from './security.ts';
@@ -84,6 +86,7 @@ export async function startForge(o: ForgeOptions): Promise<ForgeServer> {
         claude: null as unknown as ClaudeProvider,
         origin: () => `http://127.0.0.1:${bound}`,
         appDir: o.appDir,
+        create: null as unknown as CreateManager,
     };
     ctx.dev = new DevManager(ctx);
     ctx.browsers = new BrowserManager(ctx);
@@ -93,9 +96,12 @@ export async function startForge(o: ForgeOptions): Promise<ForgeServer> {
     ctx.watch = new FileWatchers(ctx);
     ctx.push = new PushManager(ctx);
     ctx.claude = new ClaudeProvider(ctx);
+    ctx.create = new CreateManager(ctx);
     // The replay workspace engine (development only): the push UI without an instance.
     if (o.devMock && process.env.FORGE_DEV_MOCK_PUSH === '1')
         ctx.core = { ...ctx.core, workspace: mockWorkspaceEngine() };
+    // The scripted new-project engine (development only): the wizard without instance writes.
+    if (o.devMock && process.env.FORGE_DEV_MOCK_CREATE === '1') ctx.core = { ...ctx.core, create: mockCreateEngine() };
     let projectId: string | undefined;
     if (o.open) projectId = ctx.store.openProject(o.open).id;
 

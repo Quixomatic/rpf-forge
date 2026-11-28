@@ -61,6 +61,9 @@ export function useLiveEvents(): void {
                         qc.invalidateQueries({ queryKey: trpc.models.queryKey() });
                         qc.invalidateQueries({ queryKey: trpc.meta.queryKey() });
                         break;
+                    case 'create':
+                        qc.invalidateQueries({ queryKey: trpc.wizard.job.queryKey({ id: e.id }) });
+                        break;
                     case 'update':
                         qc.invalidateQueries({ queryKey: trpc.about.update.queryKey() });
                         // The updater's output goes to Settings > Updates (it listens for this DOM event).

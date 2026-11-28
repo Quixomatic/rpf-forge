@@ -16,6 +16,7 @@ import { existsSync, mkdirSync, readFileSync, statSync, unlinkSync, writeFileSyn
 import { homedir } from 'node:os';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { readNotices } from './notices.ts';
+import { codedMessage, userFolder } from './create.ts';
 
 /**
  * The app API (design §1b): tRPC v11 over fetch, served under /api/trpc, with one SSE subscription (`events`) for
@@ -66,6 +67,24 @@ function efforts(kind: string) {
     return kind === 'claude-subscription' ? CLAUDE_EFFORTS : [];
 }
 
+/** The wizard's extras (rpf init's "Also write"). */
+const Extras = z.object({
+    prettierrc: z.boolean(),
+    gitignore: z.boolean(),
+    readme: z.boolean(),
+    skills: z.boolean(),
+    git: z.boolean(),
+});
+
+/** Runs a create API call, turning its coded refusals into PRECONDITION_FAILED with "<code>: <message>". */
+async function created<T>(fn: () => Promise<T>): Promise<T> {
+    try {
+        return await fn();
+    } catch (e) {
+        throw new TRPCError({ code: 'PRECONDITION_FAILED', message: codedMessage(e) });
+    }
+}
+
 /** The folder new projects go in: the user's setting (`~` expanded), else `~/rpf-projects`. */
 export function projectsHome(ctx: ForgeContext): string {
     const v = ctx.settings.read().projectsHome;
@@ -87,6 +106,145 @@ export const router = t.router({
         keyStore: ctx.core.secrets ? ctx.core.secrets.describe() : null,
         projectsHome: projectsHome(ctx),
     })),
+
+    /**
+     * The new-project wizard (design §3.2) and first-run onboarding (§17): rpf init's and rpf pull's steps through
+     * the injected core. Everything but `run` and `pull` only reads; `run` executes the plan the user reviewed.
+     */
+    wizard: t.router({
+        /** What the wizard and the welcome page start from: whether creating works here, the projects folder. */
+        context: proc.query(({ ctx }) => {
+            const s = ctx.settings.read();
+            return {
+                available: !!ctx.core.create,
+                projectsHome: projectsHome(ctx),
+                onboarded: !!s.onboarding.completedAt,
+                firstRun:
+                    !s.onboarding.completedAt &&
+                    !s.connections.some((c) => c.kind !== 'mock') &&
+                    !ctx.store.projects().length,
+            };
+        }),
+        preflight: proc
+            .input(z.object({ profile: z.string() }))
+            .query(({ ctx, input }) => created(() => ctx.create.api().preflight(input.profile))),
+        updateSets: proc
+            .input(z.object({ profile: z.string(), appId: z.string() }))
+            .query(({ ctx, input }) => created(() => ctx.create.api().updateSets(input.profile, input.appId))),
+        portals: proc
+            .input(z.object({ profile: z.string() }))
+            .query(({ ctx, input }) => created(() => ctx.create.api().portals(input.profile))),
+        portal: proc
+            .input(z.object({ profile: z.string(), ref: z.string() }))
+            .query(({ ctx, input }) => created(() => ctx.create.api().portal(input.profile, input.ref))),
+        themes: proc
+            .input(z.object({ profile: z.string() }))
+            .query(({ ctx, input }) => created(() => ctx.create.api().themes(input.profile))),
+        layouts: proc
+            .input(z.object({ profile: z.string() }))
+            .query(({ ctx, input }) => created(() => ctx.create.api().layouts(input.profile))),
+        /** The live slug check (step 4). */
+        slug: proc
+            .input(z.object({ profile: z.string(), slug: z.string().max(60) }))
+            .query(({ ctx, input }) => created(() => ctx.create.api().slugAvailable(input.profile, input.slug))),
+        /** A brand color's tokens and contrast report (local; the theme preview). */
+        brandTheme: proc
+            .input(
+                z.object({
+                    color: z.string().max(60),
+                    tint: z.enum(['neutral', 'tinted']).optional(),
+                    contrast: z.enum(['AA', 'AAA']).optional(),
+                })
+            )
+            .query(({ ctx, input }) => created(() => ctx.create.api().brandTheme(input))),
+        /** The folder a slug would get (the projects folder) and whether a folder is free (step 6). */
+        folder: proc
+            .input(z.object({ path: z.string().max(1000).optional(), slug: z.string().max(60).optional() }))
+            .query(({ ctx, input }) =>
+                created(async () => {
+                    const folder = input.path
+                        ? userFolder(input.path)
+                        : join(projectsHome(ctx), input.slug || 'portal');
+                    return { folder, ...ctx.create.api().defaults(folder) };
+                })
+            ),
+        /** Step 7: the instance's dry run and its hash (writes nothing). */
+        plan: proc
+            .input(
+                z.object({
+                    profile: z.string(),
+                    answers: z.record(z.string(), z.any()),
+                    folder: z.string(),
+                    extras: Extras,
+                })
+            )
+            .mutation(({ ctx, input }) =>
+                created(() =>
+                    ctx.create
+                        .api()
+                        .plan(input.profile, input.answers, { folder: userFolder(input.folder), extras: input.extras })
+                )
+            ),
+        /** "Create and open": runs exactly the reviewed plan (its hash; the instance refuses a changed plan). */
+        run: proc
+            .input(
+                z.object({
+                    profile: z.string(),
+                    answers: z.record(z.string(), z.any()),
+                    folder: z.string(),
+                    extras: Extras,
+                    planHash: z.string().min(8),
+                    requestId: z.string().max(80).optional(),
+                })
+            )
+            .mutation(({ ctx, input }) =>
+                created(async () => {
+                    const job = ctx.create.startCreate(input.profile, input.answers, {
+                        folder: userFolder(input.folder),
+                        extras: input.extras,
+                        planHash: input.planHash,
+                        requestId: input.requestId,
+                    });
+                    return { jobId: job.id };
+                })
+            ),
+        /** The Pull start: an existing portal into an empty folder (instance reads only). */
+        pull: proc
+            .input(
+                z.object({
+                    profile: z.string(),
+                    portal: z.string(),
+                    folder: z.string(),
+                    updateSet: z.string(),
+                    extras: Extras,
+                })
+            )
+            .mutation(({ ctx, input }) =>
+                created(async () => {
+                    const job = ctx.create.startPull(input.profile, { ...input, folder: userFolder(input.folder) });
+                    return { jobId: job.id };
+                })
+            ),
+        /** "Retry pull" after a create whose pull failed. */
+        retryPull: proc.input(z.object({ jobId: z.string() })).mutation(({ ctx, input }) =>
+            created(async () => {
+                const job = ctx.create.jobs.get(input.jobId);
+                if (!job || job.state !== 'pull_failed' || !job.portal || !job.updateSet)
+                    throw Object.assign(new Error('Nothing to retry for this run'), { code: 'bad_answers' });
+                ctx.create.startPull(
+                    job.profile,
+                    { portal: job.portal, folder: job.folder, updateSet: job.updateSet, extras: job.extras },
+                    job
+                );
+                return { jobId: job.id };
+            })
+        ),
+        job: proc.input(z.object({ id: z.string() })).query(({ ctx, input }) => {
+            const j = ctx.create.jobs.get(input.id);
+            if (!j) throw new TRPCError({ code: 'NOT_FOUND', message: 'Unknown run' });
+            return j;
+        }),
+    }),
 
     /** Settings › About and updates, and Open-source licenses. */
     about: t.router({

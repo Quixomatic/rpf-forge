@@ -27,6 +27,8 @@ export interface UiState {
     openFile: string;
     /** The push dialog is open (it re-plans every time it opens). */
     pushOpen: boolean;
+    /** The new-project wizard: closed (''), or open at its start step with a start preselected. */
+    newProject: '' | 'choose' | 'new' | 'pull' | 'copy';
     theme: Theme;
     /** The sidebar's view: chats by recency (cards) or grouped under their projects. */
     sidebarView: 'recent' | 'projects';
@@ -46,6 +48,7 @@ const DEFAULTS: UiState = {
     diffPath: '',
     openFile: '',
     pushOpen: false,
+    newProject: '',
     theme: 'system',
     sidebarView: 'projects',
 };
@@ -59,6 +62,7 @@ function load(): UiState {
             ...DEFAULTS,
             ...v,
             pushOpen: false,
+            newProject: '',
             theme: (localStorage.getItem('forge.theme') as Theme) || DEFAULTS.theme,
         };
     } catch {
