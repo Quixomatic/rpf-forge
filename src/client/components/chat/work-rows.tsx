@@ -9,8 +9,21 @@ import {
     ShieldIcon,
     SquarePenIcon,
     Trash2Icon,
-    WrenchIcon,
     XIcon,
+    ActivityIcon,
+    BookOpenIcon,
+    CameraIcon,
+    Code2Icon,
+    DatabaseIcon,
+    DiamondIcon,
+    GitCompareIcon,
+    GlobeIcon,
+    HammerIcon,
+    HourglassIcon,
+    MessageCircleQuestionIcon,
+    MousePointerClickIcon,
+    ScanSearchIcon,
+    UploadIcon,
     type LucideIcon,
 } from 'lucide-react';
 import { cn, clock } from '@/lib/utils';
@@ -136,8 +149,164 @@ export function describe(p: ToolPart): RowView {
                 meta: p.state === 'output-denied' ? 'declined' : o.error,
             };
         default:
-            return { icon: WrenchIcon, label: toolName(p).replace(/_/g, ' ') };
+            return describeMcp(p, running);
     }
+}
+
+/** Display names and icons for rpf's MCP tools (the instance, the docs, the agent browser). */
+const MCP_ICONS: Record<string, LucideIcon> = {
+    dev_open: GlobeIcon,
+    dev_act: MousePointerClickIcon,
+    dev_screenshot: CameraIcon,
+    dev_inspect: ScanSearchIcon,
+    dev_eval: Code2Icon,
+    dev_wait_idle: HourglassIcon,
+    dev_status: ActivityIcon,
+    search_docs: BookOpenIcon,
+    read_doc: BookOpenIcon,
+    lookup_api: BookOpenIcon,
+    describe_table: DatabaseIcon,
+    check_component: HammerIcon,
+    workspace_check: HammerIcon,
+    workspace_status: GitCompareIcon,
+    workspace_diff: GitCompareIcon,
+    workspace_push: UploadIcon,
+};
+
+/** Past tense of the agent browser's actions. */
+const ACTED: Record<string, string> = {
+    click: 'Clicked',
+    dblclick: 'Double-clicked',
+    hover: 'Hovered',
+    type: 'Typed',
+    press: 'Pressed',
+    scroll: 'Scrolled',
+    select: 'Selected',
+};
+
+/** One MCP tool call's row: an icon by tool, a label from its most telling argument. */
+function describeMcp(p: ToolPart, running: boolean): RowView {
+    const name = toolName(p);
+    const i = p.input || {};
+    const o = p.output || {};
+    const icon = MCP_ICONS[name] || (name.startsWith('dev_') ? GlobeIcon : DiamondIcon);
+    const arg =
+        i.route || i.path || i.query || i.selector || i.component || i.table || i.portal || i.key || i.name || '';
+    const verb: Record<string, [string, string]> = {
+        dev_open: ['Opening', 'Opened'],
+        dev_act: ['Acting', ACTED[i.action as string] || 'Acted'],
+        dev_screenshot: ['Taking a screenshot', 'Took a screenshot'],
+        dev_inspect: ['Inspecting the page', 'Inspected the page'],
+        search_docs: ['Searching the docs', 'Searched the docs'],
+        workspace_push: ['Planning a push', 'Planned a push'],
+    };
+    const v = verb[name];
+    const base = v ? (running ? v[0] : v[1]) : name.replace(/_/g, ' ');
+    const label = (
+        <>
+            {base}
+            {arg && <span className="font-mono text-[12.5px]"> {String(arg).slice(0, 80)}</span>}
+        </>
+    );
+    const meta = o.refused
+        ? 'refused'
+        : o.error
+          ? String(o.error).split('\n')[0]!.slice(0, 80)
+          : p.state === 'output-denied'
+            ? 'declined'
+            : undefined;
+    return { icon, label, meta };
+}
+
+/** Screenshot thumbnails of a tool result (blob ids served by the Forge server). */
+function Shots({ ids }: { ids: string[] }) {
+    const { projectId } = React.useContext(ChatContext);
+    return (
+        <div className="ms-7 flex gap-2 pt-1 pb-1.5">
+            {ids.slice(0, 3).map((id) => (
+                <a
+                    key={id}
+                    href={`/api/blob/${projectId}/${id}`}
+                    target="_blank"
+                    rel="noreferrer"
+                    onClick={(e) => e.stopPropagation()}
+                >
+                    <img
+                        src={`/api/blob/${projectId}/${id}`}
+                        alt="Screenshot from the agent's browser"
+                        className="h-28 w-auto rounded-lg border bg-muted object-cover object-top shadow-xs/5"
+                    />
+                </a>
+            ))}
+        </div>
+    );
+}
+
+/** The chat a row belongs to (blob URLs) and how to answer the agent's questions. */
+export const ChatContext = React.createContext<{
+    projectId: string;
+    onAnswer: (toolCallId: string, answer: string) => void;
+}>({ projectId: '', onAnswer: () => {} });
+
+/** The agent's question (`ask`): the question, its choices, a free answer; read-only once answered. */
+export function AskCard({ part }: { part: ToolPart }) {
+    const { onAnswer } = React.useContext(ChatContext);
+    const [text, setText] = React.useState('');
+    const i = part.input || {};
+    const answered = part.state === 'output-available' ? String(part.output?.answer ?? '') : '';
+    if (part.state === 'input-streaming') return null;
+    return (
+        <div className="my-1 rounded-xl border bg-card/60 p-3 text-sm">
+            <div className="flex items-start gap-2">
+                <MessageCircleQuestionIcon className="mt-0.5 size-4 shrink-0 text-indigo-600 dark:text-indigo-300" />
+                <div className="min-w-0 flex-1">
+                    <div className="leading-relaxed">{i.question}</div>
+                    {answered ? (
+                        <div className="mt-1.5 text-xs text-muted-foreground">
+                            You answered: <span className="text-foreground">{answered}</span>
+                        </div>
+                    ) : (
+                        <div className="mt-2 flex flex-col gap-2">
+                            {Array.isArray(i.choices) && i.choices.length > 0 && (
+                                <div className="flex flex-wrap gap-1.5">
+                                    {i.choices.map((c: string) => (
+                                        <button
+                                            key={c}
+                                            onClick={() => onAnswer(part.toolCallId, c)}
+                                            className="h-7 rounded-[var(--control-radius)] border border-input bg-popover px-2.5 text-xs font-medium shadow-xs/5 hover:bg-accent/50"
+                                        >
+                                            {c}
+                                        </button>
+                                    ))}
+                                </div>
+                            )}
+                            <form
+                                onSubmit={(e) => {
+                                    e.preventDefault();
+                                    if (text.trim()) onAnswer(part.toolCallId, text.trim());
+                                }}
+                                className="flex gap-1.5"
+                            >
+                                <input
+                                    value={text}
+                                    onChange={(e) => setText(e.target.value)}
+                                    placeholder="Or type an answer"
+                                    className="h-7 min-w-0 flex-1 rounded-[var(--control-radius)] border border-input bg-transparent px-2 text-xs outline-none focus:ring-2 focus:ring-ring/40"
+                                />
+                                <button
+                                    type="submit"
+                                    disabled={!text.trim()}
+                                    className="h-7 rounded-[var(--control-radius)] bg-primary px-2.5 text-xs font-medium text-primary-foreground disabled:opacity-50"
+                                >
+                                    Answer
+                                </button>
+                            </form>
+                        </div>
+                    )}
+                </div>
+            </div>
+        </div>
+    );
 }
 
 /** True when a tool call ended in an error (thrown, or an `error` field in its result). */
@@ -331,6 +500,9 @@ export function ToolRow({
                         </button>
                     </div>
                 </div>
+            )}
+            {Array.isArray(part.output?.screenshots) && part.output.screenshots.length > 0 && (
+                <Shots ids={part.output.screenshots} />
             )}
             {open && <Details part={part} />}
         </RowLine>

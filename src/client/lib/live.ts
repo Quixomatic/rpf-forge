@@ -30,6 +30,12 @@ export function useLiveEvents(): void {
                         qc.invalidateQueries({ queryKey: trpc.projects.info.queryKey({ id: e.projectId }) });
                         qc.invalidateQueries({ queryKey: trpc.projects.list.queryKey() });
                         break;
+                    case 'browserWrite':
+                        qc.invalidateQueries({ queryKey: trpc.agent.writes.queryKey({ chatId: e.chatId }) });
+                        break;
+                    case 'agent':
+                        qc.invalidateQueries({ queryKey: trpc.agent.info.queryKey({ projectId: e.projectId }) });
+                        break;
                     case 'settings':
                         qc.invalidateQueries({ queryKey: trpc.settings.get.queryKey() });
                         qc.invalidateQueries({ queryKey: trpc.models.queryKey() });

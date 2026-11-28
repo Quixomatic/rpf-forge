@@ -1,0 +1,259 @@
+import { spawn, type ChildProcess } from 'node:child_process';
+import { EventEmitter } from 'node:events';
+import { existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
+import { join } from 'node:path';
+import type { ForgeContext } from '../context.ts';
+
+/**
+ * The agent's browser per project (decision 8): the machine's Chrome / Edge, headless by default, with the profile
+ * rpf's dev tools use (`.forge/dev/agent-browser`), started by Forge so the Agent tab can show a live view of it. The
+ * project's `rpf mcp` child attaches to it (FORGE_DEV_ATTACH) and drives it with the `dev_*` tools, entering the dev
+ * server read-only. "Open window" restarts it visible with the same profile.
+ *
+ * The live view is the DevTools screencast of the page the agent works in, as JPEG frames to every subscriber.
+ */
+
+export interface Frame {
+    /** base64 JPEG */
+    data: string;
+    width: number;
+    height: number;
+    url: string;
+}
+
+interface Running {
+    proc: ChildProcess;
+    endpoint: string;
+    headless: boolean;
+    cast?: Screencast;
+}
+
+/** A minimal DevTools connection over Node's WebSocket (request / response by id, events by method). */
+class Cdp {
+    private id = 0;
+    private pending = new Map<number, { resolve: (v: any) => void; reject: (e: Error) => void }>();
+    readonly events = new EventEmitter();
+    private constructor(private ws: WebSocket) {
+        ws.addEventListener('message', (ev) => {
+            const m = JSON.parse(String(ev.data));
+            if (m.id && this.pending.has(m.id)) {
+                const p = this.pending.get(m.id)!;
+                this.pending.delete(m.id);
+                if (m.error) p.reject(new Error(m.error.message));
+                else p.resolve(m.result);
+            } else if (m.method) this.events.emit(m.method, m.params, m.sessionId);
+        });
+        ws.addEventListener('close', () => this.events.emit('close'));
+    }
+    static async connect(url: string): Promise<Cdp> {
+        const ws = new WebSocket(url);
+        await new Promise<void>((res, rej) => {
+            ws.addEventListener('open', () => res(), { once: true });
+            ws.addEventListener('error', () => rej(new Error('could not connect to the agent browser')), {
+                once: true,
+            });
+        });
+        return new Cdp(ws);
+    }
+    send(method: string, params: Record<string, unknown> = {}, sessionId?: string): Promise<any> {
+        const id = ++this.id;
+        this.ws.send(JSON.stringify({ id, method, params, ...(sessionId ? { sessionId } : {}) }));
+        return new Promise((resolve, reject) => this.pending.set(id, { resolve, reject }));
+    }
+    close() {
+        try {
+            this.ws.close();
+        } catch {
+            // already closed
+        }
+    }
+}
+
+/**
+ * The screencast of the browser's active page: follows the most recently attached page target (the agent's page),
+ * re-attaching when the agent opens a new one.
+ */
+class Screencast {
+    readonly frames = new EventEmitter();
+    last: Frame | null = null;
+    private cdp: Cdp | null = null;
+    private session = '';
+    private url = '';
+    private stopped = false;
+
+    constructor(private endpoint: string) {
+        this.frames.setMaxListeners(50);
+    }
+
+    async start(): Promise<void> {
+        const v: any = await (await fetch(`${this.endpoint}/json/version`)).json();
+        this.cdp = await Cdp.connect(v.webSocketDebuggerUrl);
+        const cdp = this.cdp;
+        cdp.events.on('Page.screencastFrame', (p: any, sessionId: string) => {
+            if (sessionId !== this.session) return;
+            void cdp.send('Page.screencastFrameAck', { sessionId: p.sessionId }, sessionId).catch(() => {});
+            this.last = { data: p.data, width: p.metadata.deviceWidth, height: p.metadata.deviceHeight, url: this.url };
+            this.frames.emit('frame', this.last);
+        });
+        cdp.events.on('Target.targetCreated', (p: any) => {
+            if (p.targetInfo.type === 'page') void this.follow(p.targetInfo.targetId, p.targetInfo.url);
+        });
+        cdp.events.on('Target.targetInfoChanged', (p: any) => {
+            if (p.targetInfo.type === 'page' && p.targetInfo.attached) this.url = p.targetInfo.url;
+        });
+        await cdp.send('Target.setDiscoverTargets', { discover: true });
+        const { targetInfos } = await cdp.send('Target.getTargets');
+        const pages = (targetInfos as any[]).filter((t) => t.type === 'page');
+        const pick = pages.find((t) => !t.url.startsWith('about:')) || pages[pages.length - 1];
+        if (pick) await this.follow(pick.targetId, pick.url);
+    }
+
+    /** Switches the screencast to a page target. */
+    private async follow(targetId: string, url: string): Promise<void> {
+        if (!this.cdp || this.stopped) return;
+        const { sessionId } = await this.cdp.send('Target.attachToTarget', { targetId, flatten: true });
+        this.session = sessionId;
+        this.url = url;
+        await this.cdp.send('Page.enable', {}, sessionId).catch(() => {});
+        await this.cdp
+            .send(
+                'Page.startScreencast',
+                { format: 'jpeg', quality: 60, maxWidth: 1280, maxHeight: 1600, everyNthFrame: 1 },
+                sessionId
+            )
+            .catch(() => {});
+    }
+
+    stop(): void {
+        this.stopped = true;
+        this.cdp?.close();
+        this.cdp = null;
+    }
+}
+
+export class BrowserManager {
+    private running = new Map<string, Promise<Running>>();
+    constructor(private readonly ctx: ForgeContext) {}
+
+    /** The agent profile folder of a project (the same folder rpf's dev tools use). */
+    private profileDir(projectId: string): string {
+        const p = this.ctx.store.project(projectId);
+        if (!p) throw new Error('Unknown project');
+        return join(p.path, '.forge', 'dev', 'agent-browser');
+    }
+
+    /** Launches (once) the project's browser; returns its DevTools HTTP endpoint (for FORGE_DEV_ATTACH). */
+    async endpoint(projectId: string, headless = true): Promise<string> {
+        let r = this.running.get(projectId);
+        if (!r) {
+            r = this.launch(projectId, headless);
+            this.running.set(projectId, r);
+            r.catch(() => this.running.delete(projectId));
+        }
+        return (await r).endpoint;
+    }
+
+    private async launch(projectId: string, headless: boolean): Promise<Running> {
+        if (!this.ctx.core.findBrowser) throw new Error('No browser launcher in this run');
+        const exe = this.ctx.core.findBrowser();
+        const dir = this.profileDir(projectId);
+        mkdirSync(dir, { recursive: true });
+        const portFile = join(dir, 'DevToolsActivePort');
+        rmSync(portFile, { force: true });
+        const args = [
+            '--remote-debugging-port=0',
+            `--user-data-dir=${dir}`,
+            '--no-first-run',
+            '--no-default-browser-check',
+            '--disable-extensions',
+            '--window-size=1280,900',
+            'about:blank',
+        ];
+        if (headless) args.unshift('--headless=new', '--hide-scrollbars');
+        const proc = spawn(exe, args, { stdio: 'ignore' });
+        const end = Date.now() + 20_000;
+        let port = '';
+        while (!port && Date.now() < end) {
+            await new Promise((r) => setTimeout(r, 100));
+            if (existsSync(portFile)) port = readFileSync(portFile, 'utf8').split(/\r?\n/)[0]!.trim();
+            if (proc.exitCode !== null) break;
+        }
+        if (!port) {
+            proc.kill();
+            throw new Error('The agent browser did not start (no DevTools port)');
+        }
+        this.ctx.bus.emit({ type: 'agent', projectId, running: true, headless });
+        proc.once('exit', () => this.ctx.bus.emit({ type: 'agent', projectId, running: false }));
+        return { proc, endpoint: `http://127.0.0.1:${port}`, headless };
+    }
+
+    /** Whether a project's browser runs, and whether it is headless. */
+    async info(projectId: string): Promise<{ running: boolean; headless?: boolean }> {
+        const r = this.running.get(projectId);
+        if (!r) return { running: false };
+        try {
+            const x = await r;
+            return { running: x.proc.exitCode === null, headless: x.headless };
+        } catch {
+            return { running: false };
+        }
+    }
+
+    /**
+     * Live frames of the project's browser (starts the screencast on first subscriber). Yields the last frame first.
+     * @param signal the subscription's abort signal
+     */
+    async *frames(projectId: string, signal?: AbortSignal): AsyncGenerator<Frame> {
+        const r = this.running.get(projectId);
+        if (!r) return;
+        const run = await r;
+        if (!run.cast) {
+            run.cast = new Screencast(run.endpoint);
+            await run.cast.start();
+        }
+        const cast = run.cast;
+        const queue: Frame[] = cast.last ? [cast.last] : [];
+        let wake: (() => void) | null = null;
+        const on = (f: Frame) => {
+            // Keep only the newest frame: a slow client skips frames instead of falling behind.
+            queue.length = 0;
+            queue.push(f);
+            wake?.();
+        };
+        cast.frames.on('frame', on);
+        signal?.addEventListener('abort', () => wake?.());
+        try {
+            while (!signal?.aborted) {
+                while (queue.length) yield queue.shift()!;
+                await new Promise<void>((res) => (wake = res));
+                wake = null;
+            }
+        } finally {
+            cast.frames.off('frame', on);
+        }
+    }
+
+    /** Restarts the project's browser visible (or headless again); the MCP child re-attaches on its next start. */
+    async reopen(projectId: string, headless: boolean): Promise<void> {
+        await this.stop(projectId);
+        await this.ctx.mcp.stop(projectId);
+        await this.endpoint(projectId, headless);
+    }
+
+    async stop(projectId: string): Promise<void> {
+        const r = this.running.get(projectId);
+        this.running.delete(projectId);
+        if (!r) return;
+        try {
+            const x = await r;
+            x.cast?.stop();
+            x.proc.kill();
+        } catch {
+            // never started
+        }
+    }
+
+    async closeAll(): Promise<void> {
+        await Promise.all([...this.running.keys()].map((id) => this.stop(id)));
+    }
+}

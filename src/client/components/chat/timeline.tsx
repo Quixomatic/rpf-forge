@@ -3,7 +3,7 @@ import type { UIMessage } from 'ai';
 import { ChevronDownIcon, ChevronRightIcon, CopyIcon } from 'lucide-react';
 import { cn, clock, duration } from '@/lib/utils';
 import { Markdown } from './markdown';
-import { ThinkingRow, ToolGroup, ToolRow, isReadTool, type ToolPart } from './work-rows';
+import { AskCard, ThinkingRow, ToolGroup, ToolRow, isReadTool, toolName, type ToolPart } from './work-rows';
 
 /**
  * The chat timeline (design §3.4): centered at 46rem; user messages in a tinted bubble on the right; assistant text
@@ -136,7 +136,12 @@ function AssistantMessage({
     list.forEach((b, i) => {
         if (b.kind === 'text') lastText = i;
     });
-    const pending = list.some((b) => b.kind === 'tool' && b.part.state === 'approval-requested');
+    const pending = list.some(
+        (b) =>
+            b.kind === 'tool' &&
+            (b.part.state === 'approval-requested' ||
+                (toolName(b.part) === 'ask' && b.part.state === 'input-available'))
+    );
     // Fold only a finished turn that did some work and ended with text (nothing waiting on the user).
     const foldable = !streaming && !pending && lastText >= 0 && list.some((b, i) => i !== lastText);
     const createdAt = m.metadata?.createdAt;
@@ -159,6 +164,7 @@ function AssistantMessage({
             case 'reasoning':
                 return <ThinkingRow key={b.key} text={b.text} live={b.live} />;
             case 'tool':
+                if (toolName(b.part) === 'ask') return <AskCard key={b.key} part={b.part} />;
                 return (
                     <ToolRow
                         key={b.key}

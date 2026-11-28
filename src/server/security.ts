@@ -59,7 +59,12 @@ export function guard(keys: Keys, port: () => number): MiddlewareHandler {
             if (origin && c.req.method !== 'GET' && !hosts.has(origin.replace(/^https?:\/\//, '')))
                 return c.text('rpf forge: foreign origin', 403);
             // SSE (EventSource) can't set headers: the subscription is a GET and read-only, and the cookie gates it.
-            const sse = c.req.method === 'GET' && path.startsWith('/api/trpc/events');
+            // The agent frames subscription and blob images are read-only GETs too.
+            const sse =
+                c.req.method === 'GET' &&
+                (path.startsWith('/api/trpc/events') ||
+                    path.startsWith('/api/trpc/agent.frames') ||
+                    path.startsWith('/api/blob/'));
             if (!sse && !safeEqual(c.req.header(CSRF_HEADER) || '', keys.csrf))
                 return c.text('rpf forge: missing token', 403);
         }

@@ -27,6 +27,8 @@ export interface ChatRecord {
     updatedAt: string;
     /** The chat's own model picker (null = the project default at the next run). */
     model: ModelSelection | null;
+    /** The Safety chip's switches (absent = Safe: both off). */
+    safety?: { remoteWrites: boolean; browserWrites: boolean };
     messages: ForgeUIMessage[];
 }
 

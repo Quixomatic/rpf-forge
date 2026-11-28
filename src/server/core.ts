@@ -64,8 +64,14 @@ export interface ForgeCore {
     startDevServer?(
         dir: string,
         log: (line: string) => void,
-        extra?: { frameAncestors?: string[] }
+        extra?: {
+            frameAncestors?: string[];
+            /** Writes from a read-only browser (the agent's): true lets one through, false declines, null refuses. */
+            onBrowserWrite?: (w: import('./agent/write-gate.ts').BrowserWriteInfo) => Promise<boolean | null>;
+        }
     ): Promise<DevServerHandle>;
+    /** The machine's Chrome / Edge / Chromium executable for the agent browser (forge-core/dev/agent.ts). */
+    findBrowser?(): string;
     /** The rpf profile a workspace folder resolves to ('' when none). */
     profileFor?(dir: string): string;
     /** How to run `rpf mcp` for a project (the CLI's own entry, so the same tools and gates apply). */

@@ -6,6 +6,7 @@ import type { ForgeContext } from './context.ts';
 import { RunError, runChat, type ChatRequest } from './agent/run.ts';
 import { CSRF_COOKIE, RUN_COOKIE, guard, safeEqual, type Keys } from './security.ts';
 import { router } from './trpc.ts';
+import { readBlob } from './agent/mcp.ts';
 
 /**
  * The Hono app (design §1b): the guard, the enter link, the AI SDK chat endpoint, tRPC, and the prebuilt client.
@@ -57,6 +58,17 @@ export function createApp(ctx: ForgeContext, keys: Keys, appDir: string, port: (
             if (e instanceof RunError) return c.json({ code: e.code, message: e.message }, e.status as 400);
             return c.json({ code: 'failed', message: (e as Error).message }, 500);
         }
+    });
+
+    // Screenshots and other blobs of a project (content-addressed, read-only; <img> can't send the CSRF header).
+    app.get('/api/blob/:projectId/:id', (c) => {
+        const b = readBlob(ctx.core.home, c.req.param('projectId'), c.req.param('id'));
+        if (!b) return c.text('not found', 404);
+        const type = c.req.param('id').endsWith('.jpg') ? 'image/jpeg' : 'image/png';
+        return c.body(new Uint8Array(b), 200, {
+            'Content-Type': type,
+            'Cache-Control': 'private, max-age=31536000, immutable',
+        });
     });
 
     app.all('/api/trpc/*', (c) =>

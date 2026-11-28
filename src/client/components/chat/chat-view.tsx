@@ -10,9 +10,10 @@ import { csrfToken } from '@/lib/utils';
 import { Button } from '../ui/button';
 import { WorkspaceBar } from '../workspace-bar';
 import { Tip } from '../ui/primitives';
-import { Composer, type ModelChoice, type PendingApproval } from './composer';
+import { Composer, type ModelChoice, type PendingApproval, type SafetyState } from './composer';
 import { Timeline, type ForgeMessage } from './timeline';
-import { describe, toolName, type ToolPart } from './work-rows';
+import { BrowserWrites } from './browser-writes';
+import { ChatContext, describe, toolName, type ToolPart } from './work-rows';
 
 /**
  * A chat: header with the workspace bar, the timeline, and the composer. Messages come from disk (tRPC) and runs
@@ -49,6 +50,7 @@ export function ChatView({ projectId, chatId }: { projectId: string; chatId: str
             projectName={project.data?.name || ''}
             initial={chat.data!.messages as ForgeMessage[]}
             initialModel={chat.data!.model}
+            initialSafety={chat.data!.safety}
             serverRunning={chat.data!.running}
             onDone={() => qc.invalidateQueries({ queryKey: trpc.chats.get.queryKey({ projectId, chatId }) })}
         />
@@ -62,6 +64,7 @@ function ChatInner({
     projectName,
     initial,
     initialModel,
+    initialSafety,
     serverRunning,
     onDone,
 }: {
@@ -71,6 +74,7 @@ function ChatInner({
     projectName: string;
     initial: ForgeMessage[];
     initialModel: ModelChoice | null;
+    initialSafety?: SafetyState;
     serverRunning: boolean;
     onDone: () => void;
 }) {
@@ -80,6 +84,8 @@ function ChatInner({
     modelRef.current = model;
     const setModelMut = useMutation(trpc.chats.setModel.mutationOptions());
     const stopMut = useMutation(trpc.chats.stop.mutationOptions());
+    const [safety, setSafety] = React.useState<SafetyState | undefined>(initialSafety);
+    const safetyMut = useMutation(trpc.chats.setSafety.mutationOptions());
     const [runStarted, setRunStarted] = React.useState(Date.now());
     const [error, setError] = React.useState<string>();
 
@@ -157,14 +163,29 @@ function ChatInner({
     return (
         <div className="flex min-w-0 flex-1 flex-col">
             <ChatHeader title={title} projectName={projectName} projectId={projectId} />
-            <Timeline
-                messages={c.messages}
-                running={running}
-                runStarted={runStarted}
-                onApprove={answer}
-                error={error}
-            />
+            <ChatContext.Provider
+                value={{
+                    projectId,
+                    // The answer to an `ask` question becomes the tool's output; then the turn continues.
+                    onAnswer: (toolCallId, answer) => {
+                        setError(undefined);
+                        setRunStarted(Date.now());
+                        void Promise.resolve(
+                            c.addToolOutput({ tool: 'ask', toolCallId, output: { answer } } as any)
+                        ).then(() => c.sendMessage());
+                    },
+                }}
+            >
+                <Timeline
+                    messages={c.messages}
+                    running={running}
+                    runStarted={runStarted}
+                    onApprove={answer}
+                    error={error}
+                />
+            </ChatContext.Provider>
             <div className="px-3 pt-1.5 pb-3 sm:px-12 sm:pt-2 sm:pb-4">
+                <BrowserWrites chatId={chatId} />
                 <Composer
                     running={running}
                     model={model}
@@ -180,6 +201,11 @@ function ChatInner({
                     onStop={() => {
                         c.stop();
                         stopMut.mutate({ chatId });
+                    }}
+                    safety={safety}
+                    onSafety={(s) => {
+                        setSafety(s);
+                        safetyMut.mutate({ projectId, chatId, safety: s });
                     }}
                     pending={running ? null : pending}
                     onAnswer={(ok) => pending && answer(pending.id, ok)}

@@ -8,6 +8,7 @@ import type { LanguageModelV4, LanguageModelV4Prompt, LanguageModelV4StreamPart 
  * Scripts, chosen from the last user message:
  * - `edit <path>`: read the file, then replace its first line with itself plus a marker comment, then report;
  * - `delete <path>`: ask to delete the file (an approval row), then report;
+ * - `list tools`: reply with the names of the tools this run offers (tests);
  * - anything else: list the project root, read a README if there is one, then summarize.
  */
 
@@ -55,12 +56,22 @@ interface Step {
 /**
  * Decides the next step from the conversation so far.
  * @param prompt the AI SDK's model prompt
+ * @param toolNames the tools this run offers (for the `list tools` script)
  */
-export function nextStep(prompt: LanguageModelV4Prompt): Step {
+export function nextStep(prompt: LanguageModelV4Prompt, toolNames: string[] = []): Step {
     const user = lastUserText(prompt);
     const done = resultsSinceUser(prompt);
     const edit = /\bedit\s+(\S+)/i.exec(user);
     const del = /\bdelete\s+(\S+)/i.exec(user);
+    if (/^list tools$/i.test(user)) return { text: 'Tools: ' + toolNames.slice().sort().join(', ') };
+    if (/^ask me$/i.test(user)) {
+        if (done.length === 0)
+            return {
+                text: 'One question first.',
+                calls: [{ name: 'ask', input: { question: 'Grid or list layout?', choices: ['Grid', 'List'] } }],
+            };
+        return { text: `You chose ${String(done[0]!.output?.answer ?? '?')}.` };
+    }
     if (edit) {
         const path = edit[1]!;
         if (done.length === 0)
@@ -133,7 +144,10 @@ export function mockModel(modelId: string, delayMs = Number(process.env.FORGE_MO
             throw new Error('the replay model only streams');
         },
         async doStream(options) {
-            const step = nextStep(options.prompt);
+            const step = nextStep(
+                options.prompt,
+                (options.tools || []).map((t: any) => t.name)
+            );
             const n = ++callNo;
             const parts: LanguageModelV4StreamPart[] = [{ type: 'stream-start', warnings: [] }];
             if (step.reasoning) {

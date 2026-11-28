@@ -1,5 +1,8 @@
 import type { ForgeCore } from './core.ts';
 import type { DevManager } from './dev.ts';
+import type { BrowserManager } from './agent/browser.ts';
+import type { McpManager } from './agent/mcp.ts';
+import type { WriteGate } from './agent/write-gate.ts';
 import type { EventBus } from './events.ts';
 import type { SettingsStore } from './settings.ts';
 import type { Store } from './store.ts';
@@ -18,6 +21,12 @@ export interface ForgeContext {
     devMock: boolean;
     /** The projects' dev servers. */
     dev: DevManager;
+    /** The projects' agent browsers (headless, with a live view). */
+    browsers: BrowserManager;
+    /** The projects' `rpf mcp` children. */
+    mcp: McpManager;
+    /** Parked writes from the agent's browser awaiting the user's answer. */
+    writes: WriteGate;
     /** Forge's own origin (http://127.0.0.1:<port>), known once listening; dev servers allow it to frame them. */
     origin(): string;
 }

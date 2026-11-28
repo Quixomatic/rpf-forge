@@ -3,6 +3,7 @@ import type { ForgeContext } from '../context.ts';
 import { scrubSecrets, type ModelSelection } from '../settings.ts';
 import { titleFrom, type ChatRecord, type ForgeMessageMeta, type ForgeUIMessage } from '../store.ts';
 import { fileTools } from './file-tools.ts';
+import { askTool } from './ask.ts';
 import { systemPrompt } from './prompt.ts';
 import { languageModel, needsKey } from './providers.ts';
 
@@ -35,6 +36,24 @@ export class RunError extends Error {
     ) {
         super(message);
     }
+}
+
+/**
+ * Applies the user's answers to the agent's `ask` questions (from the browser's copy of the last assistant message).
+ * @returns true when at least one open question was answered
+ */
+export function applyAnswers(stored: ForgeUIMessage, incoming: ForgeUIMessage): boolean {
+    let answered = false;
+    for (const part of stored.parts as any[]) {
+        if (part.type !== 'tool-ask' || part.state !== 'input-available') continue;
+        const match = (incoming.parts as any[]).find((p) => p.toolCallId === part.toolCallId);
+        const answer = match?.state === 'output-available' ? match.output?.answer : undefined;
+        if (typeof answer !== 'string') continue;
+        part.state = 'output-available';
+        part.output = { answer: answer.slice(0, 2000) };
+        answered = true;
+    }
+    return answered;
 }
 
 /**
@@ -79,8 +98,9 @@ export function mergeIncoming(chat: ChatRecord, msg: ForgeUIMessage): void {
         return;
     }
     if (msg.role === 'assistant' && last && last.id === msg.id && last.role === 'assistant') {
-        if (!applyApprovals(last, msg))
-            throw new RunError(409, 'no_pending_approval', 'Nothing is waiting for approval');
+        const approvals = applyApprovals(last, msg);
+        const answers = applyAnswers(last, msg);
+        if (!approvals && !answers) throw new RunError(409, 'no_pending_approval', 'Nothing is waiting for approval');
         return;
     }
     throw new RunError(400, 'bad_message', 'Expected a user message or an approval answer');
@@ -113,7 +133,9 @@ export async function runChat(ctx: ForgeContext, body: ChatRequest): Promise<Res
     ctx.store.saveChat(project.id, chat);
     ctx.bus.emit({ type: 'chats', projectId: project.id });
 
-    const tools: ToolSet = { ...fileTools(project.path) };
+    const safety = chat.safety || { remoteWrites: false, browserWrites: false };
+    const mcp = await ctx.mcp.tools(project.id, safety, chat.id);
+    const tools: ToolSet = { ...fileTools(project.path), ...mcp.tools, ask: askTool };
     const facts = ctx.core.workspaceFacts(project.path);
     const abort = new AbortController();
     ctx.runs.set(chat.id, abort);
@@ -135,7 +157,11 @@ export async function runChat(ctx: ForgeContext, body: ChatRequest): Promise<Res
 
     const result = streamText({
         model: languageModel(conn, selection.model, apiKey),
-        system: systemPrompt(project.path, facts, ctx.core.agentGuide()),
+        system:
+            systemPrompt(project.path, facts, ctx.core.agentGuide()) +
+            (mcp.error
+                ? `\n\nInstance tools are unavailable in this run (${mcp.error}). Work with the files only.`
+                : ''),
         messages: await convertToModelMessages(chat.messages, { tools }),
         tools,
         stopWhen: isStepCount(STEP_CAP),

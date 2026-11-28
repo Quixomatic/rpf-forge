@@ -130,6 +130,22 @@ export const router = t.router({
                 c.model = input.model;
                 ctx.store.saveChat(input.projectId, c);
             }),
+        /** The Safety chip's switches for one chat (remote write tools; browser writes, each approved). */
+        setSafety: proc
+            .input(
+                z.object({
+                    projectId: z.string(),
+                    chatId: z.string(),
+                    safety: z.object({ remoteWrites: z.boolean(), browserWrites: z.boolean() }),
+                })
+            )
+            .mutation(({ ctx, input }) => {
+                const c = ctx.store.chat(input.projectId, input.chatId);
+                if (!c) throw new TRPCError({ code: 'NOT_FOUND' });
+                c.safety = input.safety;
+                ctx.store.saveChat(input.projectId, c);
+                return c.safety;
+            }),
         delete: proc.input(z.object({ projectId: z.string(), chatId: z.string() })).mutation(({ ctx, input }) => {
             ctx.runs.get(input.chatId)?.abort();
             ctx.store.deleteChat(input.projectId, input.chatId);
@@ -213,6 +229,28 @@ export const router = t.router({
         stop: proc
             .input(z.object({ projectId: z.string() }))
             .mutation(({ ctx, input }) => ctx.dev.stop(input.projectId)),
+    }),
+
+    /** The agent's browser: state, live frames (SSE), and Open window (restart visible). */
+    agent: t.router({
+        info: proc
+            .input(z.object({ projectId: z.string() }))
+            .query(({ ctx, input }) => ctx.browsers.info(input.projectId)),
+        frames: proc.input(z.object({ projectId: z.string() })).subscription(async function* ({ ctx, input, signal }) {
+            for await (const f of ctx.browsers.frames(input.projectId, signal)) yield f;
+        }),
+        /** Parked writes from the agent's browser for a chat. */
+        writes: proc.input(z.object({ chatId: z.string() })).query(({ ctx, input }) => ctx.writes.list(input.chatId)),
+        answerWrite: proc
+            .input(z.object({ id: z.string(), approved: z.boolean() }))
+            .mutation(({ ctx, input }) => ({ answered: ctx.writes.answer(input.id, input.approved) })),
+        openWindow: proc
+            .input(z.object({ projectId: z.string(), headless: z.boolean().default(false) }))
+            .mutation(async ({ ctx, input }) => {
+                projectOr404(ctx, input.projectId);
+                await ctx.browsers.reopen(input.projectId, input.headless);
+                return ctx.browsers.info(input.projectId);
+            }),
     }),
 
     /** The project tree, one folder level per call, with git badges. */

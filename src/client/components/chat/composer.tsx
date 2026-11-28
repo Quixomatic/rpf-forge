@@ -1,8 +1,18 @@
 import * as React from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { SettingsLink } from '@/lib/settings-nav';
-import { BotIcon, CheckIcon, ChevronDownIcon, LockIcon, Minimize2Icon, PaperclipIcon, ShieldIcon } from 'lucide-react';
+import {
+    BotIcon,
+    CheckIcon,
+    ChevronDownIcon,
+    LockIcon,
+    Minimize2Icon,
+    PaperclipIcon,
+    ShieldAlertIcon,
+    ShieldIcon,
+} from 'lucide-react';
 import { useTRPC } from '@/lib/trpc';
+import { cn } from '@/lib/utils';
 import { Button } from '../ui/button';
 import { MenuContent, MenuItem, MenuLabel, MenuRoot, MenuSeparator, MenuTrigger, Tip } from '../ui/primitives';
 
@@ -98,13 +108,27 @@ export function ModelPicker({ value, onChange }: { value: ModelChoice | null; on
     );
 }
 
-/** The Safety chip (replaces a permissions-mode picker): Safe by default; its menu explains the rules. */
-function SafetyChip() {
+export interface SafetyState {
+    remoteWrites: boolean;
+    browserWrites: boolean;
+}
+
+/**
+ * The Safety chip (replaces a permissions-mode picker): Safe by default; two switches widen it for this chat, and
+ * every instance write still waits for a click.
+ */
+function SafetyChip({ value, onChange }: { value?: SafetyState; onChange?: (s: SafetyState) => void }) {
+    const v = value || { remoteWrites: false, browserWrites: false };
+    const label = v.remoteWrites || v.browserWrites ? 'Writes on' : 'Safe';
     return (
         <MenuRoot>
             <MenuTrigger className={chip}>
-                <LockIcon />
-                Safe
+                {v.remoteWrites || v.browserWrites ? (
+                    <ShieldAlertIcon className="!text-warning-foreground" />
+                ) : (
+                    <LockIcon />
+                )}
+                {label}
                 <ChevronDownIcon className="!size-3 opacity-60" />
             </MenuTrigger>
             <MenuContent side="top" align="end" className="w-80">
@@ -114,16 +138,61 @@ function SafetyChip() {
                     every instance change wait for your approval.
                 </div>
                 <MenuSeparator />
-                <MenuItem disabled>
-                    <ShieldIcon /> <span className="flex-1">Remote writes</span>
-                    <span className="text-xs text-muted-foreground">off · F2</span>
+                <MenuItem
+                    disabled={!onChange}
+                    closeOnClick={false}
+                    onClick={() => onChange?.({ ...v, remoteWrites: !v.remoteWrites })}
+                >
+                    <ShieldIcon />
+                    <span className="flex-1">
+                        Remote writes
+                        <span className="block text-xs text-muted-foreground">
+                            Instance write tools, each approved after its dry run
+                        </span>
+                    </span>
+                    <Switch on={v.remoteWrites} />
                 </MenuItem>
-                <MenuItem disabled>
-                    <ShieldIcon /> <span className="flex-1">Browser writes</span>
-                    <span className="text-xs text-muted-foreground">off · F2</span>
+                <MenuItem
+                    disabled={!onChange}
+                    closeOnClick={false}
+                    onClick={() => onChange?.({ ...v, browserWrites: !v.browserWrites })}
+                >
+                    <ShieldIcon />
+                    <span className="flex-1">
+                        Browser writes
+                        <span className="block text-xs text-muted-foreground">
+                            The agent's browser may save, each write approved
+                        </span>
+                    </span>
+                    <Switch on={v.browserWrites} />
                 </MenuItem>
+                {!onChange && (
+                    <div className="px-2 pt-1 pb-1.5 text-xs text-muted-foreground">
+                        Send a first message to change these for the chat.
+                    </div>
+                )}
             </MenuContent>
         </MenuRoot>
+    );
+}
+
+/** A small read-only switch glyph for menu rows. */
+function Switch({ on }: { on: boolean }) {
+    return (
+        <span
+            aria-hidden
+            className={cn(
+                'relative inline-flex h-4 w-7 shrink-0 items-center rounded-full transition-colors',
+                on ? 'bg-primary' : 'bg-foreground/15'
+            )}
+        >
+            <span
+                className={cn(
+                    'absolute size-3 rounded-full bg-white shadow-xs transition-transform',
+                    on ? 'translate-x-3.5' : 'translate-x-0.5'
+                )}
+            />
+        </span>
     );
 }
 
@@ -144,6 +213,8 @@ export function Composer({
     autoFocus,
     placeholder = 'Ask anything. @ files, / commands',
     banner,
+    safety,
+    onSafety,
 }: {
     onSend: (text: string) => void;
     onStop?: () => void;
@@ -156,6 +227,8 @@ export function Composer({
     autoFocus?: boolean;
     placeholder?: string;
     banner?: React.ReactNode;
+    safety?: SafetyState;
+    onSafety?: (s: SafetyState) => void;
 }) {
     const [text, setText] = React.useState('');
     const ta = React.useRef<HTMLTextAreaElement>(null);
@@ -228,7 +301,7 @@ export function Composer({
                         )}
                         {/* The controls sit right, next to send (the reference layout). */}
                         <span className="ml-auto" />
-                        <SafetyChip />
+                        <SafetyChip value={safety} onChange={onSafety} />
                         <ModelPicker value={model} onChange={onModel} />
                         <span className="w-1" />
                         {running ? (

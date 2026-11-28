@@ -11,6 +11,7 @@ import { startForge, type ForgeCore } from '../src/server/index.ts';
 import { fileTools, globToRegExp, lineStat } from '../src/server/agent/file-tools.ts';
 import { resolveInRoot } from '../src/server/agent/sandbox.ts';
 import { scrubSecrets } from '../src/server/settings.ts';
+import { WriteGate } from '../src/server/agent/write-gate.ts';
 
 process.env.FORGE_MOCK_DELAY_MS = '0';
 let frameSeen = '';
@@ -146,6 +147,41 @@ try {
         'chat stored in rpf home, not project',
         existsSync(join(HOME, 'projects', pid, 'chats', `${c.id}.json`)) && !existsSync(join(PROJ, '.forge'))
     );
+
+    // ask: the stream stops at the question; the answer (only for an open question) continues the turn.
+    {
+        const ca = await trpc('chats.create', { projectId: pid }, true);
+        const q = await chat({
+            projectId: pid,
+            chatId: ca.id,
+            message: { id: 'ua', role: 'user', parts: [{ type: 'text', text: 'ask me' }] },
+        });
+        ok(
+            'ask: question streamed',
+            q.some((x) => x.type === 'tool-input-available' && x.toolName === 'ask')
+        );
+        let rec = await trpc('chats.get', { projectId: pid, chatId: ca.id });
+        const msg = structuredClone(rec.messages[1]);
+        const part = msg.parts.find((p: any) => p.type === 'tool-ask');
+        ok('ask: stored as an open question', part?.state === 'input-available');
+        part.state = 'output-available';
+        part.output = { answer: 'Grid' };
+        const cont = await chat({ projectId: pid, chatId: ca.id, message: msg });
+        const said = cont
+            .filter((x) => x.type === 'text-delta')
+            .map((x) => x.delta)
+            .join('');
+        ok('ask: answer continues the turn', said.includes('You chose Grid'), said);
+        rec = await trpc('chats.get', { projectId: pid, chatId: ca.id });
+        const again = structuredClone(rec.messages[1]);
+        again.parts.find((p: any) => p.type === 'tool-ask').output = { answer: 'List' };
+        const dup = await fetch(`${srv.url}/api/chat`, {
+            method: 'POST',
+            headers: H,
+            body: JSON.stringify({ projectId: pid, chatId: ca.id, message: again }),
+        });
+        ok('ask: an answered question can’t be re-answered', dup.status === 409);
+    }
 
     // An edit run
     const c2 = await trpc('chats.create', { projectId: pid }, true);
@@ -295,6 +331,43 @@ ok(
         'abcdefghijklmnop'
     )
 );
+
+// Browser writes (write-gate.ts): no driving chat or the switch off → refusal stands; otherwise parked until answered.
+{
+    const events: any[] = [];
+    let browserWrites = true;
+    const fakeCtx: any = {
+        store: { chat: () => ({ safety: { remoteWrites: false, browserWrites } }) },
+        bus: { emit: (e: any) => events.push(e) },
+    };
+    const gate = new WriteGate(fakeCtx);
+    const w = {
+        method: 'PATCH',
+        path: '/api/now/table/incident/' + 'a'.repeat(32),
+        table: 'incident',
+        fields: ['state'],
+        reason: 'write',
+    };
+    ok('gate: no chat drives the browser → refusal stands', (await gate.decide('p1', w)) === null);
+    gate.browserChat.set('p1', 'c1');
+    browserWrites = false;
+    ok('gate: Browser writes off → refusal stands', (await gate.decide('p1', w)) === null);
+    browserWrites = true;
+    const approved = gate.decide('p1', w);
+    const [pending] = gate.list('c1');
+    ok(
+        'gate: parked write listed for its chat',
+        !!pending && pending.table === 'incident' && events.at(-1)?.state === 'pending'
+    );
+    gate.answer(pending!.id, true);
+    ok('gate: Approve lets it through', (await approved) === true && events.at(-1)?.state === 'approved');
+    const declined = gate.decide('p1', w);
+    gate.answer(gate.list('c1')[0]!.id, false);
+    ok('gate: Decline refuses it', (await declined) === false && gate.list('c1').length === 0);
+    const closing = gate.decide('p1', w);
+    gate.closeAll();
+    ok('gate: closing Forge declines what waits', (await closing) === false);
+}
 
 rmSync(TMP, { recursive: true, force: true });
 console.log(failed ? `\n${failed} failed` : '\nall passed');

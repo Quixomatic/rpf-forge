@@ -136,7 +136,10 @@ export class DevManager {
         emit();
         const forgeOrigin = this.ctx.origin();
         e.starting = this.ctx.core
-            .startDevServer(project.path, log, { frameAncestors: [forgeOrigin] })
+            .startDevServer(project.path, log, {
+                frameAncestors: [forgeOrigin],
+                onBrowserWrite: (w) => this.ctx.writes.decide(projectId, w),
+            })
             .then((h) => {
                 if (this.entries.get(projectId) !== e) {
                     // Stopped while starting.
