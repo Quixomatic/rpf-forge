@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { createRoot } from 'react-dom/client';
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { QueryClient, QueryClientProvider, useQuery } from '@tanstack/react-query';
 import {
     Outlet,
     RouterProvider,
@@ -8,12 +8,16 @@ import {
     createRoute,
     createRouter,
     redirect,
+    useNavigate,
     useParams,
+    useRouter,
+    useRouterState,
     useSearch,
 } from '@tanstack/react-router';
 import '@fontsource-variable/inter';
 import './styles.css';
-import { TRPCProvider, trpcClient } from './lib/trpc';
+import { TRPCProvider, trpcClient, useTRPC } from './lib/trpc';
+import { KEY_COMMANDS, keyFor, keyFromEvent, type KeyOverrides } from './lib/keybindings';
 import { useLiveEvents } from './lib/live';
 import { applyTheme, setUi, useUi } from './lib/ui-state';
 import { Sidebar } from './components/sidebar';
@@ -26,36 +30,92 @@ import { useOpenSettings } from './lib/settings-nav';
 
 /**
  * The Forge client: routes `/`, `/p/<project>`, `/p/<project>/c/<chat>`, `/settings/<section>` (design §2 deep
- * links), the sidebar shell, live events, and the global shortcuts (Ctrl/⌘+B sidebar, Ctrl/⌘+J right panel,
- * Ctrl/⌘+` terminal drawer).
+ * links), the sidebar shell, live events, and the keyboard shortcuts of Settings › Keybindings (lib/keybindings.ts).
  */
 
 const queryClient = new QueryClient({ defaultOptions: { queries: { staleTime: 5_000, refetchOnWindowFocus: false } } });
+
+/**
+ * Runs the shortcut commands. The listener reads the newest state through a ref, so it's added once; a field that
+ * records a shortcut (Settings › Keybindings) marks itself with `data-keybinding-capture` and is left alone.
+ */
+function useShortcuts(overrides: KeyOverrides) {
+    const ui = useUi();
+    const nav = useNavigate();
+    const router = useRouter();
+    const openSettings = useOpenSettings();
+    const path = useRouterState({ select: (s) => s.location.pathname });
+    const live = React.useRef({ ui, overrides, path });
+    live.current = { ui, overrides, path };
+    React.useEffect(() => {
+        const run = (id: string) => {
+            const { ui: u, path: p } = live.current;
+            const projectId = /^\/p\/([^/]+)/.exec(p)?.[1];
+            switch (id) {
+                case 'sidebar.toggle':
+                    return setUi({ sidebarOpen: !u.sidebarOpen });
+                case 'rightPanel.toggle':
+                    return setUi({ panelOpen: !u.panelOpen });
+                case 'terminal.toggle':
+                    return setUi({ drawerOpen: !u.drawerOpen });
+                case 'preview.toggle':
+                    return setUi(
+                        u.panelOpen && u.panelTab === 'preview'
+                            ? { panelOpen: false }
+                            : { panelOpen: true, panelTab: 'preview' }
+                    );
+                case 'diff.toggle':
+                    return setUi(
+                        u.panelOpen && u.panelTab === 'diff'
+                            ? { panelOpen: false }
+                            : { panelOpen: true, panelTab: 'diff' }
+                    );
+                case 'settings.open':
+                    return openSettings('general');
+                case 'usage.open':
+                    return openSettings('usage');
+                case 'navigation.back':
+                    return router.history.back();
+                case 'navigation.forward':
+                    return router.history.forward();
+                case 'chat.new':
+                    if (projectId) nav({ to: '/p/$projectId', params: { projectId } });
+                    return;
+                default:
+                    // Commands other parts of the app own (the command palette) listen for this.
+                    window.dispatchEvent(new CustomEvent('forge:command', { detail: id }));
+            }
+        };
+        const onKey = (e: KeyboardEvent) => {
+            const t = e.target as HTMLElement | null;
+            if (t?.closest?.('[data-keybinding-capture]')) return;
+            const key = keyFromEvent(e);
+            if (!key) return;
+            const typing = !!t && (/INPUT|TEXTAREA|SELECT/.test(t.tagName) || t.isContentEditable);
+            const cmd = KEY_COMMANDS.find((c) => keyFor(c, live.current.overrides) === key);
+            if (!cmd || (typing && !cmd.inFields)) return;
+            e.preventDefault();
+            run(cmd.id);
+        };
+        window.addEventListener('keydown', onKey);
+        return () => window.removeEventListener('keydown', onKey);
+    }, [nav, router, openSettings]);
+}
 
 /** The shell: sidebar + the routed page. */
 function Shell() {
     const ui = useUi();
     useLiveEvents();
+    const trpc = useTRPC();
+    const settings = useQuery(trpc.settings.get.queryOptions());
     const search = useSearch({ strict: false }) as { settings?: string };
     const openSettings = useOpenSettings();
+    useShortcuts(((settings.data as any)?.keybindings || []) as KeyOverrides);
+    // Settings › Diffs colors: one attribute on <html> switches the diff tokens (styles.css).
+    const diffColors = (settings.data as any)?.diffs?.colors || 'red-green';
     React.useEffect(() => {
-        const onKey = (e: KeyboardEvent) => {
-            const mod = e.metaKey || e.ctrlKey;
-            if (!mod) return;
-            if (e.key === 'b') {
-                e.preventDefault();
-                setUi({ sidebarOpen: !ui.sidebarOpen });
-            } else if (e.key === 'j') {
-                e.preventDefault();
-                setUi({ panelOpen: !ui.panelOpen });
-            } else if (e.key === '`') {
-                e.preventDefault();
-                setUi({ drawerOpen: !ui.drawerOpen });
-            }
-        };
-        window.addEventListener('keydown', onKey);
-        return () => window.removeEventListener('keydown', onKey);
-    }, [ui.sidebarOpen, ui.panelOpen, ui.drawerOpen]);
+        document.documentElement.dataset.diffColors = diffColors;
+    }, [diffColors]);
     return (
         <div className="flex h-full overflow-hidden">
             {ui.sidebarOpen && <Sidebar />}

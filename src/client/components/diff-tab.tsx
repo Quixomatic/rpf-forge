@@ -5,6 +5,7 @@ import { FileDiffIcon, HandIcon, SquarePenIcon } from 'lucide-react';
 import { useTRPC } from '@/lib/trpc';
 import { setUi, useUi } from '@/lib/ui-state';
 import { cn } from '@/lib/utils';
+import { useDiffPrefs } from '@/lib/diff-prefs';
 import { DiffStat } from './chat/work-rows';
 import { Empty } from './empty';
 import { Spinner } from './ui/activity';
@@ -21,6 +22,9 @@ const DiffView = React.lazy(() => import('./diff-view'));
 export function DiffTab({ projectId }: { projectId: string }) {
     const trpc = useTRPC();
     const ui = useUi();
+    // Unified / split is Settings › Diffs' layout; the toolbar toggle changes the setting, as the reference app's does.
+    const split = useDiffPrefs().layout === 'split';
+    const setDiffs = useMutation(trpc.settings.setDiffs.mutationOptions());
     const { chatId = '' } = useParams({ strict: false }) as { chatId?: string };
     const scope = ui.diffScope;
     const files = useQuery(trpc.diffs.files.queryOptions({ projectId, chatId, scope }));
@@ -62,10 +66,10 @@ export function DiffTab({ projectId }: { projectId: string }) {
                     {(['unified', 'split'] as const).map((v) => (
                         <button
                             key={v}
-                            onClick={() => setUi({ diffSplit: v === 'split' })}
+                            onClick={() => setDiffs.mutate({ layout: v === 'split' ? 'split' : 'stacked' })}
                             className={cn(
                                 'h-5 rounded px-2 text-2xs capitalize',
-                                ui.diffSplit === (v === 'split')
+                                split === (v === 'split')
                                     ? 'bg-background font-medium text-foreground shadow-xs/5'
                                     : 'text-muted-foreground hover:text-foreground'
                             )}
@@ -184,7 +188,7 @@ export function DiffTab({ projectId }: { projectId: string }) {
                                     path={diff.data.path}
                                     oldText={diff.data.old}
                                     newText={diff.data.new}
-                                    split={ui.diffSplit}
+                                    split={split}
                                 />
                             </React.Suspense>
                         ) : null}

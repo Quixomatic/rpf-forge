@@ -101,10 +101,38 @@ export interface ForgeCore {
     profileFor?(dir: string): string;
     /** Settings › Instances: rpf's profiles, credential store and sign-in (rpforge/src/commands/forge-profiles.ts). */
     profiles?: ProfilesApi;
+    /** About and updates: rpf's update check and `rpf update` (forge-core/update, rpforge/src/commands/update.ts). */
+    update?: UpdateApi;
     /** How to run `rpf mcp` for a project (the CLI's own entry, so the same tools and gates apply). */
     mcpCommand(): McpCommand;
     /** The bundled `react-portal` skill text (forge-core/guides), one source with the CLI skills and MCP resources. */
     agentGuide(): string;
+}
+
+/** What Settings › About and updates knows about rpf's own version. */
+export interface UpdateState {
+    current: string;
+    /** The newest version on the registry (null: unknown or the check failed). */
+    latest: string | null;
+    /** When the registry was last asked (ISO), '' when never. */
+    checkedAt: string;
+    newer: boolean;
+    /** How rpf was installed (npm, pnpm, bun, yarn or unknown for a source checkout). */
+    installer: string;
+    /** The exact command `rpf update` runs ('' when the installer is unknown). */
+    command: string;
+    /** Why checks are off (RPF_NO_UPDATE_CHECK, the config switch), '' when on. */
+    disabled: string;
+}
+
+/** rpf's update check and updater, injected so the server uses the CLI's own code and cache. */
+export interface UpdateApi {
+    /** The cached state (no network). */
+    state(): UpdateState;
+    /** Asks the registry now (Check for updates) and returns the new state. */
+    check(): Promise<UpdateState>;
+    /** Runs the update command, streaming its output lines; resolves with its exit code. */
+    run(onLine: (line: string) => void): Promise<{ code: number }>;
 }
 
 /** A profile as Settings shows it: never a secret, only which secret fields are stored. */

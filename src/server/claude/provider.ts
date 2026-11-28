@@ -149,9 +149,13 @@ export class ClaudeProvider {
         return this.ctx.settings.read().connections.find((c) => c.kind === 'claude-subscription');
     }
 
-    /** The environment Claude Code runs with: the cleaned environment plus the connection's config folder. */
+    /**
+     * The environment Claude Code runs with: the cleaned environment, the connection's Variables (Settings), then its
+     * config folder. Variables are the user's own choice, so they may set what cleaning removed.
+     */
     env(c?: Connection): Record<string, string> {
         const env = cleanEnv(process.env);
+        if (c) Object.assign(env, this.ctx.settings.environment(c));
         if (c?.homePath) env.CLAUDE_CONFIG_DIR = c.homePath;
         return env;
     }

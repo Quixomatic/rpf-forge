@@ -1,11 +1,11 @@
 import * as React from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { CopyIcon, ExternalLinkIcon, PlusIcon, ShieldAlertIcon, StarIcon } from 'lucide-react';
+import { CopyIcon, EllipsisIcon, ExternalLinkIcon, PlusIcon, ShieldAlertIcon, StarIcon } from 'lucide-react';
 import { useTRPC } from '@/lib/trpc';
 import { cn, relTime } from '@/lib/utils';
 import { Button } from '@/components/ui/button';
 import { Checkbox, Field, Input } from '@/components/ui/form';
-import { Badge } from '@/components/ui/primitives';
+import { Badge, MenuContent, MenuItem, MenuRoot, MenuTrigger } from '@/components/ui/primitives';
 import { Spinner } from '@/components/ui/activity';
 import { SettingsSection } from './settings-providers';
 
@@ -249,6 +249,17 @@ function ProfileCard({
             </dl>
             {login ? (
                 <SignInWait login={login} />
+            ) : confirm ? (
+                // The confirm replaces the action row, so a narrow card never wraps a lone Remove onto its own line.
+                <div className="mt-3 flex flex-wrap items-center gap-1.5">
+                    <span className="me-auto text-xs text-muted-foreground">Remove {p.name} and its secrets?</span>
+                    <Button size="xs" variant="ghost-muted" onClick={() => setConfirm(false)}>
+                        Cancel
+                    </Button>
+                    <Button size="xs" variant="destructive" onClick={() => remove.mutate({ name: p.name })}>
+                        Remove
+                    </Button>
+                </div>
             ) : (
                 <div className="mt-3 flex flex-wrap items-center gap-1.5">
                     <Button
@@ -260,41 +271,35 @@ function ProfileCard({
                         Verify
                     </Button>
                     {oauth && <SignInButton name={p.name} again={p.token !== 'none'} />}
-                    {oauth && p.token !== 'none' && (
-                        <Button size="xs" variant="ghost-muted" onClick={() => logout.mutate({ name: p.name })}>
-                            Sign out
-                        </Button>
-                    )}
-                    {!p.default && (
-                        <Button size="xs" variant="ghost-muted" onClick={() => setDefault.mutate({ name: p.name })}>
-                            Make default
-                        </Button>
-                    )}
                     <Button size="xs" variant="ghost-muted" disabled={readOnly} onClick={onEdit}>
                         Edit
                     </Button>
-                    <span className="ml-auto">
-                        {confirm ? (
-                            <span className="flex items-center gap-1">
-                                <span className="text-xs text-muted-foreground">Remove {p.name} and its secrets?</span>
-                                <Button size="xs" variant="ghost-muted" onClick={() => setConfirm(false)}>
-                                    Cancel
-                                </Button>
-                                <Button size="xs" variant="destructive" onClick={() => remove.mutate({ name: p.name })}>
-                                    Remove
-                                </Button>
-                            </span>
-                        ) : (
-                            <Button
-                                size="xs"
-                                variant="ghost-muted"
-                                disabled={readOnly}
-                                onClick={() => setConfirm(true)}
-                            >
-                                Remove
-                            </Button>
-                        )}
-                    </span>
+                    {/* Less frequent actions sit in an ellipsis menu, as the reference app's row menus do (design: "⋯ Remove"). */}
+                    <MenuRoot>
+                        <MenuTrigger
+                            render={
+                                <Button
+                                    size="icon-xs"
+                                    variant="ghost-muted"
+                                    className="ms-auto"
+                                    aria-label={`More actions for ${p.name}`}
+                                />
+                            }
+                        >
+                            <EllipsisIcon />
+                        </MenuTrigger>
+                        <MenuContent align="end">
+                            {!p.default && (
+                                <MenuItem onClick={() => setDefault.mutate({ name: p.name })}>Make default</MenuItem>
+                            )}
+                            {oauth && p.token !== 'none' && (
+                                <MenuItem onClick={() => logout.mutate({ name: p.name })}>Sign out</MenuItem>
+                            )}
+                            <MenuItem disabled={readOnly} onClick={() => setConfirm(true)}>
+                                Remove…
+                            </MenuItem>
+                        </MenuContent>
+                    </MenuRoot>
                 </div>
             )}
         </div>

@@ -1,5 +1,6 @@
 import { MultiFileDiff } from '@pierre/diffs/react';
 import { useIsDark } from '@/lib/ui-state';
+import { useDiffPrefs } from '@/lib/diff-prefs';
 
 /** The highlighting language for a path, limited to the languages the build ships. */
 function langFor(path: string): string {
@@ -31,7 +32,7 @@ function langFor(path: string): string {
 
 /**
  * One file's diff rendered by `@pierre/diffs` (decision 13, the library the reference app's diff panel uses), unified
- * or split, light or dark, long lines wrapped. Loaded lazily with the Diff tab and expanded edit rows, so its
+ * or split, light or dark, long lines wrapped, whitespace-only changes hidden when Settings › Diffs says so. Loaded lazily with the Diff tab and expanded edit rows, so its
  * highlighter only downloads when a diff is first shown.
  */
 export default function DiffView({
@@ -48,12 +49,23 @@ export default function DiffView({
     header?: boolean;
 }) {
     const dark = useIsDark();
+    const prefs = useDiffPrefs();
     // Only a few languages ship (vite.config.ts DIFF_LANGS); other files diff as plain text.
     const lang = langFor(path);
     return (
         <MultiFileDiff
-            oldFile={{ name: path, contents: oldText, lang, cacheKey: `old:${path}:${oldText.length}` }}
-            newFile={{ name: path, contents: newText, lang, cacheKey: `new:${path}:${newText.length}` }}
+            oldFile={{
+                name: path,
+                contents: oldText,
+                lang,
+                cacheKey: `old:${path}:${oldText.length}:${prefs.ignoreWhitespace ? 1 : 0}`,
+            }}
+            newFile={{
+                name: path,
+                contents: newText,
+                lang,
+                cacheKey: `new:${path}:${newText.length}:${prefs.ignoreWhitespace ? 1 : 0}`,
+            }}
             disableWorkerPool
             options={{
                 diffStyle: split ? 'split' : 'unified',
@@ -63,6 +75,8 @@ export default function DiffView({
                 diffIndicators: 'bars',
                 lineDiffType: 'word',
                 hunkSeparators: 'line-info',
+                // Settings › Diffs: "Hide whitespace changes".
+                parseDiffOptions: { ignoreWhitespace: prefs.ignoreWhitespace },
             }}
         />
     );

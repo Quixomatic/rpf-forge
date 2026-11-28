@@ -24,10 +24,17 @@ import { AppModal, AppModalClose } from '@/components/app-modal';
 import { Kbd } from '@/components/ui/primitives';
 import { ProvidersSettings } from './settings-providers';
 import { InstancesSettings } from './settings-instances';
+import {
+    AboutSettings,
+    DiffsSettings,
+    KeybindingsSettings,
+    LicensesSettings,
+    ProjectsSettings,
+} from './settings-sections';
 
 /**
- * Settings (design §3.7): a section list on the left, grouped rows on the right. F0 has General, Appearance and a
- * first Providers section; the full provider flow (add-provider dialog, test, /models, prices) is F6.
+ * Settings (design §3.7): a section list on the left, grouped rows on the right, in the app modal. The sections live
+ * in settings-providers.tsx, settings-instances.tsx and settings-sections.tsx; Doctor and Skills arrive with F8.
  */
 
 const SECTIONS: { id: string; label: string; icon: LucideIcon; group: string }[] = [
@@ -142,7 +149,12 @@ export function SettingsPage({ section, onSection }: { section: string; onSectio
                         {cur.id === 'appearance' && <Appearance />}
                         {cur.id === 'providers' && <ProvidersSettings />}
                         {cur.id === 'instances' && <InstancesSettings />}
-                        {!['general', 'appearance', 'providers', 'instances'].includes(cur.id) && (
+                        {cur.id === 'projects' && <ProjectsSettings />}
+                        {cur.id === 'keybindings' && <KeybindingsSettings />}
+                        {cur.id === 'diffs' && <DiffsSettings />}
+                        {cur.id === 'about' && <AboutSettings />}
+                        {cur.id === 'licenses' && <LicensesSettings />}
+                        {['doctor', 'skills'].includes(cur.id) && (
                             <Section title={cur.label}>
                                 <Row
                                     title="Coming in a later phase"

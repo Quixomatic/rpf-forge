@@ -41,9 +41,22 @@ export interface PendingApproval {
 const chip =
     'inline-flex h-6 items-center gap-1 rounded-[var(--control-radius)] px-[7px] text-xs font-normal text-foreground/70 outline-none hover:bg-accent hover:text-foreground data-[popup-open]:bg-accent dark:text-muted-foreground [&_svg]:size-3.5';
 
-/** A provider's mark for the model chip and menus (brand marks in their colors, see provider-icons.tsx). */
-export function ProviderGlyph({ kind }: { kind?: string }) {
-    return <ProviderIcon kind={kind} />;
+/**
+ * A provider's mark for the model chip and menus (brand marks in their colors, see provider-icons.tsx), with the
+ * connection's initials badge when it has an accent or shares its kind with another connection.
+ */
+export function ProviderGlyph({
+    kind,
+    name,
+    accent,
+    badge,
+}: {
+    kind?: string;
+    name?: string;
+    accent?: string;
+    badge?: boolean;
+}) {
+    return <ProviderIcon kind={kind} name={name} accent={accent} badge={badge} />;
 }
 
 /** A model's Reasoning option (Claude: low … max, Ultrathink). */
@@ -81,7 +94,11 @@ export function ModelPicker({ value, onChange }: { value: ModelChoice | null; on
     return (
         <MenuRoot>
             <MenuTrigger className={cn(chip, 'max-w-48 sm:max-w-56')}>
-                {group ? <ProviderGlyph kind={group.kind} /> : <BotIcon />}
+                {group ? (
+                    <ProviderGlyph kind={group.kind} name={group.name} accent={group.accentColor} badge={group.badge} />
+                ) : (
+                    <BotIcon />
+                )}
                 <span className="min-w-0 truncate">{current?.name || value?.model || 'Choose a model'}</span>
                 {efforts.length > 0 && shownEffort && (
                     <span className="shrink-0 text-muted-foreground/80">{effortWord(efforts, shownEffort)}</span>
@@ -95,7 +112,7 @@ export function ModelPicker({ value, onChange }: { value: ModelChoice | null; on
                             <React.Fragment key={g.connectionId}>
                                 {gi > 0 && <MenuSeparator />}
                                 <MenuLabel className="flex items-center gap-1.5">
-                                    <ProviderGlyph kind={g.kind} />
+                                    <ProviderGlyph kind={g.kind} name={g.name} accent={g.accentColor} badge={g.badge} />
                                     {g.name}
                                     {!g.ready && (
                                         <span className="ml-1 text-warning-foreground">

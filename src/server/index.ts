@@ -83,6 +83,7 @@ export async function startForge(o: ForgeOptions): Promise<ForgeServer> {
         logins: new Map(),
         claude: null as unknown as ClaudeProvider,
         origin: () => `http://127.0.0.1:${bound}`,
+        appDir: o.appDir,
     };
     ctx.dev = new DevManager(ctx);
     ctx.browsers = new BrowserManager(ctx);

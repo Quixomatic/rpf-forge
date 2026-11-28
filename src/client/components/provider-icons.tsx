@@ -103,13 +103,90 @@ const MARKS: Record<string, (p: IconProps) => React.ReactElement> = {
 };
 
 /**
- * A connection kind's mark.
+ * Two-letter initials of a connection's name for its badge: the first letters of the first two words, or the first
+ * two letters of a single word (a camel-cased word splits at its humps, so "ClaudeWork" reads CW).
+ * @param label the connection's display name
+ * @returns up to two uppercase characters
+ */
+export function initials(label: string): string {
+    let words = label
+        .replace(/[^\p{L}\p{N}'’\s]+/gu, ' ')
+        .split(/\s+/)
+        .map((w) => w.replace(/^['’]+|['’]+$/g, ''))
+        .filter(Boolean);
+    if (words.length === 1) words = words[0]!.replace(/(\p{Ll})(\p{Lu})/gu, '$1 $2').split(' ');
+    if (!words.length) return '';
+    if (words.length === 1) return Array.from(words[0]!).slice(0, 2).join('').toUpperCase();
+    return words
+        .slice(0, 2)
+        .map((w) => (Array.from(w)[0] || '').toUpperCase())
+        .join('');
+}
+
+/** A valid `#rrggbb` accent, or undefined. */
+export function normalizeAccent(value: string | undefined): string | undefined {
+    const v = value?.trim();
+    return v && /^#[0-9a-fA-F]{6}$/.test(v) ? v : undefined;
+}
+
+/**
+ * Black or white text over an accent, whichever contrasts more (WCAG relative luminance).
+ * @param hex a `#rrggbb` color
+ */
+export function accentForeground(hex: string): string {
+    const lin = (i: number) => {
+        const c = parseInt(hex.slice(i, i + 2), 16) / 255;
+        return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+    };
+    const l = 0.2126 * lin(1) + 0.7152 * lin(3) + 0.0722 * lin(5);
+    return (l + 0.05) / 0.05 >= 1.05 / (l + 0.05) ? '#000000' : '#ffffff';
+}
+
+/**
+ * A connection kind's mark, optionally with the connection's initials badge in the bottom corner (filled with its
+ * accent color when one is set).
  * @param kind the connection kind
  * @param className size classes (default size-4)
+ * @param name the connection's display name (for the badge)
+ * @param accent the connection's accent color
+ * @param badge show the initials badge
  */
-export function ProviderIcon({ kind, className }: { kind?: string; className?: string }) {
+export function ProviderIcon({
+    kind,
+    className,
+    name,
+    accent,
+    badge,
+}: {
+    kind?: string;
+    className?: string;
+    name?: string;
+    accent?: string;
+    badge?: boolean;
+}) {
     const Mark = MARKS[kind || ''];
-    if (Mark) return <Mark className={cn('size-4 shrink-0', className)} />;
-    if (kind === 'mock') return <PlayIcon className={cn('size-4 shrink-0 text-muted-foreground', className)} />;
-    return <PlugIcon className={cn('size-4 shrink-0 text-muted-foreground', className)} />;
+    const mark = Mark ? (
+        <Mark className={cn('size-4 shrink-0', className)} />
+    ) : kind === 'mock' ? (
+        <PlayIcon className={cn('size-4 shrink-0 text-muted-foreground', className)} />
+    ) : (
+        <PlugIcon className={cn('size-4 shrink-0 text-muted-foreground', className)} />
+    );
+    const color = normalizeAccent(accent);
+    if (!badge || !name) return mark;
+    return (
+        <span className="relative inline-flex shrink-0 items-center justify-center" data-provider-accent={color}>
+            {mark}
+            <span
+                aria-hidden
+                className={cn(
+                    'pointer-events-none absolute -right-1 -bottom-1 flex h-3 min-w-3 items-center justify-center rounded-full border border-card px-0.5 text-[0.5rem] leading-none font-semibold shadow-sm',
+                    !color && 'bg-card text-muted-foreground'
+                )}
+                style={color ? { backgroundColor: color, color: accentForeground(color) } : undefined}
+            >
+                {initials(name)}
+            </span>
+        </span>
+    );
 }

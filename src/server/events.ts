@@ -11,6 +11,7 @@ export type ForgeEvent =
     | { type: 'chats'; projectId: string }
     | { type: 'projects' }
     | { type: 'settings' }
+    | { type: 'update'; line?: string; done?: { code: number } }
     /** Profiles changed; `login` reports how a sign-in started from Settings ended. */
     | { type: 'profiles'; login?: { id: string; ok: boolean; user?: string; error?: string } }
     /** The Claude provider's status changed (probe finished, plan limit reported). */

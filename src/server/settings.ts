@@ -35,10 +35,20 @@ export const ModelInfo = z.object({
     context: z.number().int().positive().optional(),
     vision: z.boolean().optional(),
     reasoning: z.boolean().optional(),
+    /** Added by the user with "Add custom model" (capability labels prove nothing for it). */
+    custom: z.boolean().optional(),
     /** Kept in the list but left out of the model picker (Settings › Models switch). */
     hidden: z.boolean().optional(),
 });
 export type ModelInfo = z.infer<typeof ModelInfo>;
+
+/** One environment variable of a connection (a sensitive one carries no value in forge.json). */
+export const EnvVar = z.object({
+    name: z.string().regex(/^[A-Za-z_][A-Za-z0-9_]*$/),
+    value: z.string().max(8192).optional(),
+    sensitive: z.boolean().default(true),
+});
+export type EnvVar = z.infer<typeof EnvVar>;
 
 export const Connection = z.object({
     /** Letters, digits, '-' or '_' (shown in the provider list; the key entry is `ai:<id>`). */
@@ -57,6 +67,16 @@ export const Connection = z.object({
     binaryPath: z.string().max(1000).optional(),
     /** Claude subscription: Claude Code's config folder (CLAUDE_CONFIG_DIR; empty = ~/.claude). */
     homePath: z.string().max(1000).optional(),
+    /** A hex accent (`#rrggbb`) that badges the brand mark with the connection's initials (picker, provider list). */
+    accentColor: z
+        .string()
+        .regex(/^#[0-9a-fA-F]{6}$/)
+        .optional(),
+    /**
+     * Claude subscription: extra environment variables for Claude Code (the reference app's per-instance Variables).
+     * A sensitive variable's value is kept in the credential store (`env:<NAME>` in the `ai:<id>` entry), never here.
+     */
+    environment: z.array(EnvVar).max(50).optional(),
     /** Last status check (Settings shows "Checked … ago"). */
     checkedAt: z.string().optional(),
     status: z.enum(['ready', 'error', 'unknown']).optional(),
@@ -92,6 +112,26 @@ export const ForgeSettings = z.object({
     /** User price overrides per `<connection kind>:<model id>`, USD per million tokens. */
     prices: z.record(z.string(), Price).default({}),
     appearance: z.object({ theme: z.enum(['system', 'light', 'dark']).default('system') }).default({ theme: 'system' }),
+    /** Where the new-project wizard puts new workspace folders (default: `~/rpf-projects`). */
+    projectsHome: z.string().max(1000).optional(),
+    /** Settings › Diffs (the reference app's diff settings). */
+    diffs: z
+        .object({
+            layout: z.enum(['stacked', 'split']).default('stacked'),
+            ignoreWhitespace: z.boolean().default(false),
+            colors: z.enum(['red-green', 'blue-orange']).default('red-green'),
+        })
+        .default({ layout: 'stacked', ignoreWhitespace: false, colors: 'red-green' }),
+    /**
+     * Settings › Keybindings: the user's changes to the default shortcuts, one per command (`key: ''` = unassigned).
+     * Commands without an entry keep their default.
+     */
+    keybindings: z
+        .array(z.object({ command: z.string().min(1).max(80), key: z.string().max(60) }))
+        .max(200)
+        .default([]),
+    /** First-run onboarding (design §17): finished or skipped once, it doesn't show again unless reset in About. */
+    onboarding: z.object({ completedAt: z.string().optional() }).default({}),
 });
 export type ForgeSettings = z.infer<typeof ForgeSettings>;
 
@@ -140,7 +180,57 @@ export class SettingsStore {
      */
     setKey(connectionId: string, apiKey: string): void {
         if (!this.secrets) throw new Error('The credential store is not available, so keys cannot be saved');
-        this.secrets.set(keyEntry(connectionId), apiKey ? { apiKey } : {});
+        // The entry also holds the connection's sensitive variables (`env:<NAME>`): keep them.
+        const { apiKey: _old, ...rest } = this.secrets.get(keyEntry(connectionId));
+        this.secrets.set(keyEntry(connectionId), apiKey ? { ...rest, apiKey } : rest);
+    }
+
+    /** Removes everything a connection keeps in the store (its key and sensitive variables). */
+    forget(connectionId: string): void {
+        if (this.secrets) this.secrets.set(keyEntry(connectionId), {});
+    }
+
+    /**
+     * Saves a connection's environment: plain values stay in forge.json, sensitive ones move to the credential store.
+     * A sensitive variable sent without a value keeps its stored one (write-only, as keys are).
+     * @param connectionId the connection
+     * @param vars the variables as the browser sent them
+     * @returns the variables as forge.json keeps them (sensitive ones without values)
+     * @throws when a sensitive value is given and the credential store isn't available
+     */
+    saveEnvironment(connectionId: string, vars: EnvVar[]): EnvVar[] {
+        const entry = this.secrets ? this.secrets.get(keyEntry(connectionId)) : {};
+        const next: Record<string, string> = {};
+        // Keep the key and only the sensitive variables still listed.
+        for (const [k, v] of Object.entries(entry)) if (!k.startsWith('env:')) next[k] = v;
+        const out: EnvVar[] = [];
+        for (const v of vars) {
+            if (!v.sensitive) {
+                out.push({ name: v.name, value: v.value || '', sensitive: false });
+                continue;
+            }
+            const value = v.value !== undefined ? v.value : entry[`env:${v.name}`];
+            if (value) next[`env:${v.name}`] = value;
+            out.push({ name: v.name, sensitive: true });
+        }
+        const changed = JSON.stringify(next) !== JSON.stringify(entry);
+        if (changed) {
+            if (!this.secrets)
+                throw new Error('The credential store is not available, so secret variables cannot be saved');
+            this.secrets.set(keyEntry(connectionId), next);
+        }
+        return out;
+    }
+
+    /** A connection's environment with sensitive values filled in from the store (backend only: Claude Code's env). */
+    environment(c: Connection): Record<string, string> {
+        const entry = this.secrets ? this.secrets.get(keyEntry(c.id)) : {};
+        const env: Record<string, string> = {};
+        for (const v of c.environment || []) {
+            const value = v.sensitive ? entry[`env:${v.name}`] : v.value;
+            if (value) env[v.name] = value;
+        }
+        return env;
     }
 
     /** What the browser may know about a key: whether it is set and its last four characters. */

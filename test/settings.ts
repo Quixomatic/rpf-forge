@@ -5,12 +5,13 @@
  *
  *   bun run test/settings.ts
  */
-import { mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { startForge, type ForgeCore } from '../src/server/index.ts';
 import type { ProfilesApi, PublicProfile } from '../src/server/core.ts';
 import { prettyModelName } from '../src/server/connections.ts';
+import { parseNotices } from '../src/server/notices.ts';
 
 let failed = 0;
 const ok = (name: string, cond: boolean, extra = '') => {
@@ -125,7 +126,37 @@ const core: ForgeCore = {
     mcpCommand: () => ({ command: 'false', args: [] }),
     agentGuide: () => '',
     profiles,
+    // About and updates: a fake of rpf's update API (the registry is never asked in tests).
+    update: {
+        state: () => ({ ...upd }),
+        check: async () => {
+            upd.latest = '9.9.9';
+            upd.newer = true;
+            upd.checkedAt = new Date().toISOString();
+            return { ...upd };
+        },
+        run: async (onLine) => {
+            onLine('$ npm install -g @quixomatic/rpf@latest');
+            return { code: 0 };
+        },
+    },
 };
+const upd = {
+    current: '0.0.0-test',
+    latest: null as string | null,
+    checkedAt: '',
+    newer: false,
+    installer: 'npm',
+    command: 'npm install -g @quixomatic/rpf@latest',
+    disabled: '',
+};
+// The notices file lives next to the client folder, as the build writes it.
+mkdirSync(join(TMP, 'noapp'), { recursive: true });
+writeFileSync(
+    join(TMP, 'THIRD_PARTY_NOTICES.txt'),
+    'Third-party software bundled in rpf forge (assets/forge-app).\nOwn code note.\n\n- alpha 1.0.0 (MIT)\n- @scope/beta 2.1.0 (Apache-2.0)\n\n' +
+        `${'='.repeat(78)}\nalpha 1.0.0\n\nMIT License text\n\n${'='.repeat(78)}\n@scope/beta 2.1.0\n\nApache text\n`
+);
 const srv = await startForge({ core, appDir: join(TMP, 'noapp'), open: PROJ, devMock: true });
 const state = JSON.parse(readFileSync(join(HOME, 'forge-server.json'), 'utf8'));
 const H = {
@@ -342,6 +373,140 @@ try {
     await trpc('profiles.remove', { name: 'dev' }, true);
     pl = await trpc('profiles.list');
     ok('profiles: removed with its secrets', pl.profiles.length === 1 && !profiles.secrets.has('dev'));
+
+    // ---- F6 part 2 ----
+    // Accent color and the initials badge: two connections of one kind both get the badge.
+    await trpc(
+        'settings.saveConnection',
+        { connection: { id: 'zai-a', kind: 'zai', name: 'z.ai', models: [] }, apiKey: 'sk-zai-aaaaaaaaaaaaaaaa' },
+        true
+    );
+    await trpc(
+        'settings.saveConnection',
+        {
+            connection: { id: 'zai-b', kind: 'zai', name: 'z.ai Work', models: [], accentColor: '#7c3aed' },
+            apiKey: 'sk-zai-bbbbbbbbbbbbbbbb',
+        },
+        true
+    );
+    const badAccent = await call(
+        'settings.saveConnection',
+        { connection: { id: 'zai-c', kind: 'zai', name: 'c', models: [], accentColor: 'purple' } },
+        true
+    );
+    ok('accent: only #rrggbb is accepted', !!badAccent.error);
+    let groups = await trpc('models');
+    const ga = groups.find((g: any) => g.connectionId === 'zai-a');
+    const gb = groups.find((g: any) => g.connectionId === 'zai-b');
+    ok('accent: both z.ai connections badged, accent passed', ga?.badge && gb?.badge && gb.accentColor === '#7c3aed');
+    await trpc('settings.removeConnection', { id: 'zai-b' }, true);
+    groups = await trpc('models');
+    const zais = groups.filter((g: any) => g.kind === 'zai');
+    ok(
+        'accent: a plain connection is badged only while its kind is shared',
+        zais.every((g: any) => g.badge === (zais.length > 1 || !!g.accentColor))
+    );
+    ok('remove: the key entry is gone', !mem.has('ai:zai-b'));
+
+    // Environment: sensitive values go to the store, never forge.json or the browser; plain ones stay readable.
+    await trpc(
+        'settings.saveConnection',
+        {
+            connection: {
+                id: 'claude',
+                kind: 'claude-subscription',
+                name: 'Claude',
+                models: [],
+                environment: [
+                    { name: 'HTTPS_PROXY', value: 'http://proxy:8080', sensitive: false },
+                    { name: 'ANTHROPIC_AUTH_TOKEN', value: 'tok-secret-123456789', sensitive: true },
+                ],
+            },
+        },
+        true
+    );
+    const fj = readFileSync(join(HOME, 'forge.json'), 'utf8');
+    ok('env: the secret is not in forge.json', !fj.includes('tok-secret') && fj.includes('HTTPS_PROXY'));
+    ok(
+        'env: the secret is in the store',
+        mem.get('ai:claude')?.['env:ANTHROPIC_AUTH_TOKEN'] === 'tok-secret-123456789'
+    );
+    let st = await trpc('settings.get');
+    let cl = st.connections.find((c: any) => c.id === 'claude');
+    const sec = cl.environment.find((v: any) => v.name === 'ANTHROPIC_AUTH_TOKEN');
+    ok('env: the browser sees "set", not the value', sec.set === true && sec.value === undefined);
+    ok(
+        'env: plain values are readable',
+        cl.environment.find((v: any) => v.name === 'HTTPS_PROXY')?.value === 'http://proxy:8080'
+    );
+    // A save without the value keeps the stored secret (write-only, like keys).
+    await trpc(
+        'settings.saveConnection',
+        {
+            connection: {
+                ...cl,
+                key: undefined,
+                needsKey: undefined,
+                environment: [{ name: 'ANTHROPIC_AUTH_TOKEN', sensitive: true }],
+            },
+        },
+        true
+    );
+    ok('env: kept without the value', mem.get('ai:claude')?.['env:ANTHROPIC_AUTH_TOKEN'] === 'tok-secret-123456789');
+    st = await trpc('settings.get');
+    cl = st.connections.find((c: any) => c.id === 'claude');
+    ok('env: a removed variable is gone', cl.environment.length === 1);
+
+    // Diffs and keybindings.
+    await trpc('settings.setDiffs', { colors: 'blue-orange', ignoreWhitespace: true }, true);
+    st = await trpc('settings.get');
+    ok(
+        'diffs: saved, layout kept',
+        st.diffs.colors === 'blue-orange' && st.diffs.ignoreWhitespace && st.diffs.layout === 'stacked'
+    );
+    await trpc('settings.setKeybinding', { command: 'usage.open', key: 'mod+shift+u' }, true);
+    await trpc('settings.setKeybinding', { command: 'diff.toggle', key: '' }, true);
+    st = await trpc('settings.get');
+    ok(
+        'keys: changed and unassigned',
+        st.keybindings.length === 2 && st.keybindings.some((k: any) => k.command === 'diff.toggle' && k.key === '')
+    );
+    await trpc('settings.setKeybinding', { command: 'usage.open', key: null }, true);
+    st = await trpc('settings.get');
+    ok('keys: reset removes the entry', st.keybindings.length === 1);
+
+    // Projects: display name and the projects folder.
+    await trpc('projects.rename', { id: pid, name: 'Sales portal' }, true);
+    let pls = await trpc('projects.list');
+    ok('projects: renamed, folder untouched', pls[0].name === 'Sales portal' && pls[0].path === PROJ);
+    await trpc('projects.rename', { id: pid, name: '' }, true);
+    pls = await trpc('projects.list');
+    ok('projects: back to the folder name', pls[0].name === 'proj');
+    const relHome = await call('settings.setProjectsHome', { path: 'relative/folder' }, true);
+    ok('projects home: a relative path is refused', !!relHome.error);
+    const ph = await trpc('settings.setProjectsHome', { path: join(TMP, 'portals') }, true);
+    ok(
+        'projects home: saved',
+        ph.projectsHome === join(TMP, 'portals') && (await trpc('meta')).projectsHome === ph.projectsHome
+    );
+
+    // About: the update state and a check; licenses parsed from the build's notices.
+    const u0 = await trpc('about.update');
+    ok('about: cached state', u0.current === '0.0.0-test' && u0.latest === null);
+    const u1 = await trpc('about.checkUpdate', {}, true);
+    ok('about: check finds a newer version', u1.newer && u1.latest === '9.9.9');
+    const n = await trpc('about.notices');
+    ok(
+        'licenses: entries with license ids and text',
+        n.entries.length === 2 &&
+            n.entries[1].name === '@scope/beta' &&
+            n.entries[1].license === 'Apache-2.0' &&
+            n.entries[0].text === 'MIT License text'
+    );
+    const parsed = parseNotices(readFileSync(join(TMP, 'THIRD_PARTY_NOTICES.txt'), 'utf8'));
+    ok('licenses: npm links', parsed.entries[0].sourceUrl === 'https://www.npmjs.com/package/alpha');
+    await trpc('settings.setOnboarded', { done: true }, true);
+    ok('onboarding: completed stamp', !!(await trpc('settings.get')).onboarding.completedAt);
 } catch (e) {
     failed++;
     console.log('FAIL  threw', e);

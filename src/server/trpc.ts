@@ -13,7 +13,9 @@ import { fetchModels, testConnection } from './connections.ts';
 import type { ProfilesApi } from './core.ts';
 import { CLAUDE_EFFORTS, CLAUDE_MODELS } from './claude/model-catalog.ts';
 import { existsSync, mkdirSync, readFileSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
-import { dirname } from 'node:path';
+import { homedir } from 'node:os';
+import { dirname, isAbsolute, join, resolve } from 'node:path';
+import { readNotices } from './notices.ts';
 
 /**
  * The app API (design §1b): tRPC v11 over fetch, served under /api/trpc, with one SSE subscription (`events`) for
@@ -41,7 +43,12 @@ const proc = t.procedure;
 /** The connection as the browser may see it: no key, only whether one is set and its last four characters. */
 function publicConnection(ctx: ForgeContext, c: Connection) {
     const hint = ctx.settings.keyHint(c.id);
-    return { ...c, key: hint, needsKey: needsKey(c.kind) };
+    const stored = ctx.settings.environment(c);
+    // Sensitive variables reach the browser as "set" or not, never their values.
+    const environment = (c.environment || []).map((v) =>
+        v.sensitive ? { name: v.name, sensitive: true, set: !!stored[v.name] } : { ...v, set: !!v.value }
+    );
+    return { ...c, environment, key: hint, needsKey: needsKey(c.kind) };
 }
 
 /** The injected profiles API, or PRECONDITION_FAILED when this rpf build has none. */
@@ -59,6 +66,12 @@ function efforts(kind: string) {
     return kind === 'claude-subscription' ? CLAUDE_EFFORTS : [];
 }
 
+/** The folder new projects go in: the user's setting (`~` expanded), else `~/rpf-projects`. */
+export function projectsHome(ctx: ForgeContext): string {
+    const v = ctx.settings.read().projectsHome;
+    return v ? resolve(v.replace(/^~(?=$|[\\/])/, homedir())) : join(homedir(), 'rpf-projects');
+}
+
 /** Throws NOT_FOUND for an unknown project id. */
 function projectOr404(ctx: ForgeContext, id: string) {
     const p = ctx.store.project(id);
@@ -72,7 +85,30 @@ export const router = t.router({
         home: ctx.core.home,
         devMock: ctx.devMock,
         keyStore: ctx.core.secrets ? ctx.core.secrets.describe() : null,
+        projectsHome: projectsHome(ctx),
     })),
+
+    /** Settings › About and updates, and Open-source licenses. */
+    about: t.router({
+        /** rpf's version state from the CLI's update cache (no network). */
+        update: proc.query(({ ctx }) => ctx.core.update?.state() ?? null),
+        /** Check for updates: asks the registry now (the user pressed the button). */
+        checkUpdate: proc.mutation(async ({ ctx }) => {
+            if (!ctx.core.update)
+                throw new TRPCError({ code: 'PRECONDITION_FAILED', message: 'Updates are checked by rpf update here' });
+            const st = await ctx.core.update.check();
+            ctx.bus.emit({ type: 'update' });
+            return st;
+        }),
+        /** The bundled packages' notices (THIRD_PARTY_NOTICES.txt next to the client). */
+        notices: proc.query(({ ctx }) => {
+            try {
+                return readNotices(ctx.appDir);
+            } catch (e) {
+                throw new TRPCError({ code: 'NOT_FOUND', message: (e as Error).message });
+            }
+        }),
+    }),
 
     projects: t.router({
         list: proc.query(({ ctx }) =>
@@ -108,6 +144,12 @@ export const router = t.router({
         }),
         remove: proc.input(z.object({ id: z.string() })).mutation(({ ctx, input }) => {
             ctx.store.removeProject(input.id);
+            ctx.bus.emit({ type: 'projects' });
+        }),
+        /** Settings › Projects: the project's display name ('' = the folder name). The folder is never renamed. */
+        rename: proc.input(z.object({ id: z.string(), name: z.string().max(80) })).mutation(({ ctx, input }) => {
+            projectOr404(ctx, input.id);
+            ctx.store.renameProject(input.id, input.name);
             ctx.bus.emit({ type: 'projects' });
         }),
     }),
@@ -337,6 +379,7 @@ export const router = t.router({
                             ? CLAUDE_MODELS.map((m) => ({ ...m }))
                             : BUILTIN_MODELS[c.kind] || [];
                 if (input.apiKey !== undefined) ctx.settings.setKey(c.id, input.apiKey.trim());
+                if (c.environment) c.environment = ctx.settings.saveEnvironment(c.id, c.environment);
                 ctx.settings.update((s) => {
                     const i = s.connections.findIndex((x) => x.id === c.id);
                     if (i >= 0) s.connections[i] = c;
@@ -349,7 +392,7 @@ export const router = t.router({
                 return publicConnection(ctx, c);
             }),
         removeConnection: proc.input(z.object({ id: z.string() })).mutation(({ ctx, input }) => {
-            if (ctx.core.secrets) ctx.settings.setKey(input.id, '');
+            ctx.settings.forget(input.id);
             ctx.settings.update((s) => {
                 s.connections = s.connections.filter((c) => c.id !== input.id);
                 if (s.defaults.chat?.connectionId === input.id) delete s.defaults.chat;
@@ -465,6 +508,53 @@ export const router = t.router({
                 });
                 ctx.bus.emit({ type: 'settings' });
             }),
+        /** Settings › Diffs: layout, whitespace and colors (the Diff tab and edit rows follow them). */
+        setDiffs: proc
+            .input(
+                z.object({
+                    layout: z.enum(['stacked', 'split']).optional(),
+                    ignoreWhitespace: z.boolean().optional(),
+                    colors: z.enum(['red-green', 'blue-orange']).optional(),
+                })
+            )
+            .mutation(({ ctx, input }) => {
+                ctx.settings.update((s) => {
+                    s.diffs = { ...s.diffs, ...input };
+                });
+                ctx.bus.emit({ type: 'settings' });
+            }),
+        /**
+         * Settings › Keybindings: one command's shortcut. `key` '' unassigns it; null resets it to the default (the
+         * user's entry is removed).
+         */
+        setKeybinding: proc
+            .input(z.object({ command: z.string().min(1).max(80), key: z.string().max(60).nullable() }))
+            .mutation(({ ctx, input }) => {
+                ctx.settings.update((s) => {
+                    s.keybindings = s.keybindings.filter((k) => k.command !== input.command);
+                    if (input.key !== null) s.keybindings.push({ command: input.command, key: input.key });
+                });
+                ctx.bus.emit({ type: 'settings' });
+            }),
+        /** Settings › Projects: the folder new projects go in ('' = the default, ~/rpf-projects). */
+        setProjectsHome: proc.input(z.object({ path: z.string().max(1000) })).mutation(({ ctx, input }) => {
+            const v = input.path.trim();
+            if (v && !isAbsolute(v.replace(/^~(?=$|[\\/])/, homedir())))
+                throw new TRPCError({ code: 'BAD_REQUEST', message: 'Use an absolute folder path (or ~/…)' });
+            ctx.settings.update((s) => {
+                if (v) s.projectsHome = v;
+                else delete s.projectsHome;
+            });
+            ctx.bus.emit({ type: 'settings' });
+            return { projectsHome: projectsHome(ctx) };
+        }),
+        /** Onboarding finished or skipped (true), or shown again from About (false). */
+        setOnboarded: proc.input(z.object({ done: z.boolean() })).mutation(({ ctx, input }) => {
+            ctx.settings.update((s) => {
+                s.onboarding = input.done ? { completedAt: new Date().toISOString() } : {};
+            });
+            ctx.bus.emit({ type: 'settings' });
+        }),
         setTheme: proc.input(z.object({ theme: z.enum(['system', 'light', 'dark']) })).mutation(({ ctx, input }) => {
             ctx.settings.update((s) => {
                 s.appearance.theme = input.theme;
@@ -902,32 +992,34 @@ export const router = t.router({
     }),
 
     /** Models the picker offers: every enabled connection's models, with whether it can run now. */
-    models: proc.query(({ ctx }) =>
-        ctx.settings
-            .read()
-            .connections.filter((c) => c.enabled && (c.kind !== 'mock' || ctx.devMock))
-            .map((c) => ({
-                connectionId: c.id,
-                name: c.name,
-                kind: c.kind,
-                ready:
-                    c.kind === 'claude-subscription'
-                        ? ctx.claude.peek().status !== 'error'
-                        : !needsKey(c.kind) || ctx.settings.keyHint(c.id).set,
-                defaultModel: c.defaultModel,
-                // Claude models carry their default Reasoning level from the catalog (the picker marks it).
-                models: c.models
-                    .filter((m) => !m.hidden)
-                    .map((m) => ({
-                        ...m,
-                        defaultEffort:
-                            c.kind === 'claude-subscription'
-                                ? CLAUDE_MODELS.find((x) => x.id === m.id)?.defaultEffort || 'medium'
-                                : undefined,
-                    })),
-                efforts: efforts(c.kind),
-            }))
-    ),
+    models: proc.query(({ ctx }) => {
+        const conns = ctx.settings.read().connections.filter((c) => c.enabled && (c.kind !== 'mock' || ctx.devMock));
+        return conns.map((c) => ({
+            connectionId: c.id,
+            name: c.name,
+            kind: c.kind,
+            accentColor: c.accentColor,
+            // The initials badge tells apart two connections of one kind, or shows a chosen accent (as the
+            // reference app's instance badge does).
+            badge: !!c.accentColor || conns.filter((x) => x.kind === c.kind).length > 1,
+            ready:
+                c.kind === 'claude-subscription'
+                    ? ctx.claude.peek().status !== 'error'
+                    : !needsKey(c.kind) || ctx.settings.keyHint(c.id).set,
+            defaultModel: c.defaultModel,
+            // Claude models carry their default Reasoning level from the catalog (the picker marks it).
+            models: c.models
+                .filter((m) => !m.hidden)
+                .map((m) => ({
+                    ...m,
+                    defaultEffort:
+                        c.kind === 'claude-subscription'
+                            ? CLAUDE_MODELS.find((x) => x.id === m.id)?.defaultEffort || 'medium'
+                            : undefined,
+                })),
+            efforts: efforts(c.kind),
+        }));
+    }),
 
     /** The live event channel (SSE). Reconnects resume after the last event id. */
     events: proc.input(z.object({ lastEventId: z.string().nullish() }).optional()).subscription(async function* ({

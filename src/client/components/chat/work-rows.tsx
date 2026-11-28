@@ -26,6 +26,7 @@ import {
     UploadIcon,
     TerminalIcon,
     RotateCcwIcon,
+    UsersIcon,
     type LucideIcon,
 } from 'lucide-react';
 import { cn, clock } from '@/lib/utils';
@@ -401,34 +402,52 @@ function useEdit(part: ToolPart) {
     const editId: string | undefined = part.output?.editId;
     const undone = useQuery({ ...trpc.edits.undone.queryOptions({ projectId }), enabled: !!editId && !!projectId });
     const undo = useMutation(trpc.edits.undo.mutationOptions());
+    // Parallel chats (design §4.2): the same query as the composer's banner, so this costs no extra request.
+    const overlapsQ = useQuery({
+        ...trpc.chats.overlaps.queryOptions({ projectId, chatId }),
+        enabled: !!editId && !!projectId && !!chatId,
+    });
     const [msg, setMsg] = React.useState('');
     if (!editId || !EDIT_TOOLS.has(toolName(part))) return null;
     const isUndone = !!undone.data?.includes(editId);
+    const others = (overlapsQ.data || []).filter((o) => o.path === part.output?.path);
+    const overlap = !isUndone && others.length > 0 && (
+        <span
+            className="inline-flex shrink-0 items-center gap-1 text-xs text-warning-foreground"
+            title={`Also changed by ${others.map((o) => `“${o.title}”`).join(', ')}. Undo merges around their edits.`}
+        >
+            <UsersIcon aria-hidden className="size-3" />
+            <span className="sr-only">Also changed by another chat</span>
+        </span>
+    );
     const actions = (
-        <span className="flex shrink-0 items-center gap-2 text-xs opacity-0 transition-opacity group-hover/timeline-row:opacity-100 group-focus-within/timeline-row:opacity-100">
-            <button
-                className="text-muted-foreground hover:text-foreground hover:underline"
-                onClick={(e) => {
-                    e.stopPropagation();
-                    setUi({ panelOpen: true, panelTab: 'diff', diffScope: 'session', diffPath: part.output?.path });
-                }}
-            >
-                View diff
-            </button>
-            {!isUndone && (
+        <>
+            {overlap}
+            <span className="flex shrink-0 items-center gap-2 text-xs opacity-0 transition-opacity group-hover/timeline-row:opacity-100 group-focus-within/timeline-row:opacity-100">
                 <button
-                    className="inline-flex items-center gap-1 text-muted-foreground hover:text-foreground"
-                    title="Undo this edit"
-                    onClick={async (e) => {
+                    className="text-muted-foreground hover:text-foreground hover:underline"
+                    onClick={(e) => {
                         e.stopPropagation();
-                        const r = await undo.mutateAsync({ projectId, chatId, editId });
-                        setMsg(r.ok ? '' : r.message || 'Undo failed');
+                        setUi({ panelOpen: true, panelTab: 'diff', diffScope: 'session', diffPath: part.output?.path });
                     }}
                 >
-                    <RotateCcwIcon className="size-3" /> Undo
+                    View diff
                 </button>
-            )}
-        </span>
+                {!isUndone && (
+                    <button
+                        className="inline-flex items-center gap-1 text-muted-foreground hover:text-foreground"
+                        title="Undo this edit"
+                        onClick={async (e) => {
+                            e.stopPropagation();
+                            const r = await undo.mutateAsync({ projectId, chatId, editId });
+                            setMsg(r.ok ? '' : r.message || 'Undo failed');
+                        }}
+                    >
+                        <RotateCcwIcon className="size-3" /> Undo
+                    </button>
+                )}
+            </span>
+        </>
     );
     return { editId, isUndone, actions, msg };
 }
@@ -522,8 +541,8 @@ export const failed = (p: ToolPart) =>
 export function DiffStat({ added, removed }: { added: number; removed: number }) {
     return (
         <span className="font-mono text-xs tabular-nums">
-            <span className="text-success-foreground">+{added}</span>{' '}
-            <span className="text-destructive-foreground">−{removed}</span>
+            <span className="text-diff-addition-foreground">+{added}</span>{' '}
+            <span className="text-diff-deletion-foreground">−{removed}</span>
         </span>
     );
 }

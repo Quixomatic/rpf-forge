@@ -90,7 +90,8 @@ export interface ProjectEntry {
 
 interface ProjectsIndex {
     format: 1;
-    projects: Record<string, { path: string; lastOpened: string }>;
+    /** `name`: the user's display name for the project (Settings › Projects), else the folder name. */
+    projects: Record<string, { path: string; lastOpened: string; name?: string }>;
 }
 
 /** Chat ids are uuids (or test ids): letters, digits and '-'. */
@@ -104,13 +105,14 @@ export class Store {
     }
 
     /** Every known project, newest first; folders that no longer exist are kept (shown as missing). */
-    projects(): (ProjectEntry & { missing: boolean })[] {
+    projects(): (ProjectEntry & { missing: boolean; folderName: string })[] {
         const idx = readJson<ProjectsIndex>(this.indexFile(), { format: 1, projects: {} });
         return Object.entries(idx.projects)
             .map(([id, p]) => ({
                 id,
                 path: p.path,
-                name: basename(p.path),
+                name: p.name || basename(p.path),
+                folderName: basename(p.path),
                 lastOpened: p.lastOpened,
                 missing: !existsSync(p.path),
             }))
@@ -135,13 +137,28 @@ export class Store {
         if (!known.path) writeJson(meta, { format: 1, path });
         const now = new Date().toISOString();
         const idx = readJson<ProjectsIndex>(this.indexFile(), { format: 1, projects: {} });
-        idx.projects[id] = { path, lastOpened: now };
+        const name = idx.projects[id]?.name;
+        idx.projects[id] = { path, lastOpened: now, ...(name ? { name } : {}) };
         writeJson(this.indexFile(), idx);
-        return { id, path, name: basename(path), lastOpened: now };
+        return { id, path, name: name || basename(path), lastOpened: now };
+    }
+
+    /**
+     * Sets (or with '' clears) a project's display name. Only Forge's index changes; the folder keeps its name.
+     * @param id the project
+     * @param name the new name, '' for the folder name
+     */
+    renameProject(id: string, name: string): void {
+        const idx = readJson<ProjectsIndex>(this.indexFile(), { format: 1, projects: {} });
+        const p = idx.projects[id];
+        if (!p) throw new Error('Unknown project');
+        if (name.trim()) p.name = name.trim().slice(0, 80);
+        else delete p.name;
+        writeJson(this.indexFile(), idx);
     }
 
     /** A project by id, or null. */
-    project(id: string): (ProjectEntry & { missing: boolean }) | null {
+    project(id: string): (ProjectEntry & { missing: boolean; folderName: string }) | null {
         return this.projects().find((p) => p.id === id) || null;
     }
 

@@ -133,6 +133,10 @@
     --color-info: var(--info);
     --color-info-foreground: var(--info-foreground);
     --color-tool-error-icon: var(--tool-error-icon);
+    --color-diff-addition: var(--diff-addition);
+    --color-diff-deletion: var(--diff-deletion);
+    --color-diff-addition-foreground: var(--diff-addition-foreground);
+    --color-diff-deletion-foreground: var(--diff-deletion-foreground);
     --color-sidebar: var(--sidebar);
     --color-sidebar-foreground: var(--sidebar-foreground);
     --color-sidebar-muted-foreground: var(--sidebar-muted-foreground);
@@ -438,4 +442,25 @@
 .prose-forge td {
     border: 1px solid var(--border);
     padding: 0.3rem 0.6rem;
+}
+
+/* Diff colors (Settings > Diffs): red and green by default, blue and orange for color-blind-friendly diffs. The
+   overrides reach the @pierre/diffs renderer through its own custom properties. */
+:root {
+    --diff-addition: var(--success);
+    --diff-deletion: var(--destructive);
+    --diff-addition-foreground: var(--success-foreground);
+    --diff-deletion-foreground: var(--destructive-foreground);
+}
+:root[data-diff-colors='blue-orange'] {
+    --diff-addition: oklch(0.546 0.245 262.881);
+    --diff-deletion: oklch(0.646 0.222 41.116);
+    --diff-addition-foreground: var(--diff-addition);
+    --diff-deletion-foreground: var(--diff-deletion);
+    --diffs-addition-color-override: var(--diff-addition);
+    --diffs-deletion-color-override: var(--diff-deletion);
+}
+:root.dark[data-diff-colors='blue-orange'] {
+    --diff-addition: oklch(0.707 0.165 254.624);
+    --diff-deletion: oklch(0.75 0.183 55.934);
 }

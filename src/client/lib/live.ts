@@ -16,6 +16,7 @@ export function useLiveEvents(): void {
                 switch (e.type) {
                     case 'projects':
                         qc.invalidateQueries({ queryKey: trpc.projects.list.queryKey() });
+                        qc.invalidateQueries({ queryKey: trpc.projects.get.pathKey() });
                         break;
                     case 'chats':
                     case 'run':
@@ -58,6 +59,13 @@ export function useLiveEvents(): void {
                         qc.invalidateQueries({ queryKey: trpc.settings.get.queryKey() });
                         qc.invalidateQueries({ queryKey: trpc.settings.prices.queryKey() });
                         qc.invalidateQueries({ queryKey: trpc.models.queryKey() });
+                        qc.invalidateQueries({ queryKey: trpc.meta.queryKey() });
+                        break;
+                    case 'update':
+                        qc.invalidateQueries({ queryKey: trpc.about.update.queryKey() });
+                        // The updater's output goes to Settings > Updates (it listens for this DOM event).
+                        if (e.line !== undefined || e.done)
+                            window.dispatchEvent(new CustomEvent('forge:update', { detail: e }));
                         break;
                     case 'profiles':
                         qc.invalidateQueries({ queryKey: trpc.profiles.list.queryKey() });

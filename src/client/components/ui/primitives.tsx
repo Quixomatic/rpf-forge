@@ -2,6 +2,7 @@ import * as React from 'react';
 import { Menu as M } from '@base-ui/react/menu';
 import { Tooltip as T } from '@base-ui/react/tooltip';
 import { Dialog as D } from '@base-ui/react/dialog';
+import { Popover as P } from '@base-ui/react/popover';
 import { XIcon } from 'lucide-react';
 import { cn } from '@/lib/utils';
 
@@ -67,6 +68,42 @@ export function MenuSeparator() {
 }
 
 export const MenuGroup = M.Group;
+
+/* ---------------- Popover ---------------- */
+
+export const PopoverRoot = P.Root;
+export const PopoverTrigger = P.Trigger;
+export const PopoverClose = P.Close;
+
+/** A popover surface with its portal and positioner (glass, rounded-lg; `padding` off for edge-to-edge content). */
+export function PopoverContent({
+    className,
+    align = 'start',
+    side = 'bottom',
+    sideOffset = 6,
+    children,
+}: {
+    className?: string;
+    align?: 'start' | 'center' | 'end';
+    side?: 'top' | 'bottom' | 'left' | 'right';
+    sideOffset?: number;
+    children: React.ReactNode;
+}) {
+    return (
+        <P.Portal>
+            <P.Positioner align={align} side={side} sideOffset={sideOffset} className="z-50 outline-none">
+                <P.Popup
+                    className={cn(
+                        'glass origin-[var(--transform-origin)] overflow-hidden rounded-lg text-sm outline-none transition-[opacity,scale] duration-150 data-[ending-style]:scale-98 data-[ending-style]:opacity-0 data-[starting-style]:scale-98 data-[starting-style]:opacity-0',
+                        className
+                    )}
+                >
+                    {children}
+                </P.Popup>
+            </P.Positioner>
+        </P.Portal>
+    );
+}
 
 /* ---------------- Tooltip ---------------- */
 

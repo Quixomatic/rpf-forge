@@ -1,7 +1,17 @@
 import * as React from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useRouterState } from '@tanstack/react-router';
-import { CheckIcon, ChevronDownIcon, PlusIcon, RefreshCwIcon, StarIcon, Trash2Icon, XIcon } from 'lucide-react';
+import {
+    CheckIcon,
+    ChevronDownIcon,
+    LockIcon,
+    LockOpenIcon,
+    PlusIcon,
+    RefreshCwIcon,
+    StarIcon,
+    Trash2Icon,
+    XIcon,
+} from 'lucide-react';
 import { useTRPC } from '@/lib/trpc';
 import { cn, relTime } from '@/lib/utils';
 import { Button } from '@/components/ui/button';
@@ -18,6 +28,7 @@ import {
     MenuTrigger,
 } from '@/components/ui/primitives';
 import { ProviderGlyph } from '@/components/chat/composer';
+import { AccentColorPicker } from '@/components/ui/color-picker';
 
 /**
  * Settings › Providers and models (design §3.7), the reference app's provider panel: a two-pane group with the
@@ -36,7 +47,17 @@ type Conn = {
     headers?: Record<string, string>;
     binaryPath?: string;
     homePath?: string;
-    models: { id: string; name?: string; context?: number; hidden?: boolean }[];
+    models: {
+        id: string;
+        name?: string;
+        context?: number;
+        vision?: boolean;
+        reasoning?: boolean;
+        hidden?: boolean;
+        custom?: boolean;
+    }[];
+    accentColor?: string;
+    environment?: { name: string; value?: string; sensitive: boolean; set?: boolean }[];
     defaultModel?: string;
     checkedAt?: string;
     status?: 'ready' | 'error' | 'unknown';
@@ -224,7 +245,12 @@ export function ProvidersSettings() {
                                             )}
                                         >
                                             <span className="flex size-5 items-center justify-center">
-                                                <ProviderGlyph kind={c.kind} />
+                                                <ProviderGlyph
+                                                    kind={c.kind}
+                                                    name={c.name}
+                                                    accent={c.accentColor}
+                                                    badge={hasBadge(c, conns)}
+                                                />
                                             </span>
                                             <div className="min-w-0 flex-1">
                                                 <div className="flex items-center gap-2">
@@ -279,6 +305,7 @@ export function ProvidersSettings() {
                                     key={cur.id}
                                     c={cur}
                                     claude={claude.data}
+                                    badge={hasBadge(cur, conns)}
                                     onRemoved={() => setSelected('')}
                                 />
                             ) : (
@@ -309,14 +336,39 @@ export function ProvidersSettings() {
     );
 }
 
-/** The connection as saveConnection takes it (no key hint, no derived fields). */
+/**
+ * The connection as saveConnection takes it: no key hint or derived fields, and sensitive variables without values
+ * unless one was just typed (the server keeps the stored ones).
+ */
 function strip(c: Conn): any {
     const { key: _k, needsKey: _n, ...rest } = c;
+    if (rest.environment)
+        rest.environment = rest.environment.map(({ set: _s, ...v }) =>
+            v.sensitive && v.value === undefined ? { name: v.name, sensitive: true } : v
+        );
     return rest;
 }
 
+/**
+ * Whether a connection's mark carries its initials badge: it has an accent color, or another connection shares its
+ * kind (the reference app's instance badge rule; disabled ones count only among disabled ones).
+ */
+function hasBadge(c: Conn, all: Conn[]): boolean {
+    return !!c.accentColor || all.filter((x) => x.kind === c.kind && (x.enabled || !c.enabled)).length > 1;
+}
+
 /** The editor of one connection (the right pane). */
-function ConnectionEditor({ c, claude, onRemoved }: { c: Conn; claude?: any; onRemoved: () => void }) {
+function ConnectionEditor({
+    c,
+    claude,
+    badge,
+    onRemoved,
+}: {
+    c: Conn;
+    claude?: any;
+    badge: boolean;
+    onRemoved: () => void;
+}) {
     const trpc = useTRPC();
     const qc = useQueryClient();
     const invalidate = () => qc.invalidateQueries({ queryKey: trpc.settings.get.queryKey() });
@@ -338,7 +390,7 @@ function ConnectionEditor({ c, claude, onRemoved }: { c: Conn; claude?: any; onR
     return (
         <>
             <div className="flex min-h-7 items-center gap-2 px-3 sm:px-4">
-                <ProviderGlyph kind={c.kind} />
+                <ProviderGlyph kind={c.kind} name={c.name} accent={c.accentColor} badge={badge} />
                 <h3 className="text-base font-semibold">{c.name}</h3>
                 <Badge variant="outline">{KIND_LABEL[c.kind] || c.kind}</Badge>
                 {c.kind === 'claude-subscription' && claude?.version && (
@@ -416,7 +468,15 @@ function ConnectionEditor({ c, claude, onRemoved }: { c: Conn; claude?: any; onR
                                   : 'Test'}
                         </Button>
                     </SettingsRow>
-                    <SettingsRow title="Display name" description="Shown in the provider list and the model picker.">
+                    <SettingsRow
+                        title="Display name"
+                        description="Shown in the provider list and the model picker. The accent color badges its mark."
+                    >
+                        <AccentColorPicker
+                            name={c.name}
+                            value={c.accentColor}
+                            onCommit={(hex) => commit({ accentColor: hex || undefined })}
+                        />
                         <Input
                             size="compact"
                             className="w-56"
@@ -554,9 +614,181 @@ function ConnectionEditor({ c, claude, onRemoved }: { c: Conn; claude?: any; onR
                     )}
                 </div>
             </SettingsSection>
+            {c.kind === 'claude-subscription' && (
+                <EnvironmentSection c={c} onSave={(environment) => commit({ environment })} />
+            )}
             <ModelsSection c={c} onSave={(models, defaultModel) => commit({ models, defaultModel })} />
         </>
     );
+}
+
+type EnvRow = { id: number; name: string; value?: string; sensitive: boolean; set?: boolean };
+let envRowId = 0;
+
+/**
+ * Environment (the reference app's per-instance Variables): extra variables for Claude Code, such as a base URL or a
+ * proxy. Sensitive ones (the default) are write-only: the server keeps their values in the credential store and the
+ * browser only learns that one is set. A row is saved once its name is valid.
+ */
+function EnvironmentSection({ c, onSave }: { c: Conn; onSave: (env: NonNullable<Conn['environment']>) => void }) {
+    const [rows, setRows] = React.useState<EnvRow[]>(() =>
+        (c.environment || []).map((v) => ({ ...v, id: envRowId++ }))
+    );
+    const valid = (n: string) => /^[A-Za-z_][A-Za-z0-9_]*$/.test(n);
+    /**
+     * Saves the rows with valid names; an unfinished row stays local until it has one, and a duplicate name waits
+     * for a fix.
+     */
+    const publish = (next: EnvRow[]) => {
+        setRows(next);
+        const names = next.map((r) => r.name.trim());
+        if (names.some((n, i) => n && names.indexOf(n) !== i)) return;
+        onSave(
+            next
+                .filter((r) => valid(r.name.trim()))
+                .map((r) => ({ name: r.name.trim(), sensitive: r.sensitive, value: r.value, set: r.set }))
+        );
+        // The typed secret has been sent; the browser forgets it.
+        setRows(next.map((r) => (r.sensitive ? { ...r, value: undefined } : r)));
+    };
+    const patch = (id: number, p: Partial<EnvRow>) => publish(rows.map((r) => (r.id === id ? { ...r, ...p } : r)));
+    return (
+        <SettingsSection title="Environment" plain>
+            <div className="mx-3 overflow-hidden rounded-xl border border-border/60 bg-card/40 shadow-xs/5 sm:mx-4">
+                <SettingsRow
+                    title="Variables"
+                    description="API keys, base URLs and other settings Claude Code reads from its environment."
+                >
+                    <Button
+                        size="xs"
+                        variant="outline"
+                        onClick={() => setRows([...rows, { id: envRowId++, name: '', sensitive: true }])}
+                    >
+                        <PlusIcon /> Add variable
+                    </Button>
+                </SettingsRow>
+                {rows.length > 0 && (
+                    <div className="space-y-2 px-3 pb-3 sm:px-4">
+                        {rows.map((r, i) => (
+                            <EnvVarRow
+                                key={r.id}
+                                row={r}
+                                index={i}
+                                invalid={!!r.name.trim() && !valid(r.name.trim())}
+                                onPatch={(p) => patch(r.id, p)}
+                                onRemove={() => publish(rows.filter((x) => x.id !== r.id))}
+                            />
+                        ))}
+                    </div>
+                )}
+            </div>
+        </SettingsSection>
+    );
+}
+
+/** One variable: name, value (write-only when sensitive), the sensitive toggle and remove. */
+function EnvVarRow({
+    row,
+    index,
+    invalid,
+    onPatch,
+    onRemove,
+}: {
+    row: EnvRow;
+    index: number;
+    invalid: boolean;
+    onPatch: (p: Partial<EnvRow>) => void;
+    onRemove: () => void;
+}) {
+    const [name, setName] = React.useState(row.name);
+    const [value, setValue] = React.useState(row.sensitive ? '' : row.value || '');
+    const label = row.name || `variable ${index + 1}`;
+    return (
+        <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+            <Input
+                size="compact"
+                mono
+                className="min-w-0 flex-1 sm:w-44 sm:flex-none"
+                placeholder="VARIABLE_NAME"
+                spellCheck={false}
+                aria-label={`Environment variable name ${index + 1}`}
+                aria-invalid={invalid || undefined}
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+                onBlur={() => name !== row.name && onPatch({ name: name.trim() })}
+            />
+            <Input
+                size="compact"
+                mono
+                className="min-w-0 flex-[2]"
+                type={row.sensitive ? 'password' : 'text'}
+                autoComplete="off"
+                placeholder={row.sensitive && row.set ? 'set · type to replace' : 'value'}
+                aria-label={`Value of ${label}`}
+                value={value}
+                onChange={(e) => setValue(e.target.value)}
+                onBlur={() => {
+                    // A sensitive value is sent once, then the field clears.
+                    if (row.sensitive) {
+                        if (!value) return;
+                        onPatch({ value, set: true });
+                        setValue('');
+                    } else if (value !== (row.value || '')) onPatch({ value });
+                }}
+            />
+            <Button
+                size="icon-xs"
+                variant="ghost-muted"
+                aria-pressed={row.sensitive}
+                aria-label={`Mark ${label} as ${row.sensitive ? 'not sensitive' : 'sensitive'}`}
+                title={
+                    row.sensitive ? 'Sensitive: kept encrypted, never shown again' : 'Not sensitive: kept in forge.json'
+                }
+                onClick={() =>
+                    // Turning sensitivity off drops the stored value: it was never in the browser to keep.
+                    onPatch(
+                        row.sensitive
+                            ? { sensitive: false, value: '', set: false }
+                            : { sensitive: true, value: value || undefined, set: !!value }
+                    )
+                }
+            >
+                {row.sensitive ? <LockIcon /> : <LockOpenIcon />}
+            </Button>
+            <Button
+                size="icon-xs"
+                variant="ghost-muted"
+                aria-label={`Remove environment variable ${label}`}
+                onClick={onRemove}
+            >
+                <XIcon />
+            </Button>
+            {invalid && (
+                <span className="basis-full text-xs text-destructive-foreground">
+                    Names use letters, digits and underscores, and don&apos;t start with a digit.
+                </span>
+            )}
+        </div>
+    );
+}
+
+/**
+ * A model's capability labels, the reference app's rule of labeling what departs from the norm: "No reasoning" only
+ * when other models of the connection reason, "No images" when the model can't see screenshots (they become text),
+ * plus the context window that Forge's compaction works from. Custom models prove nothing, so they get only the
+ * context when one is known.
+ * @param m the model
+ * @param all the connection's models
+ */
+function capabilityLabels(m: Conn['models'][number], all: Conn['models']): string[] {
+    const out: string[] = [];
+    if (m.context)
+        out.push(
+            `${m.context >= 1_000_000 ? `${m.context / 1_000_000}M` : `${Math.round(m.context / 1000)}k`} context`
+        );
+    if (!m.custom && m.vision === false) out.push('No images');
+    if (!m.custom && m.reasoning === false && all.some((x) => x.reasoning)) out.push('No reasoning');
+    return out;
 }
 
 /** The models of a connection: favorites (the provider default), picker visibility, custom models, Refresh. */
@@ -590,7 +822,7 @@ function ModelsSection({ c, onSave }: { c: Conn; onSave: (models: Conn['models']
         if (!id) return setError('Enter a model slug.');
         if (id.length > 128) return setError('Model slugs must be 128 characters or less.');
         if (c.models.some((m) => m.id === id)) return setError('That model is already in the list.');
-        onSave([...c.models, { id, name: id }], c.defaultModel);
+        onSave([...c.models, { id, name: id, custom: true }], c.defaultModel);
         setCustom('');
         setError('');
     };
@@ -661,7 +893,7 @@ function ModelsSection({ c, onSave }: { c: Conn; onSave: (models: Conn['models']
                             <div
                                 key={m.id}
                                 className={cn(
-                                    'group grid h-7 grid-cols-[1.5rem_minmax(0,1fr)_auto_auto] items-center gap-2 rounded-md px-2 hover:bg-muted/30',
+                                    'group grid h-7 grid-cols-[1.5rem_minmax(0,1fr)_auto_auto_auto] items-center gap-2 rounded-md px-2 hover:bg-muted/30',
                                     m.hidden && 'opacity-50'
                                 )}
                             >
@@ -681,7 +913,17 @@ function ModelsSection({ c, onSave }: { c: Conn; onSave: (models: Conn['models']
                                 </button>
                                 <span className="flex min-w-0 items-baseline gap-2">
                                     <span className="truncate text-sm">{m.name || m.id}</span>
-                                    <span className="truncate font-mono text-2xs text-muted-foreground">{m.id}</span>
+                                    {(m.name || m.id) !== m.id && (
+                                        <span className="truncate font-mono text-2xs text-muted-foreground/70">
+                                            {m.id}
+                                        </span>
+                                    )}
+                                    {m.custom && (
+                                        <span className="shrink-0 text-2xs text-muted-foreground/70">custom</span>
+                                    )}
+                                </span>
+                                <span className="hidden text-2xs text-muted-foreground/70 sm:inline">
+                                    {capabilityLabels(m, c.models).join(' · ')}
                                 </span>
                                 <span className="flex gap-0.5 opacity-0 group-hover:opacity-100">
                                     <Button
