@@ -1,0 +1,6 @@
+{
+    "_note": "USD per million tokens. Bundled prices, updated with rpf releases; the user's own prices in Settings win. Only prices read from the provider's pricing page are listed: a model without one shows tokens only.",
+    "zai:glm-5.3": { "input": 1.4, "cached": 0.26, "output": 4.4, "source": "z.ai pricing page, 2026-11-27" },
+    "zai:glm-5.3-flash": { "input": 0.15, "cached": 0.03, "output": 0.5, "source": "z.ai pricing page, 2026-11-27" },
+    "mock:replay": { "input": 1, "cached": 0.1, "output": 2, "source": "development replay model (no money is spent)" }
+}

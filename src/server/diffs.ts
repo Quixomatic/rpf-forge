@@ -185,6 +185,38 @@ export function fileDiff(
 }
 
 /**
+ * Same-file warnings for parallel chats (design §4.2): files this chat's latest turn edited that another chat's latest
+ * turn also edited, while either chat is running. Returns one entry per (file, other chat).
+ */
+export function overlaps(
+    ctx: ForgeContext,
+    projectId: string,
+    chatId: string
+): { path: string; chatId: string; title: string; running: boolean }[] {
+    const me = ctx.store.chat(projectId, chatId);
+    if (!me) return [];
+    const all = ctx.ledger.all(projectId).filter((r) => r.kind === 'agent');
+    const latestTurn = (c: { messages: { id: string; role: string }[] }) =>
+        [...c.messages].reverse().find((m) => m.role === 'user')?.id || '';
+    const pathsOf = (cid: string, turn: string) =>
+        new Set(all.filter((r) => r.chatId === cid && r.turnId === turn).map((r) => r.path));
+    const mine = pathsOf(chatId, latestTurn(me));
+    if (!mine.size) return [];
+    const out: { path: string; chatId: string; title: string; running: boolean }[] = [];
+    const meRunning = ctx.runs.has(chatId);
+    for (const s of ctx.store.chats(projectId)) {
+        if (s.id === chatId) continue;
+        const running = ctx.runs.has(s.id);
+        if (!running && !meRunning) continue;
+        const other = ctx.store.chat(projectId, s.id);
+        if (!other) continue;
+        for (const path of pathsOf(s.id, latestTurn(other)))
+            if (mine.has(path)) out.push({ path, chatId: s.id, title: other.title, running });
+    }
+    return out;
+}
+
+/**
  * Watches project folders for changes (the agent's, the user's, an editor's) and tells the UI, debounced, so the
  * Diff tab, the file tree and open file tabs refresh. `.git/`, `.forge/` and `node_modules/` are ignored.
  */

@@ -1,6 +1,14 @@
 import * as React from 'react';
 import type { UIMessage } from 'ai';
-import { ChevronDownIcon, ChevronRightIcon, CopyIcon, RotateCcwIcon } from 'lucide-react';
+import {
+    ArrowRightIcon,
+    ChevronDownIcon,
+    ChevronRightIcon,
+    CopyIcon,
+    Minimize2Icon,
+    RotateCcwIcon,
+} from 'lucide-react';
+import { ActivityShimmerOverlay } from '../ui/activity';
 import { cn, clock, duration } from '@/lib/utils';
 import { Markdown } from './markdown';
 import {
@@ -121,12 +129,15 @@ function TurnFold({
     open,
     onToggle,
     onUndo,
+    usage,
 }: {
     label: string;
     at?: string;
     open: boolean;
     onToggle: () => void;
     onUndo?: () => void;
+    /** The turn's tokens and cost, shown on hover (design §3.5: usage per turn in its footer). */
+    usage?: { input: number; output: number; cachedInput?: number; cost?: number | null };
 }) {
     const Chevron = open ? ChevronDownIcon : ChevronRightIcon;
     return (
@@ -149,11 +160,24 @@ function TurnFold({
                         <RotateCcwIcon className="size-3" /> Undo turn
                     </button>
                 )}
-                {at && (
+                {usage && (
                     <span
                         className={cn(
                             'text-xs text-muted-foreground tabular-nums opacity-0 transition-opacity group-hover/timeline-row:opacity-100',
                             !onUndo && 'ms-auto'
+                        )}
+                    >
+                        {fmtTokens(usage.input)} in
+                        {usage.cachedInput ? ` (${fmtTokens(usage.cachedInput)} cached)` : ''} ·{' '}
+                        {fmtTokens(usage.output)} out
+                        {typeof usage.cost === 'number' ? ` · ${fmtUsd(usage.cost)}` : ''}
+                    </span>
+                )}
+                {at && (
+                    <span
+                        className={cn(
+                            'text-xs text-muted-foreground tabular-nums opacity-0 transition-opacity group-hover/timeline-row:opacity-100',
+                            !onUndo && !usage && 'ms-auto'
                         )}
                     >
                         {clock(at)}
@@ -241,6 +265,7 @@ function AssistantMessage({
                 open={open}
                 onToggle={() => setOpen(!open)}
                 onUndo={hasEdits && turnId ? () => onUndoTurn(turnId) : undefined}
+                usage={m.metadata?.usage}
             />
             <div className="pt-2">
                 {open && list.filter((_, i) => i !== lastText).map(render)}
@@ -273,18 +298,109 @@ function WorkingRow({ since }: { since: number }) {
 /**
  * The scrollable timeline. It sticks to the bottom while new content streams, unless the user scrolled up.
  */
+/** A compaction as the chat record keeps it (server store.ts `Compaction`). */
+export interface CompactionInfo {
+    upTo: string;
+    summary: string;
+    turns: number;
+    before: number;
+    after: number;
+    model: { connectionId: string; model: string };
+    cost: number | null;
+}
+
+/** "96k", "8.7k", "412" for token counts. */
+export function fmtTokens(n: number): string {
+    return n >= 1_000_000
+        ? `${(n / 1_000_000).toFixed(1)}M`
+        : n >= 10_000
+          ? `${Math.round(n / 1000)}k`
+          : n >= 1000
+            ? `${(n / 1000).toFixed(1)}k`
+            : String(n);
+}
+
+/** "$0.06", "$0.003", "<$0.001" for costs. */
+export function fmtUsd(n: number): string {
+    if (n === 0) return '$0.00';
+    if (n < 0.001) return '<$0.001';
+    return n < 0.1 ? `$${n.toFixed(3)}` : `$${n.toFixed(2)}`;
+}
+
+/**
+ * The compaction divider (design §3.5; the reference UI's context-compaction separator): hairlines on both sides of
+ * "Compacted N earlier turns 96k → 8.7k tokens", the helper model and its cost, and "Show summary". While a compaction
+ * runs, the label carries the activity shimmer.
+ */
+function CompactionDivider({ c, active }: { c?: CompactionInfo; active?: boolean }) {
+    const [open, setOpen] = React.useState(false);
+    const label = (
+        <span className="flex min-w-0 items-center gap-1.5">
+            <Minimize2Icon aria-hidden className="size-3 shrink-0" />
+            {c ? (
+                <>
+                    Compacted {c.turns} earlier turn{c.turns === 1 ? '' : 's'} {fmtTokens(c.before)}
+                    <ArrowRightIcon aria-hidden className="size-3" />
+                    {fmtTokens(c.after)} tokens
+                    <span className="opacity-80">
+                        · {c.model.model}
+                        {c.cost !== null ? ` · ${fmtUsd(c.cost)}` : ''}
+                    </span>
+                </>
+            ) : (
+                'Compacting earlier turns…'
+            )}
+        </span>
+    );
+    return (
+        <div className="py-1">
+            <div
+                role="separator"
+                aria-label={c ? `Compacted ${c.turns} earlier turns` : 'Compacting'}
+                className="flex w-full items-center gap-3 py-1 text-xs text-muted-foreground"
+            >
+                <span className="h-px flex-1 bg-border/70" />
+                <span className="relative min-w-0 overflow-hidden">
+                    {label}
+                    {active && <ActivityShimmerOverlay>{label}</ActivityShimmerOverlay>}
+                </span>
+                {c && (
+                    <button
+                        onClick={() => setOpen(!open)}
+                        className="shrink-0 text-xs text-muted-foreground underline-offset-4 hover:text-foreground hover:underline"
+                    >
+                        {open ? 'Hide summary' : 'Show summary'}
+                    </button>
+                )}
+                <span className="h-px flex-1 bg-border/70" />
+            </div>
+            {open && c && (
+                <div className="mx-auto mt-1 mb-2 max-w-[40rem] rounded-lg border bg-muted/40 px-3 py-2">
+                    <Markdown text={c.summary} />
+                </div>
+            )}
+        </div>
+    );
+}
+
 export function Timeline({
     messages,
     running,
     runStarted,
     onApprove,
     error,
+    compactions = [],
+    compacting,
 }: {
     messages: ForgeMessage[];
     running: boolean;
     runStarted: number;
     onApprove: (approvalId: string, approved: boolean, always?: boolean) => void;
     error?: string;
+    /** The chat's compactions: a divider follows each one's last summarized message. */
+    compactions?: CompactionInfo[];
+    /** A compaction is running (a live divider at the end). */
+    compacting?: boolean;
 }) {
     const ref = React.useRef<HTMLDivElement>(null);
     const stick = React.useRef(true);
@@ -303,19 +419,26 @@ export function Timeline({
             className="fade-top min-h-0 flex-1 overflow-y-auto px-3 sm:px-12"
         >
             <div className="mx-auto w-full max-w-[var(--chat-max)] pt-4 pb-6">
-                {messages.map((m, i) =>
-                    m.role === 'user' ? (
-                        <UserMessage key={m.id} m={m} canRewind={!running} />
-                    ) : (
-                        <AssistantMessage
-                            key={m.id}
-                            m={m}
-                            streaming={running && m === last}
-                            onApprove={onApprove}
-                            turnId={[...messages.slice(0, i)].reverse().find((x) => x.role === 'user')?.id}
-                        />
-                    )
-                )}
+                {messages.map((m, i) => (
+                    <React.Fragment key={m.id}>
+                        {m.role === 'user' ? (
+                            <UserMessage m={m} canRewind={!running} />
+                        ) : (
+                            <AssistantMessage
+                                m={m}
+                                streaming={running && m === last}
+                                onApprove={onApprove}
+                                turnId={[...messages.slice(0, i)].reverse().find((x) => x.role === 'user')?.id}
+                            />
+                        )}
+                        {compactions
+                            .filter((c) => c.upTo === m.id)
+                            .map((c) => (
+                                <CompactionDivider key={`c${c.upTo}`} c={c} />
+                            ))}
+                    </React.Fragment>
+                ))}
+                {compacting && <CompactionDivider active />}
                 {running && <WorkingRow since={runStarted} />}
                 {error && (
                     <div

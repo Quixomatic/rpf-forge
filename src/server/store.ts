@@ -14,7 +14,24 @@ export interface ForgeMessageMeta {
     model?: ModelSelection;
     createdAt?: string;
     finishedAt?: string;
-    usage?: { input: number; cachedInput: number; output: number; reasoning: number };
+    usage?: { input: number; cachedInput: number; output: number; reasoning: number; cost?: number | null };
+}
+
+/**
+ * A compaction (design §4.1): the messages up to `upTo` (inclusive) are summarized for the model; the UI keeps them
+ * and shows a divider after `upTo` with the summary behind "Show summary".
+ */
+export interface Compaction {
+    upTo: string;
+    summary: string;
+    at: string;
+    /** User turns the summary replaced. */
+    turns: number;
+    /** Estimated tokens before and after (the summary). */
+    before: number;
+    after: number;
+    model: ModelSelection;
+    cost: number | null;
 }
 
 export type ForgeUIMessage = UIMessage<ForgeMessageMeta>;
@@ -31,6 +48,8 @@ export interface ChatRecord {
     safety?: { remoteWrites: boolean; browserWrites: boolean };
     /** Command prefixes the user chose "Always allow this session" for (never instance-reaching ones). */
     allowPrefixes?: string[];
+    /** Compactions, oldest first (the model sees the latest summary and the messages after its `upTo`). */
+    compactions?: Compaction[];
     messages: ForgeUIMessage[];
 }
 

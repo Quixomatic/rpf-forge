@@ -5,6 +5,7 @@ import {
     existsSync,
     mkdirSync,
     mkdtempSync,
+    readdirSync,
     readFileSync,
     rmSync,
     unlinkSync,
@@ -71,6 +72,19 @@ export class Ledger {
         if (!hash || !/^[0-9a-f]{64}$/.test(hash)) return null;
         const f = join(this.blobDir(projectId), `${hash}.txt`);
         return existsSync(f) ? readFileSync(f, 'utf8') : null;
+    }
+
+    /**
+     * A stored text by a hash prefix (at least 16 hex characters), as `read_output` ids name trimmed tool outputs.
+     * @returns the text, or null when none (or more than one) matches
+     */
+    findText(projectId: string, prefix: string): string | null {
+        if (!/^[0-9a-f]{16,64}$/.test(prefix)) return null;
+        if (prefix.length === 64) return this.getText(projectId, prefix);
+        const dir = this.blobDir(projectId);
+        if (!existsSync(dir)) return null;
+        const hits = readdirSync(dir).filter((n) => n.startsWith(prefix) && n.endsWith('.txt'));
+        return hits.length === 1 ? readFileSync(join(dir, hits[0]!), 'utf8') : null;
     }
 
     /**

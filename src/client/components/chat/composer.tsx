@@ -212,6 +212,10 @@ export function Composer({
     pending,
     onAnswer,
     cost,
+    costTip,
+    context,
+    onCompact,
+    compacting,
     autoFocus,
     placeholder = 'Ask anything. @ files, / commands',
     initialText = '',
@@ -226,7 +230,14 @@ export function Composer({
     onModel: (m: ModelChoice) => void;
     pending?: PendingApproval | null;
     onAnswer?: (approved: boolean, always?: boolean) => void;
+    /** The chat's cost so far ("$0.06"), or its tokens when no price is known. */
     cost?: string;
+    costTip?: string;
+    /** Tokens of history the next run sends (the last run's input), for the compact control. */
+    context?: string;
+    /** Compacts the history now (the context control's click, and /compact). */
+    onCompact?: () => void;
+    compacting?: boolean;
     autoFocus?: boolean;
     placeholder?: string;
     /** Text the composer starts with (a rewound message to edit and resend). */
@@ -247,6 +258,12 @@ export function Composer({
     const send = () => {
         const t = text.trim();
         if (!t || running) return;
+        // /compact is ours: it compacts the history instead of going to the model.
+        if (/^\/compact$/i.test(t) && onCompact) {
+            onCompact();
+            setText('');
+            return;
+        }
         onSend(t);
         setText('');
     };
@@ -301,16 +318,35 @@ export function Composer({
                                 <PaperclipIcon />
                             </Button>
                         </Tip>
-                        {cost && (
-                            <Tip label="Context used by this chat (compaction arrives in F5)">
-                                <span className="flex h-7 shrink-0 items-center gap-1.5 rounded-[var(--control-radius)] px-2 text-sm text-foreground/80 tabular-nums sm:h-6 sm:text-xs [&_svg]:size-3.5 [&_svg]:text-muted-foreground">
-                                    <Minimize2Icon />
-                                    <span className="text-muted-foreground">{cost}</span>
-                                </span>
+                        {context && (
+                            <Tip
+                                label={
+                                    compacting
+                                        ? 'Compacting the history…'
+                                        : `Compact ${context} tokens of history now (or type /compact). The newest four turns stay.`
+                                }
+                            >
+                                <button
+                                    type="button"
+                                    onClick={onCompact}
+                                    disabled={!onCompact || compacting || running}
+                                    aria-label={`Compact ${context} tokens of history`}
+                                    className="flex h-7 shrink-0 cursor-pointer items-center gap-1.5 rounded-[var(--control-radius)] px-2 text-sm text-foreground/80 tabular-nums transition-colors hover:bg-accent disabled:cursor-default disabled:hover:bg-transparent sm:h-6 sm:text-xs [&_svg]:size-3.5 [&_svg]:text-muted-foreground"
+                                >
+                                    <Minimize2Icon className={cn(compacting && 'animate-pulse')} />
+                                    <span className="text-muted-foreground">{context}</span>
+                                </button>
                             </Tip>
                         )}
                         {/* The controls sit right, next to send (the reference layout). */}
                         <span className="ml-auto" />
+                        {cost && (
+                            <Tip label={costTip || 'This chat so far'}>
+                                <span className="flex h-7 shrink-0 items-center px-1.5 text-xs text-muted-foreground tabular-nums sm:h-6">
+                                    {cost}
+                                </span>
+                            </Tip>
+                        )}
                         <SafetyChip value={safety} onChange={onSafety} />
                         <ModelPicker value={model} onChange={onModel} />
                         <span className="w-1" />

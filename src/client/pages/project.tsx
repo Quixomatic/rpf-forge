@@ -23,7 +23,7 @@ export function ProjectPage({ projectId, chatId }: { projectId: string; chatId?:
     }, [project.data]);
     return (
         <div className="flex min-w-0 flex-1">
-            <div className="flex min-w-0 flex-1 flex-col">
+            <div className="flex min-h-0 min-w-0 flex-1 flex-col">
                 {chatId ? (
                     <ChatView projectId={projectId} chatId={chatId} />
                 ) : (
@@ -46,7 +46,7 @@ function DraftHero({ projectId, name }: { projectId: string; name: string }) {
     const def = settings.data?.projects[projectId]?.chat || settings.data?.defaults.chat || null;
     const current = model || def;
     return (
-        <div className="flex min-w-0 flex-1 flex-col">
+        <div className="flex min-h-0 min-w-0 flex-1 flex-col">
             <ChatHeader title="New chat" projectName={name} projectId={projectId} />
             <div className="flex min-h-0 flex-1 flex-col px-3 sm:px-12">
                 <div className="shrink-0" style={{ flexBasis: 'max(0px, calc(50% - 5rem))' }} />

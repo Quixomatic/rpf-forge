@@ -6,7 +6,9 @@ import { Connection, ModelSelection } from './settings.ts';
 import { gitInfo, listTree } from './project-info.ts';
 import { resolveInRoot, writeRefusal } from './agent/sandbox.ts';
 import { sha, undoEdit } from './ledger.ts';
-import { changedFiles, fileDiff } from './diffs.ts';
+import { changedFiles, fileDiff, overlaps } from './diffs.ts';
+import { compactChat } from './agent/compact.ts';
+import { chatUsage, readAllUsage, usageReport } from './usage.ts';
 import { existsSync, mkdirSync, readFileSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 
@@ -219,6 +221,50 @@ export const router = t.router({
             ctx.runs.get(input.chatId)?.abort();
             return { stopped: ctx.runs.has(input.chatId) };
         }),
+        /** /compact: summarize the turns before the newest four with the helper model (design §4.1). */
+        compact: proc
+            .input(z.object({ projectId: z.string(), chatId: z.string() }))
+            .mutation(async ({ ctx, input }) => {
+                const chat = ctx.store.chat(input.projectId, input.chatId);
+                if (!chat) throw new TRPCError({ code: 'NOT_FOUND', message: 'Unknown chat' });
+                if (ctx.runs.has(chat.id))
+                    throw new TRPCError({ code: 'CONFLICT', message: 'Wait for the run to finish, then compact' });
+                const model = chat.model || ctx.settings.defaultChatModel(input.projectId);
+                if (!model) throw new TRPCError({ code: 'PRECONDITION_FAILED', message: 'Connect a provider first' });
+                let c;
+                try {
+                    c = await compactChat(ctx, input.projectId, chat, model);
+                } catch (e) {
+                    throw new TRPCError({ code: 'PRECONDITION_FAILED', message: String((e as Error).message) });
+                }
+                if (!c)
+                    throw new TRPCError({
+                        code: 'BAD_REQUEST',
+                        message: 'Nothing to compact yet: the newest four turns always stay as they are',
+                    });
+                return c;
+            }),
+        /** Same-file warnings: files this chat's latest turn shares with another running chat's (design §4.2). */
+        overlaps: proc
+            .input(z.object({ projectId: z.string(), chatId: z.string() }))
+            .query(({ ctx, input }) => overlaps(ctx, input.projectId, input.chatId)),
+        /** The chat's usage: totals and per-message cost (the composer and the turn footer). */
+        usage: proc
+            .input(z.object({ projectId: z.string(), chatId: z.string() }))
+            .query(({ ctx, input }) => chatUsage(ctx.core.home, input.projectId, input.chatId)),
+    }),
+
+    /** The Usage view (design §3.7): tokens and cost per day, by project, model and connection. No budgets. */
+    usage: t.router({
+        report: proc
+            .input(z.object({ days: z.number().int().min(0).max(3650).default(30) }))
+            .query(({ ctx, input }) => {
+                const since = input.days ? new Date(Date.now() - input.days * 86400_000).toISOString() : '';
+                const names = Object.fromEntries(ctx.store.projects().map((p) => [p.id, p.name]));
+                const s = ctx.settings.read();
+                const conns = Object.fromEntries(s.connections.map((c) => [c.id, c.name]));
+                return { ...usageReport(readAllUsage(ctx.core.home), since, names), connectionNames: conns };
+            }),
     }),
 
     settings: t.router({

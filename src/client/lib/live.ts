@@ -24,6 +24,10 @@ export function useLiveEvents(): void {
                         // The open chat's title (set from its first message) and running flag.
                         qc.invalidateQueries({ queryKey: trpc.chats.get.pathKey() });
                         qc.invalidateQueries({ queryKey: trpc.chats.recent.pathKey() });
+                        // Costs, the Usage view and same-file warnings change with every run.
+                        qc.invalidateQueries({ queryKey: trpc.chats.usage.pathKey() });
+                        qc.invalidateQueries({ queryKey: trpc.chats.overlaps.pathKey() });
+                        qc.invalidateQueries({ queryKey: trpc.usage.report.pathKey() });
                         break;
                     case 'dev':
                         qc.invalidateQueries({ queryKey: trpc.dev.status.queryKey({ projectId: e.projectId }) });
@@ -37,6 +41,7 @@ export function useLiveEvents(): void {
                         qc.invalidateQueries({ queryKey: trpc.terminals.list.queryKey({ projectId: e.projectId }) });
                         break;
                     case 'files':
+                        qc.invalidateQueries({ queryKey: trpc.chats.overlaps.pathKey() });
                         qc.invalidateQueries({ queryKey: trpc.diffs.files.pathKey() });
                         qc.invalidateQueries({ queryKey: trpc.diffs.file.pathKey() });
                         qc.invalidateQueries({ queryKey: trpc.files.tree.pathKey() });

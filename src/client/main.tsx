@@ -21,6 +21,7 @@ import { TooltipProvider } from './components/ui/primitives';
 import { HomePage } from './pages/home';
 import { ProjectPage } from './pages/project';
 import { SettingsModal } from './pages/settings';
+import { UsageModal } from './pages/usage';
 import { useOpenSettings } from './lib/settings-nav';
 
 /**
@@ -61,8 +62,16 @@ function Shell() {
             <main className="flex min-w-0 flex-1 bg-background">
                 <Outlet />
             </main>
-            {search.settings && (
-                <SettingsModal section={search.settings} onSection={openSettings} onClose={() => openSettings(null)} />
+            {search.settings === 'usage' ? (
+                <UsageModal onClose={() => openSettings(null)} />
+            ) : (
+                search.settings && (
+                    <SettingsModal
+                        section={search.settings}
+                        onSection={openSettings}
+                        onClose={() => openSettings(null)}
+                    />
+                )
             )}
         </div>
     );

@@ -624,6 +624,48 @@ try {
         delete core.workspace;
     }
 
+    // F5: usage rows and the chat's cost, /compact (refused with too few turns, then a summary), runs after it.
+    {
+        const c5 = await trpc('chats.create', { projectId: pid }, true);
+        let n5 = 0;
+        const say = (text: string) =>
+            chat({
+                projectId: pid,
+                chatId: c5.id,
+                message: { id: `f5-${++n5}`, role: 'user', parts: [{ type: 'text', text }] },
+            });
+        await say('list tools');
+        const u1 = await trpc('chats.usage', { projectId: pid, chatId: c5.id });
+        ok(
+            'usage: a run is recorded with its cost',
+            u1.totals.calls === 1 && u1.totals.cost > 0 && Object.keys(u1.messages).length === 1,
+            JSON.stringify(u1)
+        );
+        const early = await fetch(`${srv.url}/api/trpc/chats.compact`, {
+            method: 'POST',
+            headers: H,
+            body: JSON.stringify({ projectId: pid, chatId: c5.id }),
+        });
+        ok('compact: refused while only recent turns exist', early.status === 400);
+        for (let i = 0; i < 5; i++) await say('list tools');
+        const comp = await trpc('chats.compact', { projectId: pid, chatId: c5.id }, true);
+        ok('compact: older turns summarized by the helper model', comp.turns === 2 && /## Goal/.test(comp.summary));
+        const rec = await trpc('chats.get', { projectId: pid, chatId: c5.id });
+        ok('compact: kept on the chat, full history kept', rec.compactions.length === 1 && rec.messages.length === 12);
+        const after = await say('list tools');
+        ok(
+            'compact: the next run works on the compacted context',
+            after.some((x: any) => x.type === 'finish')
+        );
+        const rep = await trpc('usage.report', { days: 30 });
+        ok(
+            'usage: report with runs and the compaction',
+            rep.totals.calls >= 8 && rep.kinds.some((k: any) => k.key === 'compaction') && rep.projects.length >= 1
+        );
+        const ov = await trpc('chats.overlaps', { projectId: pid, chatId: c5.id });
+        ok('overlaps: none for a chat without edits', Array.isArray(ov) && ov.length === 0);
+    }
+
     // No key → clear error
     await trpc('settings.setDefault', { which: 'chat', model: { connectionId: 'z', model: 'glm-5.3' } }, true);
     await trpc('settings.saveConnection', { connection: { id: 'z', kind: 'zai', name: 'z.ai' }, apiKey: '' }, true);

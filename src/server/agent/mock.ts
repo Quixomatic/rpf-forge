@@ -59,6 +59,11 @@ interface Step {
  * @param toolNames the tools this run offers (for the `list tools` script)
  */
 export function nextStep(prompt: LanguageModelV4Prompt, toolNames: string[] = []): Step {
+    const system = prompt.find((m) => m.role === 'system');
+    if (system && typeof system.content === 'string' && system.content.startsWith('You are compacting'))
+        return {
+            text: '## Goal\nReplay conversation (development).\n## Decisions\n- none\n## Files touched\n- none\n## Open problems\n- none\n## Last push plan\n- none\n## User preferences\n- none',
+        };
     const user = lastUserText(prompt);
     const done = resultsSinceUser(prompt);
     const edit = /\bedit\s+(\S+)/i.exec(user);
@@ -154,8 +159,20 @@ export function mockModel(modelId: string, delayMs = Number(process.env.FORGE_MO
         provider: 'forge-mock',
         modelId,
         supportedUrls: {},
-        async doGenerate() {
-            throw new Error('the replay model only streams');
+        // Non-streaming calls (compaction summaries): the same script, text only.
+        async doGenerate(options) {
+            const step = nextStep(options.prompt, []);
+            const inTok = JSON.stringify(options.prompt).length >> 2;
+            const outTok = (step.text || '').length >> 2;
+            return {
+                content: [{ type: 'text', text: step.text || '' }],
+                finishReason: { unified: 'stop', raw: undefined },
+                usage: {
+                    inputTokens: { total: inTok, noCache: inTok, cacheRead: 0, cacheWrite: 0 },
+                    outputTokens: { total: outTok, text: outTok, reasoning: 0 },
+                },
+                warnings: [],
+            } as any;
         },
         async doStream(options) {
             const step = nextStep(

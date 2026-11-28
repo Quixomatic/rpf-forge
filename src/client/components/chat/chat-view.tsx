@@ -11,7 +11,7 @@ import { Button } from '../ui/button';
 import { WorkspaceBar } from '../workspace-bar';
 import { Tip } from '../ui/primitives';
 import { Composer, type ModelChoice, type PendingApproval, type SafetyState } from './composer';
-import { Timeline, type ForgeMessage } from './timeline';
+import { Timeline, fmtTokens, fmtUsd, type ForgeMessage } from './timeline';
 import { BrowserWrites } from './browser-writes';
 import { ChatContext, describe, toolName, type ToolPart } from './work-rows';
 
@@ -168,17 +168,37 @@ function ChatInner({
         c.addToolApprovalResponse({ id: approvalId, approved, ...(always ? { reason: 'always' } : {}) });
     };
 
-    const usage = c.messages.reduce(
-        (a, m) => {
-            const u = (m.metadata as any)?.usage;
-            return u ? { input: a.input + u.input, output: a.output + u.output } : a;
-        },
-        { input: 0, output: 0 }
-    );
-    const tokens = usage.input + usage.output;
+    // The context the next run sends: the newest finished run's input tokens (after any compaction).
+    const lastUsage = [...c.messages].reverse().find((m) => (m.metadata as any)?.usage)?.metadata as any;
+    const contextTokens: number = lastUsage?.usage?.input || 0;
+    const chatRec = useQuery(trpc.chats.get.queryOptions({ projectId, chatId }));
+    const usageQ = useQuery(trpc.chats.usage.queryOptions({ projectId, chatId }));
+    const overlapsQ = useQuery(trpc.chats.overlaps.queryOptions({ projectId, chatId }));
+    const compactMut = useMutation(trpc.chats.compact.mutationOptions());
+    const t = usageQ.data?.totals;
+    const priced = !!t && t.cost > 0;
+    const costLabel = !t || !t.calls ? '' : priced ? fmtUsd(t.cost) : `${fmtTokens(t.input + t.output)} tokens`;
+    const costTip = t
+        ? `This chat: ${fmtTokens(t.input)} in (${fmtTokens(t.cachedInput)} cached) · ${fmtTokens(t.output)} out` +
+          (t.unpricedTokens ? ` · ${fmtTokens(t.unpricedTokens)} tokens without a price (set one in Settings)` : '')
+        : '';
+    const overlapBanner = (overlapsQ.data || []).length
+        ? (overlapsQ.data || [])
+              .slice(0, 2)
+              .map((o) => `${o.path.split('/').pop()} is also being changed by “${o.title}”`)
+              .join(' · ')
+        : undefined;
+    const compact = async () => {
+        setError(undefined);
+        try {
+            await compactMut.mutateAsync({ projectId, chatId });
+        } catch (e) {
+            setError((e as Error).message);
+        }
+    };
 
     return (
-        <div className="flex min-w-0 flex-1 flex-col">
+        <div className="flex min-h-0 min-w-0 flex-1 flex-col">
             <ChatHeader title={title} projectName={projectName} projectId={projectId} />
             <ChatContext.Provider
                 value={{
@@ -214,6 +234,8 @@ function ChatInner({
                     runStarted={runStarted}
                     onApprove={answer}
                     error={error}
+                    compactions={(chatRec.data as any)?.compactions || []}
+                    compacting={compactMut.isPending}
                 />
             </ChatContext.Provider>
             <div className="px-3 pt-1.5 pb-3 sm:px-12 sm:pt-2 sm:pb-4">
@@ -242,11 +264,15 @@ function ChatInner({
                     }}
                     pending={running ? null : pending}
                     onAnswer={(ok, always) => pending && answer(pending.id, ok, always)}
-                    cost={tokens ? (tokens >= 1000 ? `${(tokens / 1000).toFixed(1)}k` : String(tokens)) : ''}
+                    context={contextTokens ? fmtTokens(contextTokens) : ''}
+                    onCompact={compact}
+                    compacting={compactMut.isPending}
+                    cost={costLabel}
+                    costTip={costTip}
                     banner={
                         serverRunning && !running
                             ? 'This chat is still running from before a reload; it will appear when it finishes.'
-                            : undefined
+                            : overlapBanner
                     }
                 />
             </div>

@@ -1,0 +1,186 @@
+import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import bundled from './prices.json' with { type: 'json' };
+import { projectDir, projectsRoot } from './paths.ts';
+import type { ForgeSettings } from './settings.ts';
+
+/**
+ * Usage and cost (design §4.1, §10, decision 10: no budgets). Each run, compaction and title call appends one row to
+ * `~/.rpforge/projects/<id>/usage.jsonl`; the Usage view and the composer's chat cost read them back. Money is shown
+ * only when a price is known (the user's own price, else the bundled table); tokens are always shown. Claude
+ * subscription rows carry the SDK's API-equivalent figure, never presented as money spent.
+ */
+
+/** USD per million tokens. */
+export interface Price {
+    input: number;
+    cached?: number;
+    output: number;
+    source?: string;
+}
+
+/** Token counts of one call (input includes cached reads, as the AI SDK reports it). */
+export interface Tokens {
+    input: number;
+    cachedInput: number;
+    output: number;
+    reasoning: number;
+}
+
+export interface UsageRow extends Tokens {
+    at: string;
+    projectId: string;
+    chatId: string;
+    /** The assistant message the run produced ('' for compactions and titles). */
+    messageId: string;
+    kind: 'run' | 'compaction' | 'title';
+    connectionId: string;
+    connectionKind: string;
+    model: string;
+    /** USD, or null when no price is known. */
+    cost: number | null;
+    /** Claude subscription: the SDK's API-equivalent cost (not money spent). */
+    apiEquivalent?: number;
+}
+
+/**
+ * The price of a model: the user's override (`<kind>:<model>` in Settings), else the bundled table.
+ * @returns null when neither knows the model
+ */
+export function priceFor(settings: ForgeSettings, kind: string, model: string): Price | null {
+    const key = `${kind}:${model}`;
+    const own = settings.prices[key];
+    if (own) return { ...own, source: 'set by you' };
+    const b = (bundled as Record<string, unknown>)[key] as Price | undefined;
+    return b && typeof b === 'object' ? b : null;
+}
+
+/**
+ * The cost of a call in USD: uncached input, cached input (at the cached price, or the input price when the table has
+ * none) and output (reasoning tokens are part of output).
+ */
+export function costOf(t: Tokens, p: Price | null): number | null {
+    if (!p) return null;
+    const cached = Math.min(t.cachedInput, t.input);
+    return ((t.input - cached) * p.input + cached * (p.cached ?? p.input) + t.output * p.output) / 1e6;
+}
+
+/** Appends one usage row to the project's usage.jsonl. */
+export function recordUsage(home: string, row: UsageRow): void {
+    const dir = projectDir(home, row.projectId);
+    mkdirSync(dir, { recursive: true });
+    appendFileSync(join(dir, 'usage.jsonl'), JSON.stringify(row) + '\n', 'utf8');
+}
+
+/** Every usage row of one project (a bad line is skipped). */
+export function readUsage(home: string, projectId: string): UsageRow[] {
+    const f = join(projectDir(home, projectId), 'usage.jsonl');
+    if (!existsSync(f)) return [];
+    const out: UsageRow[] = [];
+    for (const line of readFileSync(f, 'utf8').split('\n')) {
+        if (!line.trim()) continue;
+        try {
+            out.push(JSON.parse(line));
+        } catch {
+            // A torn last line after a crash: skip it.
+        }
+    }
+    return out;
+}
+
+/** Every usage row of every project. */
+export function readAllUsage(home: string): UsageRow[] {
+    const root = projectsRoot(home);
+    if (!existsSync(root)) return [];
+    const out: UsageRow[] = [];
+    for (const name of readdirSync(root)) {
+        if (name === 'index.json') continue;
+        out.push(...readUsage(home, name));
+    }
+    return out;
+}
+
+/** Totals of a set of rows. `unpriced` counts tokens of rows without a price (the "API estimate excludes" note). */
+export interface Totals extends Tokens {
+    cost: number;
+    apiEquivalent: number;
+    calls: number;
+    chats: number;
+    unpricedTokens: number;
+}
+
+/** Sums rows. */
+export function totals(rows: UsageRow[]): Totals {
+    const t: Totals = {
+        input: 0,
+        cachedInput: 0,
+        output: 0,
+        reasoning: 0,
+        cost: 0,
+        apiEquivalent: 0,
+        calls: rows.length,
+        chats: new Set(rows.map((r) => `${r.projectId}/${r.chatId}`)).size,
+        unpricedTokens: 0,
+    };
+    for (const r of rows) {
+        t.input += r.input;
+        t.cachedInput += r.cachedInput;
+        t.output += r.output;
+        t.reasoning += r.reasoning;
+        if (r.cost === null) t.unpricedTokens += r.input + r.output;
+        else t.cost += r.cost;
+        t.apiEquivalent += r.apiEquivalent || 0;
+    }
+    return t;
+}
+
+/**
+ * The Usage view's data: totals, per day, and broken down by project, model and connection, for rows since a time.
+ * @param since ISO time (inclusive), or '' for all
+ * @param names project id → display name
+ */
+export function usageReport(rows: UsageRow[], since: string, names: Record<string, string>) {
+    const sel = since ? rows.filter((r) => r.at >= since) : rows;
+    const group = (key: (r: UsageRow) => string) => {
+        const m = new Map<string, UsageRow[]>();
+        for (const r of sel) {
+            const k = key(r);
+            m.set(k, [...(m.get(k) || []), r]);
+        }
+        return [...m.entries()].map(([k, rs]) => ({ key: k, ...totals(rs) }));
+    };
+    const byCost = (a: Totals, b: Totals) => b.cost - a.cost || b.input + b.output - (a.input + a.output);
+    return {
+        totals: totals(sel),
+        days: group((r) => r.at.slice(0, 10)).sort((a, b) => a.key.localeCompare(b.key)),
+        projects: group((r) => r.projectId)
+            .map((g) => ({ ...g, name: names[g.key] || g.key }))
+            .sort(byCost),
+        models: group((r) => `${r.connectionId}:${r.model}`)
+            .map((g) => {
+                const r = sel.find((x) => `${x.connectionId}:${x.model}` === g.key)!;
+                return { ...g, model: r.model, connectionId: r.connectionId, connectionKind: r.connectionKind };
+            })
+            .sort(byCost),
+        connections: group((r) => r.connectionId).sort(byCost),
+        /** Per connection and day (the chart's series): `<connection id>|<YYYY-MM-DD>` → value figures. */
+        connectionDays: Object.fromEntries(
+            group((r) => `${r.connectionId}|${r.at.slice(0, 10)}`).map((g) => [
+                g.key,
+                { cost: g.cost, input: g.input, output: g.output },
+            ])
+        ),
+        kinds: group((r) => r.kind),
+    };
+}
+
+/** One chat's totals (the composer's cost and the per-message figures). */
+export function chatUsage(home: string, projectId: string, chatId: string) {
+    const rows = readUsage(home, projectId).filter((r) => r.chatId === chatId);
+    return {
+        totals: totals(rows),
+        messages: Object.fromEntries(
+            rows.filter((r) => r.messageId).map((r) => [r.messageId, { cost: r.cost, tokens: r.input + r.output }])
+        ),
+    };
+}

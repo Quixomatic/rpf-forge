@@ -1,0 +1,249 @@
+import { tool, type ModelMessage, type ToolSet } from 'ai';
+import { z } from 'zod';
+import type { Ledger } from '../ledger.ts';
+import type { ChatRecord, ForgeUIMessage } from '../store.ts';
+
+/**
+ * Context management, our thin layer (design §4.1): tool outputs over ~4k tokens go to the model as head + tail + a
+ * digest line with the full text kept as a blob (`read_output` reads more); only the newest screenshots stay images;
+ * re-reads of an unchanged file are answered "unchanged"; older turns are compacted into a summary at 70% of the
+ * model's window (or on /compact). The UI always keeps the full history: these only shape what the model sees.
+ */
+
+/** About 4k tokens at ~4 characters a token. */
+export const TRIM_CHARS = 16_000;
+const HEAD_CHARS = 9_000;
+const TAIL_CHARS = 4_000;
+/** Screenshots kept as images in the model context (older ones become one text line). */
+export const KEEP_IMAGES = 2;
+/** Compaction starts when the last run's input reached this share of the model's context window. */
+export const COMPACT_AT = 0.7;
+/** Turns kept verbatim after a compaction. */
+export const KEEP_TURNS = 4;
+
+/**
+ * Trims one text for the model: head, a digest line naming the stored output, and tail.
+ * @param store keeps the full text (content-addressed); returns its id
+ */
+export function trimText(text: string, store: (full: string) => string): string {
+    if (text.length <= TRIM_CHARS) return text;
+    const id = store(text).slice(0, 16);
+    const lines = text.split('\n').length;
+    const head = text.slice(0, HEAD_CHARS);
+    const tail = text.slice(-TAIL_CHARS);
+    return `${head}\n… [${lines} lines, ${text.length} characters: trimmed to head and tail. read_output({ id: "${id}", from, to }) returns lines of the full output] …\n${tail}`;
+}
+
+/** A tool's model output trimmed: text parts and JSON values over the limit are cut (images pass through). */
+function trimModelOutput(out: any, store: (full: string) => string): any {
+    if (!out || typeof out !== 'object') return out;
+    if (out.type === 'text' || out.type === 'error-text') return { ...out, value: trimText(String(out.value), store) };
+    if (out.type === 'json' || out.type === 'error-json') {
+        const s = JSON.stringify(out.value);
+        return s.length > TRIM_CHARS ? { type: 'text', value: trimText(s, store) } : out;
+    }
+    if (out.type === 'content' && Array.isArray(out.value))
+        return {
+            ...out,
+            value: out.value.map((p: any) => (p.type === 'text' ? { ...p, text: trimText(String(p.text), store) } : p)),
+        };
+    return out;
+}
+
+/**
+ * Wraps every tool so its model output is trimmed (the UI's copy of the output stays whole).
+ * @param ledger the blob store for full outputs
+ */
+export function trimTools(tools: ToolSet, ledger: Ledger, projectId: string): ToolSet {
+    const store = (full: string) => ledger.putText(projectId, full)!;
+    const out: ToolSet = {};
+    for (const [name, t] of Object.entries(tools) as [string, any][]) {
+        const inner = t.toModelOutput;
+        out[name] = {
+            ...t,
+            toModelOutput: async (opts: any) => {
+                const base = inner
+                    ? await inner(opts)
+                    : typeof opts.output === 'string'
+                      ? { type: 'text', value: opts.output }
+                      : { type: 'json', value: opts.output ?? null };
+                return trimModelOutput(base, store);
+            },
+        };
+    }
+    return out;
+}
+
+/** `read_output`: lines of a trimmed tool output, by the id its digest line named. */
+export function readOutputTool(ledger: Ledger, projectId: string) {
+    return tool({
+        description:
+            'Read lines of a tool output that was trimmed (its digest line names the id). Returns up to 400 lines.',
+        inputSchema: z.object({
+            id: z.string().regex(/^[a-f0-9]{16,64}$/),
+            from: z.number().int().min(1).default(1),
+            to: z.number().int().min(1).optional(),
+        }),
+        execute: async ({ id, from, to }) => {
+            const hit = ledger.findText(projectId, id);
+            if (hit === null) return { error: 'No stored output with that id' };
+            const lines = hit.split('\n');
+            const end = Math.min(lines.length, to ?? from + 399, from + 399);
+            return { id, totalLines: lines.length, from, to: end, content: lines.slice(from - 1, end).join('\n') };
+        },
+    });
+}
+
+/** Whether a model-message content part is an image (file part with an image media type, or legacy image data). */
+function isImagePart(p: any): boolean {
+    if (!p || typeof p !== 'object') return false;
+    if (p.type === 'image' || p.type === 'image-data' || p.type === 'image-url') return true;
+    return (p.type === 'file' || p.type === 'media') && /^image\//.test(String(p.mediaType || ''));
+}
+
+/**
+ * Keeps only the newest screenshots as images (design §4.1): older image parts in tool results become one text line,
+ * so long browser sessions don't fill the window with pictures. Returns new message objects; the input is unchanged.
+ */
+export function pruneImages(messages: ModelMessage[], keep = KEEP_IMAGES): ModelMessage[] {
+    let seen = 0;
+    const out = messages.slice();
+    for (let i = out.length - 1; i >= 0; i--) {
+        const m: any = out[i];
+        if (!Array.isArray(m.content)) continue;
+        let changed = false;
+        const content = m.content.map((c: any) => {
+            if (c.type === 'tool-result' && c.output?.type === 'content' && Array.isArray(c.output.value)) {
+                const value = [...c.output.value].reverse().map((p: any) => {
+                    if (!isImagePart(p)) return p;
+                    seen++;
+                    if (seen <= keep) return p;
+                    changed = true;
+                    return {
+                        type: 'text',
+                        text: '[an earlier screenshot, removed from context: only the newest are kept]',
+                    };
+                });
+                return { ...c, output: { ...c.output, value: value.reverse() } };
+            }
+            if (isImagePart(c)) {
+                seen++;
+                if (seen > keep) {
+                    changed = true;
+                    return { type: 'text', text: '[an earlier image, removed from context]' };
+                }
+            }
+            return c;
+        });
+        if (changed) out[i] = { ...m, content };
+    }
+    return out;
+}
+
+/**
+ * Re-reads (design §4.1): a full read of a file whose content hasn't changed since the chat last read it in full
+ * (after the latest compaction) is answered "unchanged since turn N", unless `force`. Wraps read_file.
+ * @param chat the chat (its earlier read_file results)
+ * @param hash the current content's hash for a path, or null when unreadable
+ */
+export function dedupeReads(
+    tools: ToolSet,
+    chat: ChatRecord,
+    hash: (rel: string) => string | null,
+    sha: (t: string) => string
+): ToolSet {
+    const t: any = tools.read_file;
+    if (!t?.execute) return tools;
+    const start = visibleFrom(chat);
+    const last = new Map<string, { hash: string; turn: number }>();
+    let turn = 0;
+    chat.messages.forEach((m, i) => {
+        if (m.role === 'user') turn++;
+        if (i < start || m.role !== 'assistant') return;
+        for (const p of m.parts as any[]) {
+            if (p.type !== 'tool-read_file' || p.state !== 'output-available') continue;
+            const o = p.output;
+            if (!o || o.error || o.binary || typeof o.content !== 'string') continue;
+            if (o.from !== 1 || o.to !== o.totalLines) continue; // partial reads don't count
+            last.set(o.path, { hash: sha(o.content), turn });
+        }
+    });
+    return {
+        ...tools,
+        read_file: {
+            ...t,
+            inputSchema: t.inputSchema.extend({
+                force: z.boolean().optional().describe('read again even if unchanged since your last full read'),
+            }),
+            execute: async (input: any, opts: any) => {
+                const prev =
+                    !input.force && !input.offset && !input.limit
+                        ? last.get(String(input.path).replace(/^\.\//, ''))
+                        : undefined;
+                if (prev && hash(String(input.path)) === prev.hash)
+                    return {
+                        path: input.path,
+                        unchanged: true,
+                        note: `Unchanged since you read it in turn ${prev.turn}: that content is still current. Pass force: true to read it again.`,
+                    };
+                const r = await t.execute(input, opts);
+                if (r && typeof r.content === 'string' && r.from === 1 && r.to === r.totalLines)
+                    last.set(r.path, { hash: sha(r.content), turn: turn + 1 });
+                return r;
+            },
+        },
+    };
+}
+
+/** Index of the first message the model still sees (after the latest compaction). */
+export function visibleFrom(chat: ChatRecord): number {
+    const c = chat.compactions?.at(-1);
+    if (!c) return 0;
+    const i = chat.messages.findIndex((m) => m.id === c.upTo);
+    return i < 0 ? 0 : i + 1;
+}
+
+/**
+ * Where a compaction would cut: the last message before the newest KEEP_TURNS user turns.
+ * @returns the message id to summarize up to (inclusive), or null when there's nothing old enough
+ */
+export function compactionCut(chat: ChatRecord, keep = KEEP_TURNS): string | null {
+    const start = visibleFrom(chat);
+    const users = chat.messages.map((m, i) => (m.role === 'user' && i >= start ? i : -1)).filter((i) => i >= 0);
+    if (users.length <= keep) return null;
+    const cutIndex = users[users.length - keep]! - 1;
+    return cutIndex >= start ? chat.messages[cutIndex]!.id : null;
+}
+
+/** The instruction for the helper model (also the replay model's cue). */
+export const COMPACTION_PROMPT = `You are compacting an agent conversation for Forge. Summarize the conversation so far so the agent can continue
+without it. Use these sections, terse and factual:
+## Goal
+## Decisions
+## Files touched (path: what changed; current state)
+## Open problems
+## Last push plan (planHash, if any)
+## User preferences
+Do not invent anything. Keep code identifiers exact.`;
+
+/**
+ * The older turns as plain text for the summary call (tool calls as one line each, outputs shortened).
+ * @param messages the messages to summarize
+ */
+export function transcript(messages: ForgeUIMessage[], previousSummary?: string): string {
+    const out: string[] = [];
+    if (previousSummary) out.push(`[Earlier summary]\n${previousSummary}`);
+    for (const m of messages) {
+        for (const p of m.parts as any[]) {
+            if (p.type === 'text') out.push(`${m.role === 'user' ? 'User' : 'Agent'}: ${p.text}`);
+            else if (typeof p.type === 'string' && p.type.startsWith('tool-')) {
+                const out1 = p.output === undefined ? '' : JSON.stringify(p.output).slice(0, 400);
+                out.push(`Tool ${p.type.slice(5)}(${JSON.stringify(p.input ?? {}).slice(0, 300)}) → ${out1}`);
+            }
+        }
+    }
+    return out.join('\n');
+}
+
+/** A rough token estimate for text (4 characters a token), used for the "96k → 8.7k" figures. */
+export const estimateTokens = (text: string) => Math.ceil(text.length / 4);

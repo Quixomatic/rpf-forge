@@ -9,6 +9,12 @@ import { shellApproval, shellTool } from './shell.ts';
 import { classifyCommand } from './commands.ts';
 import { systemPrompt } from './prompt.ts';
 import { languageModel, needsKey } from './providers.ts';
+import { existsSync, readFileSync } from 'node:fs';
+import { sha } from '../ledger.ts';
+import { costOf, priceFor, recordUsage, type Tokens } from '../usage.ts';
+import { resolveInRoot } from './sandbox.ts';
+import { dedupeReads, pruneImages, readOutputTool, trimTools, visibleFrom } from './context.ts';
+import { compactChat, contextWindow, needsCompaction } from './compact.ts';
 
 /**
  * One agent run (design §4): the chat's history from disk plus the new message, `streamText` with the project's
@@ -145,6 +151,11 @@ export async function runChat(ctx: ForgeContext, body: ChatRequest): Promise<Res
     ctx.store.saveChat(project.id, chat);
     ctx.bus.emit({ type: 'chats', projectId: project.id });
 
+    // Compaction at 70% of the window (design §4.1), before the run. A failure leaves the history as it is: the run
+    // still goes ahead, and the provider's own limit error says so if it really doesn't fit.
+    if (needsCompaction(chat, contextWindow(conn, selection.model)))
+        await compactChat(ctx, project.id, chat, selection).catch(() => null);
+
     const facts = ctx.core.workspaceFacts(project.path);
     const safety = chat.safety || { remoteWrites: false, browserWrites: false };
     const mcp = await ctx.mcp.tools(project.id, safety, chat.id);
@@ -152,12 +163,31 @@ export async function runChat(ctx: ForgeContext, body: ChatRequest): Promise<Res
     const turnId = [...chat.messages].reverse().find((m) => m.role === 'user')?.id || '';
     const onWrite = (rel: string, before: string | null, after: string | null) =>
         ctx.ledger.record(project.id, { chatId: chat.id, turnId, path: rel, kind: 'agent' }, before, after).editId;
-    const tools: ToolSet = {
-        ...fileTools(project.path, onWrite),
-        ...mcp.tools,
-        ask: askTool,
-        shell: shellTool(ctx, project.id),
+    // The current content hash of a project file (for "unchanged since your last read").
+    const fileHash = (rel: string) => {
+        try {
+            const { abs } = resolveInRoot(project.path, rel);
+            return existsSync(abs) ? sha(readFileSync(abs, 'utf8')) : null;
+        } catch {
+            return null;
+        }
     };
+    const tools: ToolSet = trimTools(
+        dedupeReads(
+            {
+                ...fileTools(project.path, onWrite),
+                ...mcp.tools,
+                ask: askTool,
+                shell: shellTool(ctx, project.id),
+            },
+            chat,
+            fileHash,
+            sha
+        ),
+        ctx.ledger,
+        project.id
+    );
+    tools.read_output = readOutputTool(ctx.ledger, project.id);
     // Development only (replay model + the scripted workspace engine): a dry-run-only workspace_push with the MCP
     // wrapper's result shape, so the push plan card can be shown and tested without an instance.
     if (
@@ -198,14 +228,30 @@ export async function runChat(ctx: ForgeContext, body: ChatRequest): Promise<Res
     };
     const startedAt = new Date().toISOString();
 
+    const summary = chat.compactions?.at(-1)?.summary;
+    const systemText =
+        systemPrompt(project.path, facts, ctx.core.agentGuide()) +
+        (mcp.error ? `\n\nInstance tools are unavailable in this run (${mcp.error}). Work with the files only.` : '') +
+        // Layer 5 (design §4): the summary of compacted turns, last so the stable layers above stay cacheable.
+        (summary ? `\n\n# Summary of earlier turns (compacted)\n\n${summary}` : '');
+    let finalUsage: (Tokens & { cost: number | null }) | null = null;
+    const price = priceFor(settings, conn.kind, selection.model);
+
     const result = streamText({
         model: languageModel(conn, selection.model, apiKey),
+        // Anthropic caches explicitly: a breakpoint after the system layers. Other providers cache stable prefixes on
+        // their own, which the fixed layer order keeps stable.
         system:
-            systemPrompt(project.path, facts, ctx.core.agentGuide()) +
-            (mcp.error
-                ? `\n\nInstance tools are unavailable in this run (${mcp.error}). Work with the files only.`
-                : ''),
-        messages: await convertToModelMessages(chat.messages, { tools }),
+            conn.kind === 'anthropic'
+                ? {
+                      role: 'system',
+                      content: systemText,
+                      providerOptions: { anthropic: { cacheControl: { type: 'ephemeral' } } },
+                  }
+                : systemText,
+        messages: await convertToModelMessages(chat.messages.slice(visibleFrom(chat)), { tools }),
+        // Only the newest screenshots stay images in what the model sees (the chat keeps them all).
+        prepareStep: ({ messages }) => ({ messages: pruneImages(messages) }),
         tools,
         stopWhen: isStepCount(STEP_CAP),
         // The command rules (design §5.3): read-only commands run, allowed prefixes run, rpf push is refused, the rest ask.
@@ -226,16 +272,18 @@ export async function runChat(ctx: ForgeContext, body: ChatRequest): Promise<Res
             if (part.type === 'start') return { model: selection, createdAt: startedAt };
             if (part.type === 'finish') {
                 const u = part.totalUsage;
+                const tokens: Tokens = {
+                    input: u.inputTokens ?? 0,
+                    cachedInput: u.inputTokenDetails?.cacheReadTokens ?? 0,
+                    output: u.outputTokens ?? 0,
+                    reasoning: u.outputTokenDetails?.reasoningTokens ?? 0,
+                };
+                finalUsage = { ...tokens, cost: costOf(tokens, price) };
                 return {
                     model: selection,
                     createdAt: startedAt,
                     finishedAt: new Date().toISOString(),
-                    usage: {
-                        input: u.inputTokens ?? 0,
-                        cachedInput: u.inputTokenDetails?.cacheReadTokens ?? 0,
-                        output: u.outputTokens ?? 0,
-                        reasoning: u.outputTokenDetails?.reasoningTokens ?? 0,
-                    },
+                    usage: finalUsage,
                 };
             }
             return undefined;
@@ -243,6 +291,20 @@ export async function runChat(ctx: ForgeContext, body: ChatRequest): Promise<Res
         onStepEnd: ({ messages }) => persist(messages),
         onFinish: ({ messages }) => {
             persist(messages);
+            const last = messages[messages.length - 1];
+            const fu = finalUsage as (Tokens & { cost: number | null }) | null;
+            if (fu && last?.role === 'assistant')
+                recordUsage(ctx.core.home, {
+                    at: new Date().toISOString(),
+                    projectId: project.id,
+                    chatId: chat.id,
+                    messageId: last.id,
+                    kind: 'run',
+                    connectionId: conn.id,
+                    connectionKind: conn.kind,
+                    model: selection.model,
+                    ...fu,
+                });
             if (ctx.runs.get(chat.id) === abort) done('idle');
         },
         onError: (e) => scrubSecrets(String((e as Error)?.message || e), [apiKey]),

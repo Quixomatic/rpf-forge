@@ -12,7 +12,7 @@
         "build": "bun run scripts/build.ts",
         "dev:client": "vite --config vite.config.ts",
         "typecheck": "tsc --noEmit -p tsconfig.json",
-        "test": "bun run test/server.ts && bun run test/agent.ts && bun run build && node test/dist-smoke.mjs",
+        "test": "bun run test/server.ts && bun run test/context.ts && bun run test/ledger.ts && bun run test/commands.ts && bun run test/agent.ts && bun run build && node test/dist-smoke.mjs",
         "probe:mcp": "bun run test/mcp-probe.ts"
     },
     "devDependencies": {
