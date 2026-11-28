@@ -1,0 +1,97 @@
+import { randomBytes } from 'node:crypto';
+import { join } from 'node:path';
+import type { AddressInfo } from 'node:net';
+import { serve, type ServerType } from '@hono/node-server';
+import { createApp } from './app.ts';
+import type { ForgeCore } from './core.ts';
+import type { ForgeContext } from './context.ts';
+import { EventBus } from './events.ts';
+import { newKeys, type Keys } from './security.ts';
+import { readJson, writeJson } from './paths.ts';
+import { SettingsStore } from './settings.ts';
+import { Store } from './store.ts';
+
+/**
+ * The Forge server entry: `rpf forge` imports this file (assets/forge-app/server.mjs) and calls startForge.
+ */
+
+export type { ForgeCore } from './core.ts';
+
+export interface ForgeOptions {
+    core: ForgeCore;
+    /** The built client folder (index.html + assets/). */
+    appDir: string;
+    /** A folder to open on start (a project; registered if new). */
+    open?: string;
+    /** Fixed port (default: a random free one). */
+    port?: number;
+    /** Rotate the persisted run key (browsers that entered before must use the new link). */
+    newKey?: boolean;
+    /** Offer the replay model (development and tests). */
+    devMock?: boolean;
+    log?: (line: string) => void;
+}
+
+export interface ForgeServer {
+    url: string;
+    /** The launch link (carries the run key): never log it anywhere but the user's own terminal. */
+    enterUrl: string;
+    /** The project opened on start, if any. */
+    projectId?: string;
+    close(): Promise<void>;
+}
+
+/**
+ * Starts Forge on 127.0.0.1.
+ * @returns the URLs and a close function (stops runs, then the listener)
+ */
+export async function startForge(o: ForgeOptions): Promise<ForgeServer> {
+    // Like `rpf dev`, the run key and port persist (~/.rpforge/forge-server.json), so a browser that entered once
+    // keeps working across restarts; --new-key rotates them.
+    const stateFile = join(o.core.home, 'forge-server.json');
+    const saved = o.newKey ? null : readJson<(Keys & { port?: number }) | null>(stateFile, null);
+    const keys: Keys = saved && /^[0-9a-f]{64}$/.test(saved.run) && saved.csrf ? saved : newKeys();
+    const ctx: ForgeContext = {
+        core: o.core,
+        store: new Store(o.core.home),
+        settings: new SettingsStore(o.core.home, o.core.secrets),
+        bus: new EventBus(),
+        runs: new Map(),
+        approvalSecret: randomBytes(32).toString('hex'),
+        devMock: !!o.devMock,
+    };
+    let projectId: string | undefined;
+    if (o.open) projectId = ctx.store.openProject(o.open).id;
+
+    let bound = 0;
+    const app = createApp(ctx, keys, o.appDir, () => bound);
+    /** Listens on a port (0 = any free one). */
+    const listen = (port: number) =>
+        new Promise<ServerType>((resolve, reject) => {
+            const s = serve({ fetch: app.fetch, hostname: '127.0.0.1', port }, (info) => {
+                bound = (info as AddressInfo).port;
+                resolve(s);
+            });
+            s.once('error', reject);
+        });
+    let server: ServerType;
+    try {
+        server = await listen(o.port ?? saved?.port ?? 0);
+    } catch (e) {
+        // The remembered port is taken (another program): take a free one. An explicit --port is the user's call.
+        if (o.port || !saved?.port) throw e;
+        server = await listen(0);
+    }
+    writeJson(stateFile, { run: keys.run, csrf: keys.csrf, port: bound });
+    const url = `http://127.0.0.1:${bound}`;
+    const to = projectId ? `/p/${projectId}` : '/';
+    return {
+        url,
+        enterUrl: `${url}/__forge/enter?k=${keys.run}&to=${encodeURIComponent(to)}`,
+        projectId,
+        async close() {
+            for (const a of ctx.runs.values()) a.abort();
+            await new Promise<void>((r) => server.close(() => r()));
+        },
+    };
+}

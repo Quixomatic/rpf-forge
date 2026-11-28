@@ -1,0 +1,35 @@
+import { useQueryClient } from '@tanstack/react-query';
+import { useSubscription } from '@trpc/tanstack-react-query';
+import { useTRPC } from './trpc';
+
+/**
+ * Subscribes to the server's event channel once (in the app root) and turns events into query invalidations, so
+ * every list in the UI stays live without polling.
+ */
+export function useLiveEvents(): void {
+    const trpc = useTRPC();
+    const qc = useQueryClient();
+    useSubscription(
+        trpc.events.subscriptionOptions(undefined, {
+            onData: ({ data }) => {
+                const e = data.event;
+                switch (e.type) {
+                    case 'projects':
+                        qc.invalidateQueries({ queryKey: trpc.projects.list.queryKey() });
+                        break;
+                    case 'chats':
+                    case 'run':
+                        qc.invalidateQueries({ queryKey: trpc.chats.list.queryKey({ projectId: e.projectId }) });
+                        qc.invalidateQueries({ queryKey: trpc.projects.list.queryKey() });
+                        // The open chat's title (set from its first message) and running flag.
+                        qc.invalidateQueries({ queryKey: trpc.chats.get.pathKey() });
+                        break;
+                    case 'settings':
+                        qc.invalidateQueries({ queryKey: trpc.settings.get.queryKey() });
+                        qc.invalidateQueries({ queryKey: trpc.models.queryKey() });
+                        break;
+                }
+            },
+        })
+    );
+}

@@ -1,0 +1,87 @@
+import { existsSync, readFileSync, statSync } from 'node:fs';
+import { extname, join, normalize, sep } from 'node:path';
+import { Hono } from 'hono';
+import { fetchRequestHandler } from '@trpc/server/adapters/fetch';
+import type { ForgeContext } from './context.ts';
+import { RunError, runChat, type ChatRequest } from './agent/run.ts';
+import { CSRF_COOKIE, RUN_COOKIE, guard, safeEqual, type Keys } from './security.ts';
+import { router } from './trpc.ts';
+
+/**
+ * The Hono app (design §1b): the guard, the enter link, the AI SDK chat endpoint, tRPC, and the prebuilt client.
+ */
+
+const MIME: Record<string, string> = {
+    '.html': 'text/html; charset=utf-8',
+    '.js': 'text/javascript; charset=utf-8',
+    '.css': 'text/css; charset=utf-8',
+    '.json': 'application/json; charset=utf-8',
+    '.svg': 'image/svg+xml',
+    '.png': 'image/png',
+    '.woff2': 'font/woff2',
+    '.txt': 'text/plain; charset=utf-8',
+};
+
+/**
+ * Builds the app.
+ * @param ctx the server context
+ * @param keys this run's keys
+ * @param appDir the built client (index.html, assets/)
+ * @param port the bound port, read lazily (it is known only after listen)
+ */
+export function createApp(ctx: ForgeContext, keys: Keys, appDir: string, port: () => number): Hono {
+    const app = new Hono();
+    app.use('*', guard(keys, port));
+
+    // The launch link: sets the run cookie (HttpOnly) and the CSRF cookie (readable by the page), then opens the app.
+    app.get('/__forge/enter', (c) => {
+        if (!safeEqual(c.req.query('k') || '', keys.run))
+            return c.text('rpf forge: that link is from another run', 401);
+        const to = c.req.query('to') || '/';
+        c.header('Set-Cookie', `${RUN_COOKIE}=${keys.run}; Path=/; HttpOnly; SameSite=Strict`, { append: true });
+        c.header('Set-Cookie', `${CSRF_COOKIE}=${keys.csrf}; Path=/; SameSite=Strict`, { append: true });
+        // Only same-origin paths: never an open redirect.
+        return c.redirect(/^\/(?!\/)/.test(to) ? to : '/', 302);
+    });
+
+    app.post('/api/chat', async (c) => {
+        let body: ChatRequest;
+        try {
+            body = await c.req.json();
+        } catch {
+            return c.json({ code: 'bad_request', message: 'Expected JSON' }, 400);
+        }
+        try {
+            return await runChat(ctx, body);
+        } catch (e) {
+            if (e instanceof RunError) return c.json({ code: e.code, message: e.message }, e.status as 400);
+            return c.json({ code: 'failed', message: (e as Error).message }, 500);
+        }
+    });
+
+    app.all('/api/trpc/*', (c) =>
+        fetchRequestHandler({
+            endpoint: '/api/trpc',
+            req: c.req.raw,
+            router,
+            createContext: () => ctx,
+            onError: ({ error, path }) => {
+                if (error.code === 'INTERNAL_SERVER_ERROR') console.error(`[forge] ${path}: ${error.message}`);
+            },
+        })
+    );
+
+    // The client: files from appDir, every other path falls back to index.html (client-side routes).
+    app.get('*', (c) => {
+        const rel = normalize(decodeURIComponent(c.req.path)).replace(/^[\\/]+/, '');
+        const file = join(appDir, rel);
+        const safe = file.startsWith(appDir + sep) && existsSync(file) && statSync(file).isFile();
+        const target = safe ? file : join(appDir, 'index.html');
+        if (!existsSync(target)) return c.text('rpf forge: the app build is missing (build packages/forge-app)', 500);
+        const type = MIME[extname(target)] || 'application/octet-stream';
+        // Hashed assets are immutable; index.html is never cached so a new build shows up on reload.
+        const cache = rel.startsWith('assets/') ? 'public, max-age=31536000, immutable' : 'no-store';
+        return c.body(readFileSync(target), 200, { 'Content-Type': type, 'Cache-Control': cache });
+    });
+    return app;
+}

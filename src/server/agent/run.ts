@@ -1,0 +1,179 @@
+import { convertToModelMessages, isStepCount, streamText, type ToolSet } from 'ai';
+import type { ForgeContext } from '../context.ts';
+import { scrubSecrets, type ModelSelection } from '../settings.ts';
+import { titleFrom, type ChatRecord, type ForgeMessageMeta, type ForgeUIMessage } from '../store.ts';
+import { fileTools } from './file-tools.ts';
+import { systemPrompt } from './prompt.ts';
+import { languageModel, needsKey } from './providers.ts';
+
+/**
+ * One agent run (design §4): the chat's history from disk plus the new message, `streamText` with the project's
+ * tools, streamed to the browser as the AI SDK UI message stream and persisted after every step.
+ *
+ * The server owns the history. The browser sends only its newest message: a user message starts a turn; a copy of
+ * the last assistant message carries the user's approval answers, and only those answers (for approval requests
+ * this server issued and still has pending) are taken from it. Model text can never approve anything.
+ */
+
+/** A runaway guard, not a budget (decision 10). */
+export const STEP_CAP = 60;
+
+export interface ChatRequest {
+    projectId: string;
+    chatId: string;
+    message: ForgeUIMessage;
+    /** The chat's picker, when the user changed it before sending. */
+    model?: ModelSelection;
+}
+
+/** An error the endpoint returns as JSON with a code the UI turns into a banner. */
+export class RunError extends Error {
+    constructor(
+        readonly status: number,
+        readonly code: string,
+        message: string
+    ) {
+        super(message);
+    }
+}
+
+/**
+ * Applies the user's approval answers from the browser's copy of the last assistant message to the stored one.
+ * @returns true when at least one pending approval was answered
+ */
+export function applyApprovals(stored: ForgeUIMessage, incoming: ForgeUIMessage): boolean {
+    let answered = false;
+    for (const part of stored.parts as any[]) {
+        if (part.state !== 'approval-requested' || !part.approval) continue;
+        const match = (incoming.parts as any[]).find(
+            (p) => p.toolCallId === part.toolCallId && p.approval?.id === part.approval.id
+        );
+        if (!match || match.state !== 'approval-responded' || typeof match.approval.approved !== 'boolean') continue;
+        part.state = 'approval-responded';
+        part.approval = {
+            ...part.approval,
+            approved: match.approval.approved,
+            ...(match.approval.reason ? { reason: String(match.approval.reason).slice(0, 500) } : {}),
+        };
+        answered = true;
+    }
+    return answered;
+}
+
+/**
+ * Merges the browser's message into the stored chat.
+ * @throws RunError for a message that is neither a new user turn nor an approval answer
+ */
+export function mergeIncoming(chat: ChatRecord, msg: ForgeUIMessage): void {
+    const last = chat.messages[chat.messages.length - 1];
+    if (msg.role === 'user') {
+        if (chat.messages.some((m) => m.id === msg.id))
+            throw new RunError(409, 'duplicate', 'That message was already sent');
+        // Only text and file parts come from the user; anything else in a user message is dropped.
+        const parts = msg.parts.filter((p) => p.type === 'text' || p.type === 'file');
+        chat.messages.push({ id: msg.id, role: 'user', parts, metadata: { createdAt: new Date().toISOString() } });
+        if (chat.title === 'New chat') {
+            const t = parts.find((p) => p.type === 'text');
+            chat.title = titleFrom(t && 'text' in t ? t.text : '');
+        }
+        return;
+    }
+    if (msg.role === 'assistant' && last && last.id === msg.id && last.role === 'assistant') {
+        if (!applyApprovals(last, msg))
+            throw new RunError(409, 'no_pending_approval', 'Nothing is waiting for approval');
+        return;
+    }
+    throw new RunError(400, 'bad_message', 'Expected a user message or an approval answer');
+}
+
+/**
+ * Handles POST /api/chat: validates, merges, runs, and returns the UI message stream response.
+ * @param ctx the server context
+ * @param body the parsed request body
+ */
+export async function runChat(ctx: ForgeContext, body: ChatRequest): Promise<Response> {
+    const project = ctx.store.project(body.projectId);
+    if (!project) throw new RunError(404, 'no_project', 'Unknown project');
+    const chat = ctx.store.chat(project.id, body.chatId);
+    if (!chat) throw new RunError(404, 'no_chat', 'Unknown chat');
+    if (ctx.runs.has(chat.id)) throw new RunError(409, 'running', 'This chat is already running');
+
+    const selection = body.model || chat.model || ctx.settings.defaultChatModel(project.id);
+    if (!selection) throw new RunError(400, 'no_model', 'Connect a provider in Settings to start chatting');
+    const settings = ctx.settings.read();
+    const conn = settings.connections.find((c) => c.id === selection.connectionId && c.enabled);
+    if (!conn) throw new RunError(400, 'no_connection', 'The chat’s connection is missing or turned off');
+    if (conn.kind === 'mock' && !ctx.devMock)
+        throw new RunError(400, 'no_connection', 'The replay model is for development only');
+    const apiKey = ctx.settings.key(conn.id);
+    if (needsKey(conn.kind) && !apiKey) throw new RunError(400, 'no_key', `Add a key for ${conn.name} in Settings`);
+
+    mergeIncoming(chat, body.message);
+    chat.model = selection;
+    ctx.store.saveChat(project.id, chat);
+    ctx.bus.emit({ type: 'chats', projectId: project.id });
+
+    const tools: ToolSet = { ...fileTools(project.path) };
+    const facts = ctx.core.workspaceFacts(project.path);
+    const abort = new AbortController();
+    ctx.runs.set(chat.id, abort);
+    ctx.bus.emit({ type: 'run', projectId: project.id, chatId: chat.id, state: 'running' });
+
+    const done = (state: 'idle' | 'error', error?: string) => {
+        ctx.runs.delete(chat.id);
+        ctx.bus.emit({ type: 'run', projectId: project.id, chatId: chat.id, state, error });
+    };
+    /** Persists the messages the stream produced so far (after each step and at the end). */
+    const persist = (messages: ForgeUIMessage[]) => {
+        const fresh = ctx.store.chat(project.id, chat.id);
+        if (!fresh) return; // deleted mid-run
+        fresh.messages = messages;
+        fresh.model = selection;
+        ctx.store.saveChat(project.id, fresh);
+    };
+    const startedAt = new Date().toISOString();
+
+    const result = streamText({
+        model: languageModel(conn, selection.model, apiKey),
+        system: systemPrompt(project.path, facts, ctx.core.agentGuide()),
+        messages: await convertToModelMessages(chat.messages, { tools }),
+        tools,
+        stopWhen: isStepCount(STEP_CAP),
+        abortSignal: abort.signal,
+        // Approval requests are signed, so an approval replayed from the browser must be one this server issued.
+        experimental_toolApprovalSecret: ctx.approvalSecret,
+        onError: ({ error }) => done('error', scrubSecrets(String((error as Error)?.message || error), [apiKey])),
+    });
+    // Runs to the end even if the tab closes or reloads: the messages are on disk when it comes back.
+    result.consumeStream();
+
+    return result.toUIMessageStreamResponse<ForgeUIMessage>({
+        originalMessages: chat.messages,
+        generateMessageId: () => crypto.randomUUID(),
+        sendReasoning: true,
+        messageMetadata: ({ part }): ForgeMessageMeta | undefined => {
+            if (part.type === 'start') return { model: selection, createdAt: startedAt };
+            if (part.type === 'finish') {
+                const u = part.totalUsage;
+                return {
+                    model: selection,
+                    createdAt: startedAt,
+                    finishedAt: new Date().toISOString(),
+                    usage: {
+                        input: u.inputTokens ?? 0,
+                        cachedInput: u.inputTokenDetails?.cacheReadTokens ?? 0,
+                        output: u.outputTokens ?? 0,
+                        reasoning: u.outputTokenDetails?.reasoningTokens ?? 0,
+                    },
+                };
+            }
+            return undefined;
+        },
+        onStepEnd: ({ messages }) => persist(messages),
+        onFinish: ({ messages }) => {
+            persist(messages);
+            if (ctx.runs.get(chat.id) === abort) done('idle');
+        },
+        onError: (e) => scrubSecrets(String((e as Error)?.message || e), [apiKey]),
+    });
+}

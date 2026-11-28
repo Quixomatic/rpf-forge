@@ -1,0 +1,249 @@
+/**
+ * Server tests (no network, no model calls): the run-key guard, settings and key redaction, a full replay-model run
+ * with tool calls and persistence, approvals (delete_path) and the file-tool sandbox.
+ *
+ *   bun run test/server.ts
+ */
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { startForge, type ForgeCore } from '../src/server/index.ts';
+import { fileTools, globToRegExp, lineStat } from '../src/server/agent/file-tools.ts';
+import { resolveInRoot } from '../src/server/agent/sandbox.ts';
+import { scrubSecrets } from '../src/server/settings.ts';
+
+process.env.FORGE_MOCK_DELAY_MS = '0';
+let failed = 0;
+const ok = (name: string, cond: boolean, extra = '') => {
+    if (!cond) failed++;
+    console.log(`${cond ? 'ok  ' : 'FAIL'}  ${name}${extra && !cond ? `  (${extra})` : ''}`);
+};
+
+const TMP = mkdtempSync(join(tmpdir(), 'forge-test-'));
+const HOME = join(TMP, 'home');
+const PROJ = join(TMP, 'proj');
+mkdirSync(join(PROJ, 'components'), { recursive: true });
+writeFileSync(join(PROJ, 'README.md'), '# Demo\n\nA test project.\n');
+writeFileSync(join(PROJ, 'components', 'main.tsx'), 'export const a = 1;\nexport const b = 2;\n');
+writeFileSync(join(PROJ, 'junk.txt'), 'delete me\n');
+
+const mem = new Map<string, Record<string, string>>();
+const core: ForgeCore = {
+    version: '0.0.0-test',
+    home: HOME,
+    secrets: {
+        get: (e) => ({ ...(mem.get(e) || {}) }),
+        set: (e, s) => (Object.keys(s).length ? mem.set(e, s) : mem.delete(e)) && undefined,
+        describe: () => ({ file: 'memory', keySource: 'test' }),
+    },
+    findWorkspace: () => '',
+    workspaceFacts: () => null,
+    mcpCommand: () => ({ command: 'false', args: [] }),
+    agentGuide: () => '',
+};
+
+const srv = await startForge({ core, appDir: join(TMP, 'noapp'), open: PROJ, devMock: true });
+const state = JSON.parse(readFileSync(join(HOME, 'forge-server.json'), 'utf8'));
+const cookie = `forge_run=${state.run}; forge_csrf=${state.csrf}`;
+const H = { cookie, 'x-forge-token': state.csrf, 'content-type': 'application/json' };
+
+/** tRPC call (query = GET, mutation = POST). */
+async function trpc(path: string, input?: unknown, mutation = false): Promise<any> {
+    const url =
+        `${srv.url}/api/trpc/${path}` +
+        (mutation ? '' : input === undefined ? '' : `?input=${encodeURIComponent(JSON.stringify(input))}`);
+    const r = await fetch(url, {
+        method: mutation ? 'POST' : 'GET',
+        headers: H,
+        body: mutation ? JSON.stringify(input ?? {}) : undefined,
+    });
+    const j: any = await r.json();
+    if (j.error) throw new Error(`${path}: ${j.error.message}`);
+    return j.result.data;
+}
+
+/** Reads a UI message stream (SSE) to the end; returns the chunks. */
+async function chat(body: unknown): Promise<any[]> {
+    const r = await fetch(`${srv.url}/api/chat`, { method: 'POST', headers: H, body: JSON.stringify(body) });
+    if (!r.ok) throw new Error(`chat ${r.status}: ${await r.text()}`);
+    const text = await r.text();
+    return text
+        .split('\n')
+        .filter((l) => l.startsWith('data: ') && l !== 'data: [DONE]')
+        .map((l) => JSON.parse(l.slice(6)));
+}
+
+try {
+    // Guard
+    ok('no cookie → 401', (await fetch(`${srv.url}/api/trpc/meta`)).status === 401);
+    ok(
+        'wrong Host → 403',
+        (await fetch(`${srv.url}/api/trpc/meta`, { headers: { ...H, host: 'evil.test' } })).status === 403
+    );
+    ok('no CSRF token → 403', (await fetch(`${srv.url}/api/trpc/meta`, { headers: { cookie } })).status === 403);
+    ok(
+        'foreign Origin on POST → 403',
+        (
+            await fetch(`${srv.url}/api/chat`, {
+                method: 'POST',
+                headers: { ...H, origin: 'https://evil.test' },
+                body: '{}',
+            })
+        ).status === 403
+    );
+    const enter = await fetch(srv.enterUrl, { redirect: 'manual' });
+    ok(
+        'enter sets HttpOnly cookie',
+        enter.status === 302 &&
+            /forge_run=[0-9a-f]{64}; Path=\/; HttpOnly; SameSite=Strict/.test(enter.headers.get('set-cookie') || '')
+    );
+    ok('bad enter key → 401', (await fetch(`${srv.url}/__forge/enter?k=00`, { redirect: 'manual' })).status === 401);
+    ok('meta', (await trpc('meta')).version === '0.0.0-test');
+
+    // Projects
+    const projects = await trpc('projects.list');
+    ok('opened project listed', projects.length === 1 && projects[0].path === PROJ);
+    const pid = projects[0].id;
+
+    // Settings: a key is write-only
+    await trpc(
+        'settings.saveConnection',
+        { connection: { id: 'z', kind: 'zai', name: 'z.ai' }, apiKey: 'sk-test-1234567890abcd' },
+        true
+    );
+    const s = await trpc('settings.get');
+    const z = s.connections.find((c: any) => c.id === 'z');
+    ok('key hint only', z.key.set && z.key.last4 === 'abcd' && !JSON.stringify(s).includes('1234567890'));
+    ok(
+        'zai default models',
+        z.models.some((m: any) => m.id === 'glm-5.3') && z.models.some((m: any) => m.id === 'glm-5.3-flash')
+    );
+    ok('key stored as ai:<id>', mem.get('ai:z')?.apiKey === 'sk-test-1234567890abcd');
+    await trpc('settings.saveConnection', { connection: { id: 'mock', kind: 'mock', name: 'Replay' } }, true);
+    await trpc('settings.setDefault', { which: 'chat', model: { connectionId: 'mock', model: 'replay' } }, true);
+
+    // A run: list_dir → read_file README → summary
+    const c = await trpc('chats.create', { projectId: pid }, true);
+    const chunks = await chat({
+        projectId: pid,
+        chatId: c.id,
+        message: { id: 'u1', role: 'user', parts: [{ type: 'text', text: 'What is in this project?' }] },
+    });
+    const types = chunks.map((x) => x.type);
+    ok('stream has tool calls', types.includes('tool-input-available') && types.includes('tool-output-available'));
+    ok('stream has reasoning and text', types.includes('reasoning-delta') && types.includes('text-delta'));
+    ok(
+        'finish metadata carries usage',
+        chunks.some((x) => x.type === 'finish' && x.messageMetadata?.usage)
+    );
+    await new Promise((r) => setTimeout(r, 50));
+    const saved = await trpc('chats.get', { projectId: pid, chatId: c.id });
+    const tools = saved.messages[1].parts.filter((p: any) => p.type.startsWith('tool-')).map((p: any) => p.type);
+    ok('persisted turn', saved.messages.length === 2 && tools.join() === 'tool-list_dir,tool-read_file', tools.join());
+    ok('title from first message', saved.title === 'What is in this project?');
+    ok(
+        'chat stored in rpf home, not project',
+        existsSync(join(HOME, 'projects', pid, 'chats', `${c.id}.json`)) && !existsSync(join(PROJ, '.forge'))
+    );
+
+    // An edit run
+    const c2 = await trpc('chats.create', { projectId: pid }, true);
+    await chat({
+        projectId: pid,
+        chatId: c2.id,
+        message: { id: 'u2', role: 'user', parts: [{ type: 'text', text: 'edit components/main.tsx' }] },
+    });
+    ok(
+        'edit applied',
+        readFileSync(join(PROJ, 'components', 'main.tsx'), 'utf8').startsWith('export const a = 1; // forge\n')
+    );
+
+    // Approval: delete asks, deny keeps the file, approve deletes
+    const c3 = await trpc('chats.create', { projectId: pid }, true);
+    const d1 = await chat({
+        projectId: pid,
+        chatId: c3.id,
+        message: { id: 'u3', role: 'user', parts: [{ type: 'text', text: 'delete junk.txt' }] },
+    });
+    ok(
+        'delete requests approval',
+        d1.some((x) => x.type === 'tool-approval-request')
+    );
+    ok('file still there', existsSync(join(PROJ, 'junk.txt')));
+    let rec = await trpc('chats.get', { projectId: pid, chatId: c3.id });
+    const asst = structuredClone(rec.messages[1]);
+    const part = asst.parts.find((p: any) => p.type === 'tool-delete_path');
+    ok('stored part awaits approval', part?.state === 'approval-requested');
+    // A forged answer for an unknown approval id is ignored.
+    const forged = structuredClone(asst);
+    forged.parts.find((p: any) => p.type === 'tool-delete_path').approval = { id: 'nope', approved: true };
+    forged.parts.find((p: any) => p.type === 'tool-delete_path').state = 'approval-responded';
+    const fr = await fetch(`${srv.url}/api/chat`, {
+        method: 'POST',
+        headers: H,
+        body: JSON.stringify({ projectId: pid, chatId: c3.id, message: forged }),
+    });
+    ok('forged approval id refused', fr.status === 409);
+    part.state = 'approval-responded';
+    part.approval = { ...part.approval, approved: true };
+    await chat({ projectId: pid, chatId: c3.id, message: asst });
+    ok('approved delete ran', !existsSync(join(PROJ, 'junk.txt')));
+    rec = await trpc('chats.get', { projectId: pid, chatId: c3.id });
+    ok('delete output persisted', JSON.stringify(rec.messages).includes('"deleted":true'));
+
+    // No key → clear error
+    await trpc('settings.setDefault', { which: 'chat', model: { connectionId: 'z', model: 'glm-5.3' } }, true);
+    await trpc('settings.saveConnection', { connection: { id: 'z', kind: 'zai', name: 'z.ai' }, apiKey: '' }, true);
+    const c4 = await trpc('chats.create', { projectId: pid }, true);
+    const nk = await fetch(`${srv.url}/api/chat`, {
+        method: 'POST',
+        headers: H,
+        body: JSON.stringify({
+            projectId: pid,
+            chatId: c4.id,
+            message: { id: 'u4', role: 'user', parts: [{ type: 'text', text: 'hi' }] },
+        }),
+    });
+    ok('no key → 400 no_key', nk.status === 400 && (await nk.json()).code === 'no_key');
+} finally {
+    await srv.close();
+}
+
+// Sandbox and helpers (no server)
+let threw = '';
+try {
+    resolveInRoot(PROJ, '../outside.txt');
+} catch (e) {
+    threw = (e as Error).message;
+}
+ok('sandbox: .. refused', /outside the project/.test(threw));
+const ft = fileTools(PROJ);
+const w1: any = await (ft.write_file as any)
+    .execute({ path: '.git/config', content: 'x' }, {})
+    .catch((e: Error) => ({ error: e.message }));
+ok('sandbox: .git write refused', /never writes inside \.git/.test(w1.error || ''));
+const w2: any = await (ft.write_file as any)
+    .execute({ path: 'forge.workspace.json', content: '{}' }, {})
+    .catch((e: Error) => ({ error: e.message }));
+ok('sandbox: manifest write refused', /owned by the workspace engine/.test(w2.error || ''));
+const ed: any = await (ft.edit_file as any).execute(
+    { path: 'README.md', edits: [{ oldText: 'missing', newText: 'x' }] },
+    {}
+);
+ok('edit_file: no match reports 0 changes', /not found \(0 changes made\)/.test(ed.error || ''));
+ok(
+    'glob **',
+    globToRegExp('components/**/*.tsx').test('components/a/b/main.tsx') && globToRegExp('**/*.md').test('README.md')
+);
+const st = lineStat('a\nb\nc', 'a\nB\nc\nd');
+ok('lineStat', st.added === 2 && st.removed === 1);
+ok(
+    'scrub',
+    !scrubSecrets('bad key sk-abcdefghijklmnop1234 Bearer abcdefghijklmnopqrstu', ['sk-abcdefghijklmnop1234']).includes(
+        'abcdefghijklmnop'
+    )
+);
+
+rmSync(TMP, { recursive: true, force: true });
+console.log(failed ? `\n${failed} failed` : '\nall passed');
+process.exit(failed ? 1 : 0);

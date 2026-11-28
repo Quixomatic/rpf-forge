@@ -1,0 +1,72 @@
+import { EventEmitter } from 'node:events';
+
+/**
+ * The live event bus behind the one tRPC SSE subscription (design §1b): run state, approvals, chat list changes,
+ * dev server state. Every event carries a monotonically increasing id so a reconnecting client can say where it
+ * left off (tRPC's `lastEventId`); the last 500 are kept for replay.
+ */
+
+export type ForgeEvent =
+    | { type: 'run'; projectId: string; chatId: string; state: 'running' | 'idle' | 'error'; error?: string }
+    | { type: 'chats'; projectId: string }
+    | { type: 'projects' }
+    | { type: 'settings' }
+    | {
+          type: 'dev';
+          projectId: string;
+          state: 'starting' | 'running' | 'stopped' | 'failed';
+          url?: string;
+          error?: string;
+      };
+
+export interface Stamped {
+    id: number;
+    at: string;
+    event: ForgeEvent;
+}
+
+export class EventBus {
+    private seq = 0;
+    private backlog: Stamped[] = [];
+    private emitter = new EventEmitter();
+
+    constructor() {
+        // One listener per open tab; don't warn at the default of 10.
+        this.emitter.setMaxListeners(200);
+    }
+
+    /** Publishes an event to every subscriber. */
+    emit(event: ForgeEvent): void {
+        const s: Stamped = { id: ++this.seq, at: new Date().toISOString(), event };
+        this.backlog.push(s);
+        if (this.backlog.length > 500) this.backlog.shift();
+        this.emitter.emit('event', s);
+    }
+
+    /**
+     * Events as an async iterable, starting after `lastId` (replayed from the backlog), until `signal` aborts.
+     * @param lastId the last event id the client saw (0 for none)
+     * @param signal the subscription's abort signal
+     */
+    async *stream(lastId: number, signal?: AbortSignal): AsyncGenerator<Stamped> {
+        const queue: Stamped[] = this.backlog.filter((s) => s.id > lastId);
+        let wake: (() => void) | null = null;
+        const on = (s: Stamped) => {
+            queue.push(s);
+            wake?.();
+        };
+        this.emitter.on('event', on);
+        const abort = () => wake?.();
+        signal?.addEventListener('abort', abort);
+        try {
+            while (!signal?.aborted) {
+                while (queue.length) yield queue.shift()!;
+                await new Promise<void>((r) => (wake = r));
+                wake = null;
+            }
+        } finally {
+            this.emitter.off('event', on);
+            signal?.removeEventListener('abort', abort);
+        }
+    }
+}

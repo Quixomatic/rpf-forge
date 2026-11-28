@@ -1,0 +1,208 @@
+import * as React from 'react';
+import type { UIMessage } from 'ai';
+import { CopyIcon } from 'lucide-react';
+import { cn, clock, duration } from '@/lib/utils';
+import { Markdown } from './markdown';
+import { ThinkingRow, ToolGroup, ToolRow, isReadTool, type ToolPart } from './work-rows';
+
+/**
+ * The chat timeline (design §3.4): centered at 46rem; user messages in a tinted bubble on the right; assistant text
+ * as markdown; tool calls as work rows, consecutive reads folded; a "Working for 0:42" row while a run is active.
+ */
+
+type Meta = { createdAt?: string; finishedAt?: string; usage?: { input: number; output: number } };
+export type ForgeMessage = UIMessage<Meta>;
+
+/** One rendered block of an assistant message. */
+type Block =
+    | { kind: 'text'; key: string; text: string }
+    | { kind: 'reasoning'; key: string; text: string; live: boolean }
+    | { kind: 'tool'; key: string; part: ToolPart }
+    | { kind: 'group'; key: string; parts: ToolPart[] };
+
+/**
+ * Turns an assistant message's parts into blocks: text, reasoning, tool rows, and groups of consecutive reads.
+ * @param m the message
+ * @param streaming whether this message is still being generated (the last reasoning part is live)
+ */
+export function blocks(m: ForgeMessage, streaming: boolean): Block[] {
+    const out: Block[] = [];
+    let group: ToolPart[] = [];
+    const flush = () => {
+        if (!group.length) return;
+        if (group.length === 1) out.push({ kind: 'tool', key: group[0]!.toolCallId, part: group[0]! });
+        else out.push({ kind: 'group', key: group[0]!.toolCallId, parts: group });
+        group = [];
+    };
+    m.parts.forEach((p: any, i) => {
+        if (typeof p.type === 'string' && p.type.startsWith('tool-')) {
+            const tp = p as ToolPart;
+            // Pending approvals never fold: the row must stay visible with its buttons.
+            if (isReadTool(tp) && tp.state !== 'approval-requested') {
+                group.push(tp);
+                return;
+            }
+            flush();
+            out.push({ kind: 'tool', key: tp.toolCallId, part: tp });
+            return;
+        }
+        if (p.type === 'text') {
+            if (!p.text.trim()) return;
+            flush();
+            out.push({ kind: 'text', key: `t${i}`, text: p.text });
+        } else if (p.type === 'reasoning') {
+            if (!p.text.trim()) return;
+            flush();
+            out.push({ kind: 'reasoning', key: `r${i}`, text: p.text, live: streaming && p.state === 'streaming' });
+        }
+    });
+    flush();
+    return out;
+}
+
+/** The user's message bubble. */
+function UserMessage({ m }: { m: ForgeMessage }) {
+    const text = m.parts.map((p: any) => (p.type === 'text' ? p.text : '')).join('\n');
+    return (
+        <div className="group flex flex-col items-end gap-1 pb-4">
+            <div className="max-w-[80%] rounded-2xl bg-message p-3 text-sm leading-relaxed whitespace-pre-wrap text-message-foreground ring-1 ring-[var(--bubble-ring)] ring-inset">
+                {text}
+            </div>
+            <div className="flex w-full max-w-[80%] items-center justify-end gap-2 pe-1 text-xs text-muted-foreground tabular-nums opacity-0 transition-opacity duration-200 group-hover:opacity-100 focus-within:opacity-100 pointer-coarse:opacity-100">
+                {clock(m.metadata?.createdAt)}
+                <button
+                    title="Copy"
+                    onClick={() => navigator.clipboard.writeText(text)}
+                    className="hover:text-foreground"
+                >
+                    <CopyIcon className="size-3" />
+                </button>
+            </div>
+        </div>
+    );
+}
+
+/** An assistant message: its blocks in order. */
+function AssistantMessage({
+    m,
+    streaming,
+    onApprove,
+}: {
+    m: ForgeMessage;
+    streaming: boolean;
+    onApprove: (approvalId: string, approved: boolean) => void;
+}) {
+    const list = blocks(m, streaming);
+    const at = m.metadata?.createdAt;
+    const thoughtFor =
+        m.metadata?.createdAt && m.metadata?.finishedAt
+            ? Math.max(1, Math.round((Date.parse(m.metadata.finishedAt) - Date.parse(m.metadata.createdAt)) / 1000))
+            : undefined;
+    return (
+        <div className="flex flex-col pb-4">
+            {list.map((b) => {
+                switch (b.kind) {
+                    case 'text':
+                        return (
+                            <div key={b.key} className="px-1 py-0.5 pb-2">
+                                <Markdown text={b.text} />
+                            </div>
+                        );
+                    case 'reasoning':
+                        return (
+                            <ThinkingRow
+                                key={b.key}
+                                text={b.text}
+                                live={b.live}
+                                seconds={b.live ? undefined : thoughtFor}
+                            />
+                        );
+                    case 'tool':
+                        return (
+                            <ToolRow
+                                key={b.key}
+                                part={b.part}
+                                at={at}
+                                onApprove={(ok) => b.part.approval && onApprove(b.part.approval.id, ok)}
+                            />
+                        );
+                    case 'group':
+                        return <ToolGroup key={b.key} parts={b.parts} at={at} />;
+                }
+            })}
+        </div>
+    );
+}
+
+/** "Working for 0:42" (plain; only compaction shimmers), while a run is active. */
+function WorkingRow({ since }: { since: number }) {
+    const [now, setNow] = React.useState(Date.now());
+    React.useEffect(() => {
+        const t = setInterval(() => setNow(Date.now()), 500);
+        return () => clearInterval(t);
+    }, []);
+    return (
+        <div className="border-b border-border/60 pt-1 pb-2">
+            <div className="flex h-6 min-w-0 items-baseline gap-2 px-1 text-sm leading-relaxed text-muted-foreground tabular-nums">
+                <span className="relative shrink-0 overflow-hidden whitespace-nowrap">
+                    Working for {duration(now - since)}
+                </span>
+            </div>
+        </div>
+    );
+}
+
+/**
+ * The scrollable timeline. It sticks to the bottom while new content streams, unless the user scrolled up.
+ */
+export function Timeline({
+    messages,
+    running,
+    runStarted,
+    onApprove,
+    error,
+}: {
+    messages: ForgeMessage[];
+    running: boolean;
+    runStarted: number;
+    onApprove: (approvalId: string, approved: boolean) => void;
+    error?: string;
+}) {
+    const ref = React.useRef<HTMLDivElement>(null);
+    const stick = React.useRef(true);
+    React.useLayoutEffect(() => {
+        const el = ref.current;
+        if (el && stick.current) el.scrollTop = el.scrollHeight;
+    });
+    const last = messages[messages.length - 1];
+    return (
+        <div
+            ref={ref}
+            onScroll={(e) => {
+                const el = e.currentTarget;
+                stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 40;
+            }}
+            className="fade-top min-h-0 flex-1 overflow-y-auto px-3 sm:px-12"
+        >
+            <div className="mx-auto w-full max-w-[var(--chat-max)] pt-4 pb-6">
+                {messages.map((m) =>
+                    m.role === 'user' ? (
+                        <UserMessage key={m.id} m={m} />
+                    ) : (
+                        <AssistantMessage key={m.id} m={m} streaming={running && m === last} onApprove={onApprove} />
+                    )
+                )}
+                {running && <WorkingRow since={runStarted} />}
+                {error && (
+                    <div
+                        className={cn(
+                            'mt-2 rounded-lg border border-destructive/30 bg-destructive/8 px-3 py-2 text-sm text-destructive-foreground'
+                        )}
+                    >
+                        {error}
+                    </div>
+                )}
+            </div>
+        </div>
+    );
+}

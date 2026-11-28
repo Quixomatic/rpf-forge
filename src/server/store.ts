@@ -1,0 +1,171 @@
+import { existsSync, readdirSync, rmSync, statSync } from 'node:fs';
+import { basename, join, resolve } from 'node:path';
+import { randomUUID } from 'node:crypto';
+import type { UIMessage } from 'ai';
+import type { ModelSelection } from './settings.ts';
+import { projectDir, projectId, projectsRoot, readJson, writeJson } from './paths.ts';
+
+/**
+ * Projects and chats on disk (design §4), all under the rpf home. Nothing here writes into a project folder.
+ */
+
+/** Our metadata on assistant messages: model, usage, timing. */
+export interface ForgeMessageMeta {
+    model?: ModelSelection;
+    createdAt?: string;
+    finishedAt?: string;
+    usage?: { input: number; cachedInput: number; output: number; reasoning: number };
+}
+
+export type ForgeUIMessage = UIMessage<ForgeMessageMeta>;
+
+export interface ChatRecord {
+    format: 1;
+    id: string;
+    title: string;
+    createdAt: string;
+    updatedAt: string;
+    /** The chat's own model picker (null = the project default at the next run). */
+    model: ModelSelection | null;
+    messages: ForgeUIMessage[];
+}
+
+export interface ChatSummary {
+    id: string;
+    title: string;
+    updatedAt: string;
+    messages: number;
+}
+
+export interface ProjectEntry {
+    id: string;
+    path: string;
+    name: string;
+    lastOpened: string;
+}
+
+interface ProjectsIndex {
+    format: 1;
+    projects: Record<string, { path: string; lastOpened: string }>;
+}
+
+/** Chat ids are uuids (or test ids): letters, digits and '-'. */
+const CHAT_ID = /^[A-Za-z0-9-]{1,80}$/;
+
+export class Store {
+    constructor(readonly home: string) {}
+
+    private indexFile() {
+        return join(projectsRoot(this.home), 'index.json');
+    }
+
+    /** Every known project, newest first; folders that no longer exist are kept (shown as missing). */
+    projects(): (ProjectEntry & { missing: boolean })[] {
+        const idx = readJson<ProjectsIndex>(this.indexFile(), { format: 1, projects: {} });
+        return Object.entries(idx.projects)
+            .map(([id, p]) => ({
+                id,
+                path: p.path,
+                name: basename(p.path),
+                lastOpened: p.lastOpened,
+                missing: !existsSync(p.path),
+            }))
+            .sort((a, b) => b.lastOpened.localeCompare(a.lastOpened));
+    }
+
+    /**
+     * Registers (or touches) a project folder and creates its state folder.
+     * @param dir the project folder
+     * @throws when the folder doesn't exist, or another path already owns the id
+     */
+    openProject(dir: string): ProjectEntry {
+        const path = resolve(dir);
+        if (!existsSync(path) || !statSync(path).isDirectory()) throw new Error(`${path} is not a folder`);
+        const id = projectId(path);
+        const meta = join(projectDir(this.home, id), 'project.json');
+        const known = readJson<{ path?: string }>(meta, {});
+        // Ids are made from paths, so two paths can map to one id only by punctuation ("a b" vs "a-b"): refuse
+        // rather than mix their chats.
+        if (known.path && known.path !== path)
+            throw new Error(`${path} maps to the same project id as ${known.path}; rename one of the folders`);
+        if (!known.path) writeJson(meta, { format: 1, path });
+        const now = new Date().toISOString();
+        const idx = readJson<ProjectsIndex>(this.indexFile(), { format: 1, projects: {} });
+        idx.projects[id] = { path, lastOpened: now };
+        writeJson(this.indexFile(), idx);
+        return { id, path, name: basename(path), lastOpened: now };
+    }
+
+    /** A project by id, or null. */
+    project(id: string): ProjectEntry | null {
+        return this.projects().find((p) => p.id === id) || null;
+    }
+
+    /** Forgets a project (its chats stay on disk until the user deletes them). Never touches the folder. */
+    removeProject(id: string): void {
+        const idx = readJson<ProjectsIndex>(this.indexFile(), { format: 1, projects: {} });
+        delete idx.projects[id];
+        writeJson(this.indexFile(), idx);
+    }
+
+    private chatFile(projectId: string, chatId: string) {
+        if (!CHAT_ID.test(chatId)) throw new Error('invalid chat id');
+        return join(projectDir(this.home, projectId), 'chats', `${chatId}.json`);
+    }
+
+    /** The project's chats, newest first (summaries only). */
+    chats(projectId: string): ChatSummary[] {
+        const dir = join(projectDir(this.home, projectId), 'chats');
+        if (!existsSync(dir)) return [];
+        return readdirSync(dir)
+            .filter((f) => f.endsWith('.json'))
+            .map((f) => {
+                try {
+                    const c = readJson<ChatRecord>(join(dir, f), null as any);
+                    return { id: c.id, title: c.title, updatedAt: c.updatedAt, messages: c.messages.length };
+                } catch {
+                    return null;
+                }
+            })
+            .filter((x): x is ChatSummary => !!x)
+            .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+    }
+
+    /** One chat, or null. */
+    chat(projectId: string, chatId: string): ChatRecord | null {
+        const f = this.chatFile(projectId, chatId);
+        return existsSync(f) ? readJson<ChatRecord>(f, null as any) : null;
+    }
+
+    /** Creates an empty chat. */
+    createChat(projectId: string, model: ModelSelection | null, id: string = randomUUID()): ChatRecord {
+        const now = new Date().toISOString();
+        const c: ChatRecord = { format: 1, id, title: 'New chat', createdAt: now, updatedAt: now, model, messages: [] };
+        writeJson(this.chatFile(projectId, id), c);
+        return c;
+    }
+
+    /** Writes a chat (bumps updatedAt). */
+    saveChat(projectId: string, c: ChatRecord): void {
+        c.updatedAt = new Date().toISOString();
+        writeJson(this.chatFile(projectId, c.id), c);
+    }
+
+    /** Deletes a chat file (the user asked for it in the UI). */
+    deleteChat(projectId: string, chatId: string): void {
+        rmSync(this.chatFile(projectId, chatId), { force: true });
+    }
+}
+
+/**
+ * A chat title from the first user message: its first line, trimmed to 60 characters. (F5 replaces this with a
+ * helper-model title when a helper is set.)
+ */
+export function titleFrom(text: string): string {
+    const line = String(text || '')
+        .split('\n')
+        .map((s) => s.trim())
+        .find(Boolean);
+    if (!line) return 'New chat';
+    return line.length > 60 ? line.slice(0, 57).trimEnd() + '…' : line;
+}

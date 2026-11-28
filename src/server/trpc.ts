@@ -1,0 +1,183 @@
+import { initTRPC, TRPCError, tracked } from '@trpc/server';
+import { z } from 'zod';
+import type { ForgeContext } from './context.ts';
+import { BUILTIN_MODELS, needsKey } from './agent/providers.ts';
+import { Connection, ModelSelection } from './settings.ts';
+
+/**
+ * The app API (design §1b): tRPC v11 over fetch, served under /api/trpc, with one SSE subscription (`events`) for
+ * live state. Runs themselves go through the AI SDK chat endpoint, not tRPC.
+ */
+
+const t = initTRPC.context<ForgeContext>().create();
+const proc = t.procedure;
+
+/** The connection as the browser may see it: no key, only whether one is set and its last four characters. */
+function publicConnection(ctx: ForgeContext, c: Connection) {
+    const hint = ctx.settings.keyHint(c.id);
+    return { ...c, key: hint, needsKey: needsKey(c.kind) };
+}
+
+/** Throws NOT_FOUND for an unknown project id. */
+function projectOr404(ctx: ForgeContext, id: string) {
+    const p = ctx.store.project(id);
+    if (!p) throw new TRPCError({ code: 'NOT_FOUND', message: 'Unknown project' });
+    return p;
+}
+
+export const router = t.router({
+    meta: proc.query(({ ctx }) => ({
+        version: ctx.core.version,
+        home: ctx.core.home,
+        devMock: ctx.devMock,
+        keyStore: ctx.core.secrets ? ctx.core.secrets.describe() : null,
+    })),
+
+    projects: t.router({
+        list: proc.query(({ ctx }) =>
+            ctx.store.projects().map((p) => ({
+                ...p,
+                running: [...ctx.runs.keys()].filter((id) => ctx.store.chat(p.id, id)),
+                workspace: !p.missing && !!ctx.core.workspaceFacts(p.path),
+            }))
+        ),
+        get: proc.input(z.object({ id: z.string() })).query(({ ctx, input }) => {
+            const p = projectOr404(ctx, input.id);
+            return { ...p, facts: ctx.core.workspaceFacts(p.path) };
+        }),
+        open: proc.input(z.object({ path: z.string().min(1) })).mutation(({ ctx, input }) => {
+            const p = ctx.store.openProject(input.path);
+            ctx.bus.emit({ type: 'projects' });
+            return p;
+        }),
+        remove: proc.input(z.object({ id: z.string() })).mutation(({ ctx, input }) => {
+            ctx.store.removeProject(input.id);
+            ctx.bus.emit({ type: 'projects' });
+        }),
+    }),
+
+    chats: t.router({
+        list: proc.input(z.object({ projectId: z.string() })).query(({ ctx, input }) => {
+            projectOr404(ctx, input.projectId);
+            return ctx.store.chats(input.projectId).map((c) => ({ ...c, running: ctx.runs.has(c.id) }));
+        }),
+        get: proc.input(z.object({ projectId: z.string(), chatId: z.string() })).query(({ ctx, input }) => {
+            const c = ctx.store.chat(input.projectId, input.chatId);
+            if (!c) throw new TRPCError({ code: 'NOT_FOUND', message: 'Unknown chat' });
+            return { ...c, running: ctx.runs.has(c.id) };
+        }),
+        create: proc.input(z.object({ projectId: z.string() })).mutation(({ ctx, input }) => {
+            projectOr404(ctx, input.projectId);
+            const c = ctx.store.createChat(input.projectId, ctx.settings.defaultChatModel(input.projectId));
+            ctx.bus.emit({ type: 'chats', projectId: input.projectId });
+            return c;
+        }),
+        rename: proc
+            .input(z.object({ projectId: z.string(), chatId: z.string(), title: z.string().min(1).max(120) }))
+            .mutation(({ ctx, input }) => {
+                const c = ctx.store.chat(input.projectId, input.chatId);
+                if (!c) throw new TRPCError({ code: 'NOT_FOUND' });
+                c.title = input.title.trim();
+                ctx.store.saveChat(input.projectId, c);
+                ctx.bus.emit({ type: 'chats', projectId: input.projectId });
+            }),
+        setModel: proc
+            .input(z.object({ projectId: z.string(), chatId: z.string(), model: ModelSelection }))
+            .mutation(({ ctx, input }) => {
+                const c = ctx.store.chat(input.projectId, input.chatId);
+                if (!c) throw new TRPCError({ code: 'NOT_FOUND' });
+                c.model = input.model;
+                ctx.store.saveChat(input.projectId, c);
+            }),
+        delete: proc.input(z.object({ projectId: z.string(), chatId: z.string() })).mutation(({ ctx, input }) => {
+            ctx.runs.get(input.chatId)?.abort();
+            ctx.store.deleteChat(input.projectId, input.chatId);
+            ctx.bus.emit({ type: 'chats', projectId: input.projectId });
+        }),
+        stop: proc.input(z.object({ chatId: z.string() })).mutation(({ ctx, input }) => {
+            ctx.runs.get(input.chatId)?.abort();
+            return { stopped: ctx.runs.has(input.chatId) };
+        }),
+    }),
+
+    settings: t.router({
+        get: proc.query(({ ctx }) => {
+            const s = ctx.settings.read();
+            const connections = s.connections
+                .filter((c) => c.kind !== 'mock' || ctx.devMock)
+                .map((c) => publicConnection(ctx, c));
+            return { ...s, connections };
+        }),
+        /** Adds or updates a connection; `apiKey` (write-only) replaces the stored key when given. */
+        saveConnection: proc
+            .input(z.object({ connection: Connection, apiKey: z.string().max(4096).optional() }))
+            .mutation(({ ctx, input }) => {
+                const c = input.connection;
+                if (c.kind === 'mock' && !ctx.devMock)
+                    throw new TRPCError({ code: 'BAD_REQUEST', message: 'development only' });
+                if (!c.models.length) c.models = BUILTIN_MODELS[c.kind] || [];
+                if (input.apiKey !== undefined) ctx.settings.setKey(c.id, input.apiKey.trim());
+                ctx.settings.update((s) => {
+                    const i = s.connections.findIndex((x) => x.id === c.id);
+                    if (i >= 0) s.connections[i] = c;
+                    else s.connections.push(c);
+                    // The first connection's default model becomes the chat default when the user has none yet.
+                    if (!s.defaults.chat && (c.defaultModel || c.models[0]))
+                        s.defaults.chat = { connectionId: c.id, model: c.defaultModel || c.models[0]!.id };
+                });
+                ctx.bus.emit({ type: 'settings' });
+                return publicConnection(ctx, c);
+            }),
+        removeConnection: proc.input(z.object({ id: z.string() })).mutation(({ ctx, input }) => {
+            if (ctx.core.secrets) ctx.settings.setKey(input.id, '');
+            ctx.settings.update((s) => {
+                s.connections = s.connections.filter((c) => c.id !== input.id);
+                if (s.defaults.chat?.connectionId === input.id) delete s.defaults.chat;
+                if (s.defaults.helper?.connectionId === input.id) delete s.defaults.helper;
+            });
+            ctx.bus.emit({ type: 'settings' });
+        }),
+        setDefault: proc
+            .input(z.object({ which: z.enum(['chat', 'helper']), model: ModelSelection.nullable() }))
+            .mutation(({ ctx, input }) => {
+                ctx.settings.update((s) => {
+                    if (input.model) s.defaults[input.which] = input.model;
+                    else delete s.defaults[input.which];
+                });
+                ctx.bus.emit({ type: 'settings' });
+            }),
+        setTheme: proc.input(z.object({ theme: z.enum(['system', 'light', 'dark']) })).mutation(({ ctx, input }) => {
+            ctx.settings.update((s) => {
+                s.appearance.theme = input.theme;
+            });
+            ctx.bus.emit({ type: 'settings' });
+        }),
+    }),
+
+    /** Models the picker offers: every enabled connection's models, with whether it can run now. */
+    models: proc.query(({ ctx }) =>
+        ctx.settings
+            .read()
+            .connections.filter((c) => c.enabled && (c.kind !== 'mock' || ctx.devMock))
+            .map((c) => ({
+                connectionId: c.id,
+                name: c.name,
+                kind: c.kind,
+                ready: !needsKey(c.kind) || ctx.settings.keyHint(c.id).set,
+                defaultModel: c.defaultModel,
+                models: c.models,
+            }))
+    ),
+
+    /** The live event channel (SSE). Reconnects resume after the last event id. */
+    events: proc.input(z.object({ lastEventId: z.string().nullish() }).optional()).subscription(async function* ({
+        ctx,
+        input,
+        signal,
+    }) {
+        const from = Number(input?.lastEventId || 0) || 0;
+        for await (const s of ctx.bus.stream(from, signal)) yield tracked(String(s.id), s);
+    }),
+});
+
+export type ForgeRouter = typeof router;
