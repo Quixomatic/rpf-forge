@@ -15,6 +15,8 @@ import {
 import { setUi, useUi, type PanelTab } from '@/lib/ui-state';
 import { cn } from '@/lib/utils';
 import { Empty } from './empty';
+import { FilesTab } from './files-tab';
+import { Preview, type DevInfo } from './preview';
 import { Tip } from './ui/primitives';
 
 /**
@@ -31,77 +33,6 @@ const TABS: { id: PanelTab; label: string; icon: LucideIcon }[] = [
     { id: 'problems', label: 'Problems', icon: CircleAlertIcon },
     { id: 'plan', label: 'Push plan', icon: UploadIcon },
 ];
-
-/** The Preview tab: the project's dev page in an iframe with a small browser chrome row. */
-function Preview({ devUrl }: { devUrl?: string }) {
-    const [width, setWidth] = React.useState<number | null>(null);
-    const [nonce, setNonce] = React.useState(0);
-    const [route, setRoute] = React.useState('/');
-    return (
-        <div className="flex h-full flex-col">
-            <div className="flex h-9 shrink-0 items-center gap-1 border-b px-2">
-                <Tip label="Reload">
-                    <button
-                        disabled={!devUrl}
-                        onClick={() => setNonce(nonce + 1)}
-                        className="inline-flex size-6 items-center justify-center rounded-md text-icon-muted hover:bg-accent hover:text-foreground disabled:opacity-50"
-                    >
-                        <RotateCwIcon className="size-3.5" />
-                    </button>
-                </Tip>
-                <input
-                    value={route}
-                    onChange={(e) => setRoute(e.target.value)}
-                    disabled={!devUrl}
-                    className="h-6 min-w-0 flex-1 rounded-md bg-accent px-2 font-mono text-xs text-muted-foreground outline-none focus:text-foreground"
-                />
-                {[390, 768, 1440].map((w) => (
-                    <button
-                        key={w}
-                        onClick={() => setWidth(width === w ? null : w)}
-                        className={cn(
-                            'h-6 rounded-md px-1.5 text-2xs text-muted-foreground tabular-nums hover:bg-accent',
-                            width === w && 'bg-accent text-foreground'
-                        )}
-                    >
-                        {w}
-                    </button>
-                ))}
-                <Tip label="Open in a tab">
-                    <a
-                        href={devUrl || undefined}
-                        target="_blank"
-                        rel="noreferrer"
-                        className="inline-flex size-6 items-center justify-center rounded-md text-icon-muted hover:bg-accent hover:text-foreground"
-                    >
-                        <ExternalLinkIcon className="size-3.5" />
-                    </a>
-                </Tip>
-            </div>
-            <div className="min-h-0 flex-1 overflow-auto bg-muted">
-                {devUrl ? (
-                    <iframe
-                        key={nonce}
-                        src={devUrl + route}
-                        title="Preview"
-                        className="mx-auto h-full border-0 bg-white"
-                        style={{ width: width ? `${width}px` : '100%' }}
-                    />
-                ) : (
-                    <Empty icon={MonitorIcon} title="No preview yet">
-                        The project’s portal appears here, live, once its dev server is running (opening a workspace
-                        starts it).
-                    </Empty>
-                )}
-            </div>
-            {devUrl && (
-                <div className="shrink-0 border-t px-3 py-1 text-2xs text-muted-foreground">
-                    ● your session · live data (not read-only)
-                </div>
-            )}
-        </div>
-    );
-}
 
 /** Tab bodies that are not built yet. */
 const LATER: Partial<Record<PanelTab, { icon: LucideIcon; title: string; text: string }>> = {
@@ -133,13 +64,7 @@ const LATER: Partial<Record<PanelTab, { icon: LucideIcon; title: string; text: s
     },
 };
 
-export function RightPanel({
-    devUrl,
-    tabBody,
-}: {
-    devUrl?: string;
-    tabBody?: Partial<Record<PanelTab, React.ReactNode>>;
-}) {
+export function RightPanel({ projectId, dev, onRestart }: { projectId: string; dev?: DevInfo; onRestart: () => void }) {
     const ui = useUi();
     const later = LATER[ui.panelTab];
     return (
@@ -165,14 +90,15 @@ export function RightPanel({
                 ))}
             </div>
             <div className="min-h-0 flex-1 border-t">
-                {tabBody?.[ui.panelTab] ??
-                    (ui.panelTab === 'preview' ? (
-                        <Preview devUrl={devUrl} />
-                    ) : later ? (
-                        <Empty icon={later.icon} title={later.title}>
-                            {later.text}
-                        </Empty>
-                    ) : null)}
+                {ui.panelTab === 'preview' ? (
+                    <Preview dev={dev} onRestart={onRestart} />
+                ) : ui.panelTab === 'files' ? (
+                    <FilesTab projectId={projectId} />
+                ) : later ? (
+                    <Empty icon={later.icon} title={later.title}>
+                        {later.text}
+                    </Empty>
+                ) : null}
             </div>
             <PanelResize />
         </section>

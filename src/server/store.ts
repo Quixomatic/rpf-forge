@@ -97,7 +97,7 @@ export class Store {
     }
 
     /** A project by id, or null. */
-    project(id: string): ProjectEntry | null {
+    project(id: string): (ProjectEntry & { missing: boolean }) | null {
         return this.projects().find((p) => p.id === id) || null;
     }
 

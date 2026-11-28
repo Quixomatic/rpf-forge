@@ -6,6 +6,7 @@ import { createApp } from './app.ts';
 import type { ForgeCore } from './core.ts';
 import type { ForgeContext } from './context.ts';
 import { EventBus } from './events.ts';
+import { DevManager } from './dev.ts';
 import { newKeys, type Keys } from './security.ts';
 import { readJson, writeJson } from './paths.ts';
 import { SettingsStore } from './settings.ts';
@@ -51,6 +52,7 @@ export async function startForge(o: ForgeOptions): Promise<ForgeServer> {
     const stateFile = join(o.core.home, 'forge-server.json');
     const saved = o.newKey ? null : readJson<(Keys & { port?: number }) | null>(stateFile, null);
     const keys: Keys = saved && /^[0-9a-f]{64}$/.test(saved.run) && saved.csrf ? saved : newKeys();
+    let bound = 0;
     const ctx: ForgeContext = {
         core: o.core,
         store: new Store(o.core.home),
@@ -59,11 +61,13 @@ export async function startForge(o: ForgeOptions): Promise<ForgeServer> {
         runs: new Map(),
         approvalSecret: randomBytes(32).toString('hex'),
         devMock: !!o.devMock,
+        dev: null as unknown as DevManager,
+        origin: () => `http://127.0.0.1:${bound}`,
     };
+    ctx.dev = new DevManager(ctx);
     let projectId: string | undefined;
     if (o.open) projectId = ctx.store.openProject(o.open).id;
 
-    let bound = 0;
     const app = createApp(ctx, keys, o.appDir, () => bound);
     /** Listens on a port (0 = any free one). */
     const listen = (port: number) =>
@@ -91,6 +95,7 @@ export async function startForge(o: ForgeOptions): Promise<ForgeServer> {
         projectId,
         async close() {
             for (const a of ctx.runs.values()) a.abort();
+            await ctx.dev.closeAll();
             await new Promise<void>((r) => server.close(() => r()));
         },
     };

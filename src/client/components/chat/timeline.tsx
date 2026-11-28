@@ -1,6 +1,6 @@
 import * as React from 'react';
 import type { UIMessage } from 'ai';
-import { CopyIcon } from 'lucide-react';
+import { ChevronDownIcon, ChevronRightIcon, CopyIcon } from 'lucide-react';
 import { cn, clock, duration } from '@/lib/utils';
 import { Markdown } from './markdown';
 import { ThinkingRow, ToolGroup, ToolRow, isReadTool, type ToolPart } from './work-rows';
@@ -82,7 +82,44 @@ function UserMessage({ m }: { m: ForgeMessage }) {
     );
 }
 
-/** An assistant message: its blocks in order. */
+/** "2m 14s", "45s", "1h 3m" for a turn's duration. */
+export function formatDuration(ms: number): string {
+    const s = Math.max(1, Math.round(ms / 1000));
+    if (s < 60) return `${s}s`;
+    const m = Math.floor(s / 60);
+    if (m < 60) return `${m}m ${s % 60}s`;
+    return `${Math.floor(m / 60)}h ${m % 60}m`;
+}
+
+/**
+ * The fold over a finished turn's work: "Worked for 2m 14s ›". Everything but the turn's final text sits under it,
+ * collapsed by default, as in the reference timeline.
+ */
+function TurnFold({ label, at, open, onToggle }: { label: string; at?: string; open: boolean; onToggle: () => void }) {
+    const Chevron = open ? ChevronDownIcon : ChevronRightIcon;
+    return (
+        <div className="group/timeline-row border-b border-border/60 pt-1 pe-0.5 pb-2">
+            <div className="relative flex items-center gap-1">
+                <button
+                    type="button"
+                    aria-expanded={open}
+                    onClick={onToggle}
+                    className="flex cursor-pointer items-center gap-1 rounded-md px-1 text-sm leading-relaxed text-muted-foreground tabular-nums transition-colors select-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/70 focus-visible:outline-none focus-visible:ring-inset"
+                >
+                    <span>{label}</span>
+                    <Chevron className="size-3.5" />
+                </button>
+                {at && (
+                    <span className="ms-auto text-xs text-muted-foreground tabular-nums opacity-0 transition-opacity group-hover/timeline-row:opacity-100">
+                        {clock(at)}
+                    </span>
+                )}
+            </div>
+        </div>
+    );
+}
+
+/** An assistant message: its blocks in order; once finished, its work folds under "Worked for …". */
 function AssistantMessage({
     m,
     streaming,
@@ -92,44 +129,57 @@ function AssistantMessage({
     streaming: boolean;
     onApprove: (approvalId: string, approved: boolean) => void;
 }) {
+    const [open, setOpen] = React.useState(false);
     const list = blocks(m, streaming);
     const at = m.metadata?.createdAt;
-    const thoughtFor =
-        m.metadata?.createdAt && m.metadata?.finishedAt
-            ? Math.max(1, Math.round((Date.parse(m.metadata.finishedAt) - Date.parse(m.metadata.createdAt)) / 1000))
-            : undefined;
+    let lastText = -1;
+    list.forEach((b, i) => {
+        if (b.kind === 'text') lastText = i;
+    });
+    const pending = list.some((b) => b.kind === 'tool' && b.part.state === 'approval-requested');
+    // Fold only a finished turn that did some work and ended with text (nothing waiting on the user).
+    const foldable = !streaming && !pending && lastText >= 0 && list.some((b, i) => i !== lastText);
+    const createdAt = m.metadata?.createdAt;
+    const finishedAt = m.metadata?.finishedAt;
+    const label =
+        createdAt && finishedAt
+            ? `Worked for ${formatDuration(Date.parse(finishedAt) - Date.parse(createdAt))}`
+            : createdAt
+              ? 'You stopped this response'
+              : 'Worked';
+
+    const render = (b: Block) => {
+        switch (b.kind) {
+            case 'text':
+                return (
+                    <div key={b.key} className="px-1 py-0.5 pb-2">
+                        <Markdown text={b.text} />
+                    </div>
+                );
+            case 'reasoning':
+                return <ThinkingRow key={b.key} text={b.text} live={b.live} />;
+            case 'tool':
+                return (
+                    <ToolRow
+                        key={b.key}
+                        part={b.part}
+                        at={at}
+                        onApprove={(ok) => b.part.approval && onApprove(b.part.approval.id, ok)}
+                    />
+                );
+            case 'group':
+                return <ToolGroup key={b.key} parts={b.parts} at={at} />;
+        }
+    };
+
+    if (!foldable) return <div className="flex flex-col pb-4">{list.map(render)}</div>;
     return (
         <div className="flex flex-col pb-4">
-            {list.map((b) => {
-                switch (b.kind) {
-                    case 'text':
-                        return (
-                            <div key={b.key} className="px-1 py-0.5 pb-2">
-                                <Markdown text={b.text} />
-                            </div>
-                        );
-                    case 'reasoning':
-                        return (
-                            <ThinkingRow
-                                key={b.key}
-                                text={b.text}
-                                live={b.live}
-                                seconds={b.live ? undefined : thoughtFor}
-                            />
-                        );
-                    case 'tool':
-                        return (
-                            <ToolRow
-                                key={b.key}
-                                part={b.part}
-                                at={at}
-                                onApprove={(ok) => b.part.approval && onApprove(b.part.approval.id, ok)}
-                            />
-                        );
-                    case 'group':
-                        return <ToolGroup key={b.key} parts={b.parts} at={at} />;
-                }
-            })}
+            <TurnFold label={label} at={at} open={open} onToggle={() => setOpen(!open)} />
+            <div className="pt-2">
+                {open && list.filter((_, i) => i !== lastText).map(render)}
+                {render(list[lastText]!)}
+            </div>
         </div>
     );
 }

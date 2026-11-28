@@ -23,6 +23,12 @@ export interface WorkspaceFacts {
     portal?: string;
     /** The app scope (x_acme_hr), if known. */
     scope?: string;
+    /** The app's name. */
+    appName?: string;
+    /** The update set the workspace pushes into. */
+    updateSet?: string;
+    /** The instance URL of the first (usually only) instance state. */
+    instance?: string;
     /** Instance URLs the manifest has state for. */
     instances: string[];
 }
@@ -51,8 +57,17 @@ export interface ForgeCore {
     findWorkspace(dir: string): string;
     /** Manifest facts of a workspace folder (null when it has no readable manifest). */
     workspaceFacts(dir: string): WorkspaceFacts | null;
-    /** Starts the project's dev server (F1); absent when the CLI couldn't resolve a profile. */
-    startDevServer?(dir: string, log: (line: string) => void): Promise<DevServerHandle>;
+    /**
+     * Starts the project's dev server in this process (forge-core/dev/server.ts) with the profile that matches the
+     * workspace's instance. Rejects with `code: 'no_profile'` when none matches.
+     */
+    startDevServer?(
+        dir: string,
+        log: (line: string) => void,
+        extra?: { frameAncestors?: string[] }
+    ): Promise<DevServerHandle>;
+    /** The rpf profile a workspace folder resolves to ('' when none). */
+    profileFor?(dir: string): string;
     /** How to run `rpf mcp` for a project (the CLI's own entry, so the same tools and gates apply). */
     mcpCommand(): McpCommand;
     /** The bundled `react-portal` skill text (forge-core/guides), one source with the CLI skills and MCP resources. */

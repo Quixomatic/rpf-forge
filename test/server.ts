@@ -13,6 +13,7 @@ import { resolveInRoot } from '../src/server/agent/sandbox.ts';
 import { scrubSecrets } from '../src/server/settings.ts';
 
 process.env.FORGE_MOCK_DELAY_MS = '0';
+let frameSeen = '';
 let failed = 0;
 const ok = (name: string, cond: boolean, extra = '') => {
     if (!cond) failed++;
@@ -190,6 +191,57 @@ try {
     ok('approved delete ran', !existsSync(join(PROJ, 'junk.txt')));
     rec = await trpc('chats.get', { projectId: pid, chatId: c3.id });
     ok('delete output persisted', JSON.stringify(rec.messages).includes('"deleted":true'));
+
+    // F1: project info, the tree boundary, dev servers (fake core: no portal → failed; then a started one; attach)
+    {
+        const info = await trpc('projects.info', { id: pid });
+        ok('projects.info: no git, no manifest', info.git.repo === false && info.facts === null);
+        const tree = await trpc('files.tree', { projectId: pid, path: '' });
+        ok('files.tree root: folders first', tree[0].type === 'dir' && tree.some((e: any) => e.name === 'README.md'));
+        const esc = await fetch(
+            `${srv.url}/api/trpc/files.tree?input=${encodeURIComponent(JSON.stringify({ projectId: pid, path: '../' }))}`,
+            { headers: H }
+        );
+        ok('files.tree refuses ..', esc.status >= 400);
+        const st = await trpc('dev.ensure', { projectId: pid }, true);
+        ok('dev: no portal.mjs → failed no_portal', st.state === 'failed' && st.code === 'no_portal');
+        writeFileSync(join(PROJ, 'portal.mjs'), 'export default {};\n');
+        let closed = 0;
+        core.startDevServer = async (_dir, log, extra) => {
+            log('compiling');
+            frameSeen = extra?.frameAncestors?.[0] || '';
+            return {
+                url: 'http://127.0.0.1:1',
+                enterUrl: 'http://127.0.0.1:1/__rpf/enter?k=x',
+                close: async () => void closed++,
+            };
+        };
+        await trpc('dev.restart', { projectId: pid }, true);
+        await new Promise((r) => setTimeout(r, 30));
+        const run = await trpc('dev.status', { projectId: pid });
+        ok(
+            'dev: started in process',
+            run.state === 'running' && run.enterUrl.endsWith('k=x') && run.log.includes('compiling')
+        );
+        ok('dev: Forge origin allowed to frame', frameSeen === srv.url);
+        await trpc('dev.stop', { projectId: pid }, true);
+        ok('dev: stop closes it', closed === 1 && (await trpc('dev.status', { projectId: pid })).state === 'idle');
+        // An rpf dev already serving the folder: attach (the parent process stands in for a live pid).
+        mkdirSync(join(PROJ, '.forge', 'dev'), { recursive: true });
+        writeFileSync(
+            join(PROJ, '.forge', 'dev', 'session.json'),
+            JSON.stringify({
+                url: 'http://127.0.0.1:2',
+                enterUrl: 'http://127.0.0.1:2/__rpf/enter?k=y',
+                pid: process.ppid,
+            })
+        );
+        const att = await trpc('dev.ensure', { projectId: pid }, true);
+        ok('dev: attaches to an external rpf dev', att.state === 'attached' && att.url === 'http://127.0.0.1:2');
+        await trpc('dev.stop', { projectId: pid }, true);
+        rmSync(join(PROJ, '.forge'), { recursive: true, force: true });
+        rmSync(join(PROJ, 'portal.mjs'), { force: true });
+    }
 
     // No key → clear error
     await trpc('settings.setDefault', { which: 'chat', model: { connectionId: 'z', model: 'glm-5.3' } }, true);

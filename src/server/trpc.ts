@@ -3,6 +3,8 @@ import { z } from 'zod';
 import type { ForgeContext } from './context.ts';
 import { BUILTIN_MODELS, needsKey } from './agent/providers.ts';
 import { Connection, ModelSelection } from './settings.ts';
+import { gitInfo, listTree } from './project-info.ts';
+import { resolveInRoot } from './agent/sandbox.ts';
 
 /**
  * The app API (design §1b): tRPC v11 over fetch, served under /api/trpc, with one SSE subscription (`events`) for
@@ -39,11 +41,26 @@ export const router = t.router({
                 ...p,
                 running: [...ctx.runs.keys()].filter((id) => ctx.store.chat(p.id, id)),
                 workspace: !p.missing && !!ctx.core.workspaceFacts(p.path),
+                dev: ctx.dev.status(p.id).state,
             }))
         ),
         get: proc.input(z.object({ id: z.string() })).query(({ ctx, input }) => {
             const p = projectOr404(ctx, input.id);
             return { ...p, facts: ctx.core.workspaceFacts(p.path) };
+        }),
+        /** Facts for the workspace bar and the projects table: manifest, profile, git (local reads only). */
+        info: proc.input(z.object({ id: z.string() })).query(async ({ ctx, input }) => {
+            const p = projectOr404(ctx, input.id);
+            const facts = p.missing ? null : ctx.core.workspaceFacts(p.path);
+            const host = facts?.instance ? new URL(facts.instance).hostname.split('.')[0] : undefined;
+            return {
+                id: p.id,
+                facts: facts && { ...facts, host },
+                profile: facts && ctx.core.profileFor ? ctx.core.profileFor(p.path) : '',
+                git: p.missing ? null : await gitInfo(p.path),
+                lastActivity: ctx.store.chats(p.id)[0]?.updatedAt || p.lastOpened,
+                dev: ctx.dev.status(p.id).state,
+            };
         }),
         open: proc.input(z.object({ path: z.string().min(1) })).mutation(({ ctx, input }) => {
             const p = ctx.store.openProject(input.path);
@@ -151,6 +168,42 @@ export const router = t.router({
                 s.appearance.theme = input.theme;
             });
             ctx.bus.emit({ type: 'settings' });
+        }),
+    }),
+
+    /** The projects' dev servers (design §8): status, start or attach, heartbeat, restart, stop. */
+    dev: t.router({
+        status: proc
+            .input(z.object({ projectId: z.string() }))
+            .query(({ ctx, input }) => ctx.dev.status(input.projectId)),
+        ensure: proc.input(z.object({ projectId: z.string() })).mutation(({ ctx, input }) => {
+            projectOr404(ctx, input.projectId);
+            return ctx.dev.ensure(input.projectId);
+        }),
+        touch: proc.input(z.object({ projectId: z.string() })).mutation(({ ctx, input }) => {
+            ctx.dev.touch(input.projectId);
+        }),
+        restart: proc
+            .input(z.object({ projectId: z.string() }))
+            .mutation(({ ctx, input }) => ctx.dev.restart(input.projectId)),
+        stop: proc
+            .input(z.object({ projectId: z.string() }))
+            .mutation(({ ctx, input }) => ctx.dev.stop(input.projectId)),
+    }),
+
+    /** The project tree, one folder level per call, with git badges. */
+    files: t.router({
+        tree: proc.input(z.object({ projectId: z.string(), path: z.string() })).query(async ({ ctx, input }) => {
+            const p = projectOr404(ctx, input.projectId);
+            // The same boundary as the agent's file tools: realpath, no escape from the root.
+            let rel = '';
+            try {
+                rel = input.path ? resolveInRoot(p.path, input.path).rel : '';
+            } catch (e) {
+                throw new TRPCError({ code: 'BAD_REQUEST', message: (e as Error).message });
+            }
+            const git = await gitInfo(p.path);
+            return listTree(p.path, rel === '.' ? '' : rel, git);
         }),
     }),
 

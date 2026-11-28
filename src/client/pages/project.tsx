@@ -5,6 +5,7 @@ import { useUi } from '@/lib/ui-state';
 import { ChatHeader, ChatView, useStartChat } from '@/components/chat/chat-view';
 import { Composer, type ModelChoice } from '@/components/chat/composer';
 import { RightPanel } from '@/components/right-panel';
+import { useDevServer } from '@/components/workspace-bar';
 
 /**
  * A project's workspace screen: the chat (or the new-chat draft hero) and the right panel.
@@ -13,6 +14,8 @@ export function ProjectPage({ projectId, chatId }: { projectId: string; chatId?:
     const ui = useUi();
     const trpc = useTRPC();
     const project = useQuery(trpc.projects.get.queryOptions({ id: projectId }));
+    // Opening a project starts (or attaches to) its dev server; the heartbeat keeps it alive while on screen.
+    const dev = useDevServer(projectId);
     React.useEffect(() => {
         if (project.data) document.title = `rpf forge · ${project.data.name}`;
     }, [project.data]);
@@ -23,7 +26,7 @@ export function ProjectPage({ projectId, chatId }: { projectId: string; chatId?:
             ) : (
                 <DraftHero projectId={projectId} name={project.data?.name || ''} />
             )}
-            {ui.panelOpen && <RightPanel />}
+            {ui.panelOpen && <RightPanel projectId={projectId} dev={dev.status} onRestart={dev.restart} />}
         </div>
     );
 }
@@ -38,7 +41,7 @@ function DraftHero({ projectId, name }: { projectId: string; name: string }) {
     const current = model || def;
     return (
         <div className="flex min-w-0 flex-1 flex-col">
-            <ChatHeader title="New chat" projectName={name} />
+            <ChatHeader title="New chat" projectName={name} projectId={projectId} />
             <div className="flex min-h-0 flex-1 flex-col px-3 sm:px-12">
                 <div className="shrink-0" style={{ flexBasis: 'max(0px, calc(50% - 5rem))' }} />
                 <div className="mx-auto flex w-full max-w-5xl flex-col items-center pb-4">

@@ -2,7 +2,8 @@ import * as React from 'react';
 import { Link } from '@tanstack/react-router';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
-    ArrowLeftIcon,
+    SearchIcon,
+    XIcon,
     BotIcon,
     ChartNoAxesColumnIcon,
     FolderTreeIcon,
@@ -21,7 +22,7 @@ import { useTRPC } from '@/lib/trpc';
 import { setUi, useUi, type Theme } from '@/lib/ui-state';
 import { cn, relTime } from '@/lib/utils';
 import { Button } from '@/components/ui/button';
-import { Badge } from '@/components/ui/primitives';
+import { Badge, Kbd } from '@/components/ui/primitives';
 
 /**
  * Settings (design §3.7): a section list on the left, grouped rows on the right. F0 has General, Appearance and a
@@ -45,35 +46,83 @@ const SECTIONS: { id: string; label: string; icon: LucideIcon; group: string }[]
 
 export function SettingsPage({ section }: { section: string }) {
     const groups = [...new Set(SECTIONS.map((s) => s.group))];
+    const [query, setQuery] = React.useState('');
+    const searchRef = React.useRef<HTMLInputElement>(null);
+    const shown = SECTIONS.filter((s) => !query || s.label.toLowerCase().includes(query.toLowerCase()));
+    // "/" focuses the settings search, as in the reference settings page.
+    React.useEffect(() => {
+        const onKey = (e: KeyboardEvent) => {
+            const t = e.target as HTMLElement;
+            if (e.key === '/' && !/INPUT|TEXTAREA/.test(t.tagName) && !t.isContentEditable) {
+                e.preventDefault();
+                searchRef.current?.focus();
+            }
+        };
+        window.addEventListener('keydown', onKey);
+        return () => window.removeEventListener('keydown', onKey);
+    }, []);
     const cur = SECTIONS.find((s) => s.id === section) || SECTIONS[0]!;
     return (
         <div className="flex min-w-0 flex-1">
-            <nav className="flex w-60 shrink-0 flex-col gap-4 border-e bg-sidebar px-2 py-3">
-                <Link
-                    to="/"
-                    className="flex h-8 items-center gap-2 rounded-[var(--control-radius)] px-2.5 text-sm text-sidebar-muted-foreground hover:bg-sidebar-row-hover hover:text-sidebar-foreground"
-                >
-                    <ArrowLeftIcon className="size-4" /> Back
-                </Link>
-                {groups.map((g) => (
-                    <div key={g} className="flex flex-col gap-px">
-                        <div className="px-2 pb-1 text-xs font-medium text-sidebar-muted-foreground/80">{g}</div>
-                        {SECTIONS.filter((s) => s.group === g).map((s) => (
-                            <Link
-                                key={s.id}
-                                to="/settings/$section"
-                                params={{ section: s.id }}
-                                className={cn(
-                                    'flex h-8 items-center gap-2 rounded-[var(--control-radius)] px-2.5 text-sm hover:bg-sidebar-row-hover',
-                                    s.id === cur.id && 'bg-sidebar-row-active font-medium'
-                                )}
+            <nav className="flex w-60 shrink-0 flex-col border-e bg-sidebar text-sidebar-foreground">
+                <div className="flex flex-col gap-2 p-2">
+                    <div className="flex h-8 items-center gap-2 rounded-md px-2 py-1.5 text-sm font-medium text-sidebar-muted-foreground focus-within:bg-sidebar-row-hover hover:bg-sidebar-row-hover hover:text-sidebar-foreground">
+                        <SearchIcon className="size-4 shrink-0 text-sidebar-muted-foreground/80" />
+                        <input
+                            ref={searchRef}
+                            value={query}
+                            onChange={(e) => setQuery(e.target.value)}
+                            onKeyDown={(e) => e.key === 'Escape' && setQuery('')}
+                            placeholder="Search"
+                            aria-label="Search settings"
+                            className="min-w-0 flex-1 bg-transparent outline-none placeholder:text-sidebar-muted-foreground"
+                        />
+                        {query ? (
+                            <button
+                                aria-label="Clear settings search"
+                                onClick={() => setQuery('')}
+                                className="inline-flex size-5 items-center justify-center rounded text-muted-foreground hover:bg-accent hover:text-foreground"
                             >
-                                <s.icon className="size-4 text-sidebar-icon" />
-                                {s.label}
-                            </Link>
-                        ))}
+                                <XIcon className="size-3" />
+                            </button>
+                        ) : (
+                            <Kbd>/</Kbd>
+                        )}
                     </div>
-                ))}
+                    {query && shown.length === 0 && (
+                        <p role="status" className="px-2 py-6 text-center text-xs text-sidebar-muted-foreground">
+                            No settings found
+                        </p>
+                    )}
+                    <div className="flex flex-col gap-4">
+                        {groups
+                            .filter((g) => shown.some((s) => s.group === g))
+                            .map((g) => (
+                                <div key={g} className="flex flex-col gap-1">
+                                    <h3 className="px-2 text-xs font-medium text-sidebar-muted-foreground/80">{g}</h3>
+                                    <div className="flex flex-col gap-px">
+                                        {shown
+                                            .filter((s) => s.group === g)
+                                            .map((s) => (
+                                                <Link
+                                                    key={s.id}
+                                                    to="/settings/$section"
+                                                    params={{ section: s.id }}
+                                                    aria-current={s.id === cur.id ? 'page' : undefined}
+                                                    className={cn(
+                                                        'flex h-8 items-center gap-2 rounded-[var(--control-radius)] px-2.5 text-sm outline-none hover:bg-sidebar-row-hover focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset',
+                                                        s.id === cur.id && 'bg-sidebar-row-active font-medium'
+                                                    )}
+                                                >
+                                                    <s.icon className="size-4 shrink-0 text-sidebar-icon" />
+                                                    <span className="truncate">{s.label}</span>
+                                                </Link>
+                                            ))}
+                                    </div>
+                                </div>
+                            ))}
+                    </div>
+                </div>
             </nav>
             <div className="min-h-0 flex-1 overflow-y-auto">
                 <div className="mx-auto flex max-w-4xl flex-col gap-8 px-5 pt-6 pb-12 sm:px-6">
@@ -120,14 +169,14 @@ function Row({
     children?: React.ReactNode;
 }) {
     return (
-        <div className="grid grid-cols-[1fr_auto] items-center gap-8 px-3 py-3 sm:px-4">
+        <div className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-8 px-3 py-3 sm:px-4">
             <div className="min-w-0">
                 <div className="text-sm font-medium text-foreground">{title}</div>
                 {description && (
                     <div className="mt-0.5 max-w-2xl text-xs leading-normal text-muted-foreground">{description}</div>
                 )}
             </div>
-            <div className="flex justify-end">{children}</div>
+            <div className="flex max-w-[28rem] min-w-0 justify-end">{children}</div>
         </div>
     );
 }
@@ -138,7 +187,7 @@ function General() {
     return (
         <Section title="General">
             <Row title="rpf home" description="Profiles, keys, projects and chats live here (RPFORGE_HOME moves it).">
-                <code className="font-mono text-xs text-muted-foreground">{meta.data?.home}</code>
+                <code className="font-mono text-xs break-all text-muted-foreground">{meta.data?.home}</code>
             </Row>
             <Row title="Key store" description="Model keys are encrypted in the same store as instance credentials.">
                 <span className="text-xs text-muted-foreground">

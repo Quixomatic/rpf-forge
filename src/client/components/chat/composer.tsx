@@ -47,7 +47,7 @@ export function ModelPicker({ value, onChange }: { value: ModelChoice | null; on
                 <span className="max-w-40 truncate">{current?.name || value?.model || 'Choose a model'}</span>
                 <ChevronDownIcon className="!size-3 opacity-60" />
             </MenuTrigger>
-            <MenuContent side="top" align="start" className="min-w-56">
+            <MenuContent side="top" align="end" className="min-w-56">
                 {groups.data?.map((g, gi) => (
                     <React.Fragment key={g.connectionId}>
                         {gi > 0 && <MenuSeparator />}
@@ -84,7 +84,7 @@ function SafetyChip() {
                 Safe
                 <ChevronDownIcon className="!size-3 opacity-60" />
             </MenuTrigger>
-            <MenuContent side="top" align="start" className="w-80">
+            <MenuContent side="top" align="end" className="w-80">
                 <MenuLabel>Safety for this chat</MenuLabel>
                 <div className="px-2 pb-2 text-xs leading-normal text-muted-foreground">
                     File edits in the project run and can be undone. Deletes, commands outside the read-only list and
@@ -119,7 +119,7 @@ export function Composer({
     onAnswer,
     cost,
     autoFocus,
-    placeholder = 'Ask Forge anything, @ to mention files',
+    placeholder = 'Ask anything. @ files, / commands',
     banner,
 }: {
     onSend: (text: string) => void;
@@ -195,9 +195,11 @@ export function Composer({
                                 <PaperclipIcon />
                             </Button>
                         </Tip>
-                        <ModelPicker value={model} onChange={onModel} />
+                        {/* The controls sit right, next to send (the reference layout); the cost leads them. */}
+                        <span className="ml-auto pr-1.5 text-xs text-muted-foreground tabular-nums">{cost}</span>
                         <SafetyChip />
-                        <span className="ml-auto pr-2 text-xs text-muted-foreground tabular-nums">{cost}</span>
+                        <ModelPicker value={model} onChange={onModel} />
+                        <span className="w-1" />
                         {running ? (
                             <Tip label="Interrupt">
                                 <button

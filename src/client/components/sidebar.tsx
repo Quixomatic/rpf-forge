@@ -8,6 +8,7 @@ import {
     FolderIcon,
     FolderOpenIcon,
     FolderPlusIcon,
+    PanelLeftIcon,
     SearchIcon,
     SettingsIcon,
     SquarePenIcon,
@@ -19,6 +20,7 @@ import { Button } from './ui/button';
 import { Kbd, Tip } from './ui/primitives';
 import { ForgeMark } from './brand';
 import { ActivityShimmerOverlay } from './ui/activity';
+import { devDot } from './workspace-bar';
 
 /**
  * The projects-and-chats sidebar (design §3.4): project groups with their chats, a search field, new chat, and the
@@ -41,10 +43,25 @@ export function Sidebar() {
             className="relative flex h-full shrink-0 flex-col border-r border-sidebar-border bg-sidebar text-sidebar-foreground"
             style={{ width: ui.sidebarWidth }}
         >
-            <div className="flex h-[var(--topbar-h)] shrink-0 items-center gap-2 px-3">
-                <ForgeMark className="size-5" />
-                <span className="text-sm font-medium tracking-tight">Forge</span>
-                <span className="ml-auto" />
+            <div className="flex h-[var(--topbar-h)] shrink-0 items-center gap-2 px-2">
+                <Tip
+                    label={
+                        <span>
+                            Hide sidebar <Kbd className="ml-1">{isMac ? '⌘' : 'Ctrl'} B</Kbd>
+                        </span>
+                    }
+                >
+                    <Button
+                        variant="ghost"
+                        size="icon-sm"
+                        onClick={() => setUi({ sidebarOpen: false })}
+                        className="text-sidebar-icon"
+                    >
+                        <PanelLeftIcon />
+                    </Button>
+                </Tip>
+                <ForgeMark className="h-[1.15em] w-auto" />
+                <span className="-ms-1 text-sm font-medium tracking-tight">Forge</span>
             </div>
             <div className="flex items-center gap-1 px-2">
                 {searching ? (
@@ -67,6 +84,14 @@ export function Sidebar() {
                         <Kbd className="ml-auto">{isMac ? '⌘' : 'Ctrl'} K</Kbd>
                     </button>
                 )}
+                <Tip label="Open a project">
+                    <Link
+                        to="/"
+                        className="inline-flex size-7 items-center justify-center rounded-md text-sidebar-icon hover:bg-sidebar-row-hover hover:text-sidebar-foreground"
+                    >
+                        <FolderPlusIcon className="size-4" />
+                    </Link>
+                </Tip>
                 <NewChatButton projectId={params.projectId} />
             </div>
 
@@ -195,6 +220,12 @@ function ProjectGroup({
                     {project.name}
                 </span>
                 {running && <span className="size-1.5 rounded-full bg-info" title="A chat is running" />}
+                {project.dev !== 'idle' && (
+                    <span
+                        className={cn('size-1.5 rounded-full', devDot(project.dev))}
+                        title={`Dev server: ${project.dev}`}
+                    />
+                )}
                 {!open && chats.data?.length ? (
                     <span className="text-xs text-sidebar-muted-foreground tabular-nums group-hover:hidden">
                         {chats.data.length}

@@ -8,6 +8,7 @@ import { useTRPC } from '@/lib/trpc';
 import { setUi, useUi } from '@/lib/ui-state';
 import { csrfToken } from '@/lib/utils';
 import { Button } from '../ui/button';
+import { WorkspaceBar } from '../workspace-bar';
 import { Tip } from '../ui/primitives';
 import { Composer, type ModelChoice, type PendingApproval } from './composer';
 import { Timeline, type ForgeMessage } from './timeline';
@@ -156,7 +157,7 @@ function ChatInner({
 
     return (
         <div className="flex min-w-0 flex-1 flex-col">
-            <ChatHeader title={title} projectName={projectName} />
+            <ChatHeader title={title} projectName={projectName} projectId={projectId} />
             <Timeline
                 messages={c.messages}
                 running={running}
@@ -196,7 +197,15 @@ function ChatInner({
 }
 
 /** The chat header: title, project crumb, Check / Push and panel toggles. */
-export function ChatHeader({ title, projectName }: { title: string; projectName: string }) {
+export function ChatHeader({
+    title,
+    projectName,
+    projectId,
+}: {
+    title: string;
+    projectName: string;
+    projectId: string;
+}) {
     const ui = useUi();
     return (
         <header className="flex h-[var(--topbar-h)] shrink-0 items-center gap-2 px-3 sm:px-5">
@@ -212,15 +221,18 @@ export function ChatHeader({ title, projectName }: { title: string; projectName:
                 <span className="text-icon-muted">/</span>
                 <span className="truncate text-foreground">{title}</span>
             </div>
-            <div className="ml-auto flex items-center gap-1">
+            <div className="ms-2 min-w-0 flex-1">
+                <WorkspaceBar projectId={projectId} />
+            </div>
+            <div className="flex shrink-0 items-center gap-1">
                 <Tip label="Check the workspace (F4)">
-                    <Button variant="ghost" size="sm" disabled>
-                        <CircleCheckIcon /> Check
+                    <Button variant="ghost" size="icon-sm" disabled aria-label="Check">
+                        <CircleCheckIcon />
                     </Button>
                 </Tip>
                 <Tip label="Plan a push (F4)">
-                    <Button variant="ghost" size="sm" disabled>
-                        <UploadIcon /> Push
+                    <Button variant="ghost" size="icon-sm" disabled aria-label="Push">
+                        <UploadIcon />
                     </Button>
                 </Tip>
                 <Tip label="Toggle the right panel">

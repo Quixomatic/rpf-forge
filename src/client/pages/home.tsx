@@ -2,8 +2,9 @@ import * as React from 'react';
 import { Link } from '@tanstack/react-router';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { FolderIcon, FolderOpenIcon, FolderPlusIcon, XIcon } from 'lucide-react';
-import { useTRPC } from '@/lib/trpc';
-import { relTime } from '@/lib/utils';
+import { useTRPC, type ProjectRow } from '@/lib/trpc';
+import { cn, relTime } from '@/lib/utils';
+import { devDot } from '@/components/workspace-bar';
 import { useOpenProject } from '@/components/sidebar';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/primitives';
@@ -66,46 +67,119 @@ export function HomePage() {
                         </div>
                     ) : (
                         <div className="overflow-hidden rounded-xl border border-border/60 bg-card/40 shadow-xs/5">
+                            <div className="grid grid-cols-[minmax(10rem,1.4fr)_1fr_0.8fr_1fr_1.2fr_5rem_6rem_1.5rem] items-center gap-3 border-b border-border/50 px-4 py-2 text-xs font-medium whitespace-nowrap text-muted-foreground">
+                                <span>Project</span>
+                                <span>Instance · profile</span>
+                                <span>Portal</span>
+                                <span>App</span>
+                                <span>Update set</span>
+                                <span>Active</span>
+                                <span>Git</span>
+                                <span />
+                            </div>
                             {projects.data?.map((p, i) => (
-                                <div
+                                <ProjectTableRow
                                     key={p.id}
-                                    className={`group flex items-center gap-3 px-4 py-3 ${i ? 'border-t border-border/50' : ''}`}
-                                >
-                                    <FolderIcon className="size-4 text-icon-muted" />
-                                    <Link
-                                        to="/p/$projectId"
-                                        params={{ projectId: p.id }}
-                                        className="min-w-0 flex-1"
-                                        disabled={p.missing}
-                                    >
-                                        <div className="truncate text-sm font-medium">{p.name}</div>
-                                        <div className="truncate font-mono text-xs text-muted-foreground">{p.path}</div>
-                                    </Link>
-                                    {p.missing && <Badge variant="warning">folder missing</Badge>}
-                                    {!p.missing &&
-                                        (p.workspace ? (
-                                            <Badge variant="info">workspace</Badge>
-                                        ) : (
-                                            <Badge variant="outline">folder</Badge>
-                                        ))}
-                                    <span className="w-16 text-right text-xs text-muted-foreground tabular-nums">
-                                        {relTime(p.lastOpened)}
-                                    </span>
-                                    <Button
-                                        variant="ghost-muted"
-                                        size="icon-xs"
-                                        title="Remove from the list (files are not touched)"
-                                        onClick={() => remove.mutate({ id: p.id })}
-                                        className="opacity-0 group-hover:opacity-100"
-                                    >
-                                        <XIcon />
-                                    </Button>
-                                </div>
+                                    project={p}
+                                    first={i === 0}
+                                    onRemove={() => remove.mutate({ id: p.id })}
+                                />
                             ))}
                         </div>
                     )}
                 </div>
             </div>
+        </div>
+    );
+}
+
+/** One row of the projects table: manifest facts, profile, activity and git (local reads, design §3.1). */
+function ProjectTableRow({
+    project: p,
+    first,
+    onRemove,
+}: {
+    project: ProjectRow;
+    first: boolean;
+    onRemove: () => void;
+}) {
+    const trpc = useTRPC();
+    const info = useQuery({ ...trpc.projects.info.queryOptions({ id: p.id }), enabled: !p.missing });
+    const f = info.data?.facts;
+    const git = info.data?.git;
+    const changes = git ? Object.keys(git.changes).length : 0;
+    const cell = 'min-w-0 truncate text-xs text-muted-foreground';
+    return (
+        <div
+            className={cn(
+                'group grid grid-cols-[minmax(10rem,1.4fr)_1fr_0.8fr_1fr_1.2fr_5rem_6rem_1.5rem] items-center gap-3 px-4 py-2.5 hover:bg-accent/40',
+                !first && 'border-t border-border/50'
+            )}
+        >
+            <Link
+                to="/p/$projectId"
+                params={{ projectId: p.id }}
+                disabled={p.missing}
+                className="flex min-w-0 items-center gap-2.5"
+            >
+                <span className={cn('size-1.5 shrink-0 rounded-full', devDot(info.data?.dev))} />
+                <span className="min-w-0">
+                    <span className="block truncate text-sm font-medium">{p.name}</span>
+                    <span className="block truncate font-mono text-2xs text-muted-foreground" title={p.path}>
+                        {p.path}
+                    </span>
+                </span>
+            </Link>
+            {p.missing ? (
+                <span className="col-span-5">
+                    <Badge variant="warning">folder missing</Badge>
+                </span>
+            ) : !f ? (
+                <span className={cn(cell, 'col-span-4')}>
+                    {info.isLoading ? '…' : 'not a workspace (no forge.workspace.json)'}
+                </span>
+            ) : (
+                <>
+                    <span className={cell} title={f.instance}>
+                        {f.host}
+                        {info.data?.profile ? (
+                            ` · ${info.data.profile}`
+                        ) : (
+                            <span className="text-warning-foreground"> · no profile</span>
+                        )}
+                    </span>
+                    <span className={cell}>{f.portal || '—'}</span>
+                    <span className={cell} title={f.appName}>
+                        {f.scope || '—'}
+                    </span>
+                    <span className={cell}>{f.updateSet || '—'}</span>
+                </>
+            )}
+            {!p.missing && !f && <span />}
+            <span className="text-xs text-muted-foreground tabular-nums">
+                {relTime(info.data?.lastActivity || p.lastOpened)}
+            </span>
+            <span className={cell}>
+                {git?.repo ? (
+                    <>
+                        {git.branch} {changes ? <span className="text-warning-foreground">✎{changes}</span> : '✓'}
+                        {git.ahead ? ` ↑${git.ahead}` : ''}
+                    </>
+                ) : info.data ? (
+                    'no git'
+                ) : (
+                    ''
+                )}
+            </span>
+            <Button
+                variant="ghost-muted"
+                size="icon-xs"
+                title="Remove from the list (files are not touched)"
+                onClick={onRemove}
+                className="opacity-0 group-hover:opacity-100"
+            >
+                <XIcon />
+            </Button>
         </div>
     );
 }

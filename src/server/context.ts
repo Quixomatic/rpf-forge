@@ -1,4 +1,5 @@
 import type { ForgeCore } from './core.ts';
+import type { DevManager } from './dev.ts';
 import type { EventBus } from './events.ts';
 import type { SettingsStore } from './settings.ts';
 import type { Store } from './store.ts';
@@ -15,4 +16,8 @@ export interface ForgeContext {
     approvalSecret: string;
     /** FORGE_DEV_MOCK=1: the replay model connection is offered. */
     devMock: boolean;
+    /** The projects' dev servers. */
+    dev: DevManager;
+    /** Forge's own origin (http://127.0.0.1:<port>), known once listening; dev servers allow it to frame them. */
+    origin(): string;
 }
