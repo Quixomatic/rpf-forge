@@ -4,10 +4,12 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
     ChartNoAxesColumnIcon,
     ChevronDownIcon,
-    CircleDashedIcon,
     FolderIcon,
     FolderOpenIcon,
     FolderPlusIcon,
+    ListFilterIcon,
+    ClockIcon,
+    CheckIcon,
     PanelLeftIcon,
     SearchIcon,
     SettingsIcon,
@@ -15,11 +17,13 @@ import {
 } from 'lucide-react';
 import { useTRPC, type ProjectRow } from '@/lib/trpc';
 import { setUi, useUi } from '@/lib/ui-state';
-import { cn, isMac, relTime } from '@/lib/utils';
+import { cn, isMac } from '@/lib/utils';
 import { Button } from './ui/button';
 import { Kbd, Tip } from './ui/primitives';
 import { ForgeMark } from './brand';
-import { ActivityShimmerOverlay } from './ui/activity';
+import { ChatCard } from './sidebar-card';
+import { MenuContent, MenuItem, MenuLabel, MenuRoot, MenuTrigger } from './ui/primitives';
+import { SettingsLink } from '@/lib/settings-nav';
 import { devDot } from './workspace-bar';
 
 /**
@@ -71,7 +75,7 @@ export function Sidebar() {
                         onChange={(e) => setFilter(e.target.value)}
                         onBlur={() => !filter && setSearching(false)}
                         onKeyDown={(e) => e.key === 'Escape' && (setFilter(''), setSearching(false))}
-                        placeholder="Search projects"
+                        placeholder="Search"
                         className="h-8 min-w-0 flex-1 rounded-md bg-sidebar-control px-2 text-sm outline-none placeholder:text-sidebar-muted-foreground"
                     />
                 ) : (
@@ -84,6 +88,27 @@ export function Sidebar() {
                         <Kbd className="ml-auto">{isMac ? '⌘' : 'Ctrl'} K</Kbd>
                     </button>
                 )}
+                <MenuRoot>
+                    <Tip label="View">
+                        <MenuTrigger
+                            aria-label="Sidebar view"
+                            className="inline-flex size-7 items-center justify-center rounded-md text-sidebar-icon outline-none hover:bg-sidebar-row-hover hover:text-sidebar-foreground data-[popup-open]:bg-sidebar-row-hover"
+                        >
+                            <ListFilterIcon className="size-4" />
+                        </MenuTrigger>
+                    </Tip>
+                    <MenuContent align="start" className="w-48">
+                        <MenuLabel>Show chats</MenuLabel>
+                        <MenuItem onClick={() => setUi({ sidebarView: 'recent' })}>
+                            <ClockIcon /> <span className="flex-1">By recency</span>
+                            {ui.sidebarView === 'recent' && <CheckIcon className="!text-foreground" />}
+                        </MenuItem>
+                        <MenuItem onClick={() => setUi({ sidebarView: 'projects' })}>
+                            <FolderIcon /> <span className="flex-1">By project</span>
+                            {ui.sidebarView === 'projects' && <CheckIcon className="!text-foreground" />}
+                        </MenuItem>
+                    </MenuContent>
+                </MenuRoot>
                 <Tip label="Open a project">
                     <Link
                         to="/"
@@ -96,44 +121,53 @@ export function Sidebar() {
             </div>
 
             <nav className="min-h-0 flex-1 overflow-y-auto p-2">
-                <SectionHeader label="Projects" count={projects.data?.length} />
-                {projects.isLoading && <SidebarSkeleton />}
-                {projects.data && projects.data.length === 0 && (
-                    <div className="py-6 text-center text-xs text-muted-foreground/60">
-                        No projects yet
-                        <div className="mt-2">
-                            <Link
-                                to="/"
-                                className="inline-flex items-center gap-1 rounded-md border border-sidebar-border px-2 py-1 text-2xs text-sidebar-muted-foreground hover:text-sidebar-foreground"
-                            >
-                                <FolderPlusIcon className="size-3" /> Open a project
-                            </Link>
-                        </div>
-                    </div>
+                {ui.sidebarView === 'recent' ? (
+                    <RecentChats filter={filter} activeChat={params.chatId} />
+                ) : (
+                    <>
+                        <SectionHeader label="Projects" count={projects.data?.length} />
+                        {projects.isLoading && <SidebarSkeleton />}
+                        {projects.data && projects.data.length === 0 && (
+                            <div className="py-6 text-center text-xs text-muted-foreground/60">
+                                No projects yet
+                                <div className="mt-2">
+                                    <Link
+                                        to="/"
+                                        className="inline-flex items-center gap-1 rounded-md border border-sidebar-border px-2 py-1 text-2xs text-sidebar-muted-foreground hover:text-sidebar-foreground"
+                                    >
+                                        <FolderPlusIcon className="size-3" /> Open a project
+                                    </Link>
+                                </div>
+                            </div>
+                        )}
+                        {list.map((p) => (
+                            <ProjectGroup
+                                key={p.id}
+                                project={p}
+                                activeProject={params.projectId}
+                                activeChat={params.chatId}
+                            />
+                        ))}
+                    </>
                 )}
-                {list.map((p) => (
-                    <ProjectGroup key={p.id} project={p} activeProject={params.projectId} activeChat={params.chatId} />
-                ))}
             </nav>
 
             <div className="flex items-center gap-0.5 px-2 pt-1 pb-2">
                 <Tip label="Settings">
-                    <Link
-                        to="/settings/$section"
-                        params={{ section: 'general' }}
+                    <SettingsLink
+                        section="general"
                         className="inline-flex size-8 items-center justify-center rounded-md text-sidebar-muted-foreground/80 hover:bg-sidebar-row-hover hover:text-sidebar-foreground"
                     >
                         <SettingsIcon className="size-4" />
-                    </Link>
+                    </SettingsLink>
                 </Tip>
                 <Tip label="Usage">
-                    <Link
-                        to="/settings/$section"
-                        params={{ section: 'usage' }}
+                    <SettingsLink
+                        section="usage"
                         className="inline-flex size-8 items-center justify-center rounded-md text-sidebar-muted-foreground/80 hover:bg-sidebar-row-hover hover:text-sidebar-foreground"
                     >
                         <ChartNoAxesColumnIcon className="size-4" />
-                    </Link>
+                    </SettingsLink>
                 </Tip>
                 <Tip label="All projects">
                     <Link
@@ -201,6 +235,7 @@ function ProjectGroup({
         if (project.id === activeProject) setOpen(true);
     }, [activeProject, project.id]);
     const chats = useQuery({ ...trpc.chats.list.queryOptions({ projectId: project.id }), enabled: open });
+    const modelName = useModelNames();
     const running = project.running.length > 0;
     return (
         <div className="mt-1 first:mt-0">
@@ -247,47 +282,15 @@ function ProjectGroup({
             </div>
             {open && (
                 <div className="mt-0.5 flex flex-col gap-px">
-                    {chats.data?.map((c) => {
-                        const active = c.id === activeChat;
-                        return (
-                            <Link
-                                key={c.id}
-                                to="/p/$projectId/c/$chatId"
-                                params={{ projectId: project.id, chatId: c.id }}
-                                className={cn(
-                                    'flex h-9 items-center gap-2.5 rounded-md ps-9 pe-2.5 hover:bg-sidebar-row-hover',
-                                    active &&
-                                        'bg-sidebar-row-active ring-1 ring-sidebar-border/70 ring-inset dark:ring-0'
-                                )}
-                            >
-                                <span
-                                    className={cn(
-                                        'relative min-w-0 flex-1 overflow-hidden text-sm',
-                                        active || c.running
-                                            ? 'font-medium text-foreground'
-                                            : 'font-normal text-foreground/75'
-                                    )}
-                                >
-                                    <span className={cn('block truncate', c.running && 'text-muted-foreground')}>
-                                        {c.title}
-                                    </span>
-                                    {c.running && (
-                                        <ActivityShimmerOverlay className="truncate">{c.title}</ActivityShimmerOverlay>
-                                    )}
-                                </span>
-                                {c.running ? (
-                                    <span className="flex shrink-0 items-center gap-1 text-xs font-medium text-info-foreground">
-                                        <CircleDashedIcon className="size-3" />
-                                        Working
-                                    </span>
-                                ) : (
-                                    <span className="min-w-8 text-right text-xs text-secondary-label tabular-nums">
-                                        {relTime(c.updatedAt)}
-                                    </span>
-                                )}
-                            </Link>
-                        );
-                    })}
+                    {chats.data?.map((c) => (
+                        <div key={c.id} className="ps-3.5">
+                            <ChatCard
+                                chat={{ ...c, projectId: project.id, modelName: modelName(c.model) }}
+                                active={c.id === activeChat}
+                                showProject={false}
+                            />
+                        </div>
+                    ))}
                     {chats.data && chats.data.length === 0 && (
                         <div className="h-8 ps-9 text-xs leading-8 text-sidebar-muted-foreground/70">No chats yet</div>
                     )}
@@ -360,5 +363,42 @@ export function useOpenProject() {
                 nav({ to: '/p/$projectId', params: { projectId: p.id } });
             },
         })
+    );
+}
+
+/** Model display names by connection + id (for the cards' meta line). */
+function useModelNames() {
+    const trpc = useTRPC();
+    const models = useQuery(trpc.models.queryOptions());
+    return (m: { connectionId: string; model: string } | null) => {
+        if (!m) return '';
+        const g = models.data?.find((x) => x.connectionId === m.connectionId);
+        return g?.models.find((x) => x.id === m.model)?.name || m.model;
+    };
+}
+
+/** The Recent view: every project's chats as cards, newest first. */
+function RecentChats({ filter, activeChat }: { filter: string; activeChat?: string }) {
+    const trpc = useTRPC();
+    const recent = useQuery(trpc.chats.recent.queryOptions({ limit: 60 }));
+    const list = (recent.data || []).filter(
+        (c) =>
+            !filter ||
+            c.title.toLowerCase().includes(filter.toLowerCase()) ||
+            c.projectName.toLowerCase().includes(filter.toLowerCase())
+    );
+    if (recent.isLoading) return <SidebarSkeleton />;
+    if (!list.length)
+        return (
+            <div className="py-6 text-center text-xs text-muted-foreground/60">
+                {filter ? 'No matching chats' : 'No chats yet'}
+            </div>
+        );
+    return (
+        <div className="flex flex-col gap-px">
+            {list.map((c) => (
+                <ChatCard key={c.id} chat={c} active={c.id === activeChat} showProject />
+            ))}
+        </div>
     );
 }

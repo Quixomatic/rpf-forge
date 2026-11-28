@@ -1,5 +1,4 @@
 import * as React from 'react';
-import { Link } from '@tanstack/react-router';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
     SearchIcon,
@@ -22,6 +21,7 @@ import { useTRPC } from '@/lib/trpc';
 import { setUi, useUi, type Theme } from '@/lib/ui-state';
 import { cn, relTime } from '@/lib/utils';
 import { Button } from '@/components/ui/button';
+import { AppModal, AppModalClose } from '@/components/app-modal';
 import { Badge, Kbd } from '@/components/ui/primitives';
 
 /**
@@ -44,7 +44,7 @@ const SECTIONS: { id: string; label: string; icon: LucideIcon; group: string }[]
     { id: 'licenses', label: 'Open-source licenses', icon: ScaleIcon, group: 'More' },
 ];
 
-export function SettingsPage({ section }: { section: string }) {
+export function SettingsPage({ section, onSection }: { section: string; onSection: (id: string) => void }) {
     const groups = [...new Set(SECTIONS.map((s) => s.group))];
     const [query, setQuery] = React.useState('');
     const searchRef = React.useRef<HTMLInputElement>(null);
@@ -63,7 +63,7 @@ export function SettingsPage({ section }: { section: string }) {
     }, []);
     const cur = SECTIONS.find((s) => s.id === section) || SECTIONS[0]!;
     return (
-        <div className="flex min-w-0 flex-1">
+        <div className="relative flex min-h-0 flex-1">
             <nav className="flex w-60 shrink-0 flex-col border-e bg-sidebar text-sidebar-foreground">
                 <div className="flex flex-col gap-2 p-2">
                     <div className="flex h-8 items-center gap-2 rounded-md px-2 py-1.5 text-sm font-medium text-sidebar-muted-foreground focus-within:bg-sidebar-row-hover hover:bg-sidebar-row-hover hover:text-sidebar-foreground">
@@ -104,19 +104,19 @@ export function SettingsPage({ section }: { section: string }) {
                                         {shown
                                             .filter((s) => s.group === g)
                                             .map((s) => (
-                                                <Link
+                                                <button
+                                                    type="button"
                                                     key={s.id}
-                                                    to="/settings/$section"
-                                                    params={{ section: s.id }}
+                                                    onClick={() => onSection(s.id)}
                                                     aria-current={s.id === cur.id ? 'page' : undefined}
                                                     className={cn(
-                                                        'flex h-8 items-center gap-2 rounded-[var(--control-radius)] px-2.5 text-sm outline-none hover:bg-sidebar-row-hover focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset',
+                                                        'flex h-8 w-full items-center gap-2 rounded-[var(--control-radius)] px-2.5 text-left text-sm outline-none hover:bg-sidebar-row-hover focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset',
                                                         s.id === cur.id && 'bg-sidebar-row-active font-medium'
                                                     )}
                                                 >
                                                     <s.icon className="size-4 shrink-0 text-sidebar-icon" />
                                                     <span className="truncate">{s.label}</span>
-                                                </Link>
+                                                </button>
                                             ))}
                                     </div>
                                 </div>
@@ -124,19 +124,31 @@ export function SettingsPage({ section }: { section: string }) {
                     </div>
                 </div>
             </nav>
-            <div className="min-h-0 flex-1 overflow-y-auto">
-                <div className="mx-auto flex max-w-4xl flex-col gap-8 px-5 pt-6 pb-12 sm:px-6">
-                    {cur.id === 'general' && <General />}
-                    {cur.id === 'appearance' && <Appearance />}
-                    {cur.id === 'providers' && <Providers />}
-                    {!['general', 'appearance', 'providers'].includes(cur.id) && (
-                        <Section title={cur.label}>
-                            <Row
-                                title="Coming in a later phase"
-                                description="This section is part of the approved design and lands with its phase."
-                            />
-                        </Section>
-                    )}
+            <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+                <header className="flex h-12 shrink-0 items-center gap-3 border-b ps-5 pe-2">
+                    <nav aria-label="Breadcrumb" className="flex min-w-0 items-center gap-2 text-sm font-medium">
+                        <span className="text-muted-foreground">Settings</span>
+                        <span className="text-icon-muted">/</span>
+                        <span className="truncate">{cur.label}</span>
+                    </nav>
+                    <div className="ms-auto flex shrink-0 items-center gap-1">
+                        <AppModalClose />
+                    </div>
+                </header>
+                <div className="fade-top min-h-0 flex-1 overflow-y-auto">
+                    <div className="mx-auto flex max-w-4xl flex-col gap-8 px-5 pt-6 pb-12 sm:px-6">
+                        {cur.id === 'general' && <General />}
+                        {cur.id === 'appearance' && <Appearance />}
+                        {cur.id === 'providers' && <Providers />}
+                        {!['general', 'appearance', 'providers'].includes(cur.id) && (
+                            <Section title={cur.label}>
+                                <Row
+                                    title="Coming in a later phase"
+                                    description="This section is part of the approved design and lands with its phase."
+                                />
+                            </Section>
+                        )}
+                    </div>
                 </div>
             </div>
         </div>
@@ -330,5 +342,22 @@ function Providers() {
                 ))}
             </Section>
         </>
+    );
+}
+
+/** Settings in the app modal, over the current page (`?settings=<section>`). */
+export function SettingsModal({
+    section,
+    onSection,
+    onClose,
+}: {
+    section: string;
+    onSection: (id: string) => void;
+    onClose: () => void;
+}) {
+    return (
+        <AppModal label="Settings" onClose={onClose}>
+            <SettingsPage section={section} onSection={onSection} />
+        </AppModal>
     );
 }

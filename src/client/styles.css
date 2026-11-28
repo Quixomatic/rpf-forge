@@ -338,6 +338,15 @@
     box-shadow: inset 0 1px 1px rgb(255 255 255 / 3%);
 }
 
+/* The app modal's backdrop (Settings): the page tinted and softly blurred. */
+.dialog-backdrop {
+    background: color-mix(in srgb, var(--background) 60%, transparent);
+    backdrop-filter: blur(4px);
+}
+.dark .dialog-backdrop {
+    background: color-mix(in srgb, var(--background) 64%, transparent);
+}
+
 /* Assistant markdown. */
 .prose-forge {
     font-size: 14px;

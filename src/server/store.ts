@@ -35,6 +35,8 @@ export interface ChatSummary {
     title: string;
     updatedAt: string;
     messages: number;
+    /** The chat's model (its picker), for the sidebar's meta line. */
+    model: ModelSelection | null;
 }
 
 export interface ProjectEntry {
@@ -122,7 +124,13 @@ export class Store {
             .map((f) => {
                 try {
                     const c = readJson<ChatRecord>(join(dir, f), null as any);
-                    return { id: c.id, title: c.title, updatedAt: c.updatedAt, messages: c.messages.length };
+                    return {
+                        id: c.id,
+                        title: c.title,
+                        updatedAt: c.updatedAt,
+                        messages: c.messages.length,
+                        model: c.model,
+                    };
                 } catch {
                     return null;
                 }

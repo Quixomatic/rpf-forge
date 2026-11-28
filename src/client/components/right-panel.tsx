@@ -2,12 +2,9 @@ import * as React from 'react';
 import {
     AppWindowIcon,
     CircleAlertIcon,
-    ExternalLinkIcon,
     FileDiffIcon,
     FolderTreeIcon,
-    MonitorIcon,
     MousePointerClickIcon,
-    RotateCwIcon,
     SquareTerminalIcon,
     UploadIcon,
     type LucideIcon,
@@ -17,7 +14,6 @@ import { cn } from '@/lib/utils';
 import { Empty } from './empty';
 import { FilesTab } from './files-tab';
 import { Preview, type DevInfo } from './preview';
-import { Tip } from './ui/primitives';
 
 /**
  * The right panel (design §3.4): tabs for Preview, Agent browser, Diff, Files, Terminal, Problems and Push plan,

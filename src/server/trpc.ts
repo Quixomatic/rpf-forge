@@ -78,6 +78,30 @@ export const router = t.router({
             projectOr404(ctx, input.projectId);
             return ctx.store.chats(input.projectId).map((c) => ({ ...c, running: ctx.runs.has(c.id) }));
         }),
+        /** Chats of every known project, newest first (the sidebar's Recent view). */
+        recent: proc
+            .input(z.object({ limit: z.number().int().min(1).max(200).default(60) }))
+            .query(({ ctx, input }) => {
+                const models = new Map<string, string>();
+                for (const c of ctx.settings.read().connections)
+                    for (const m of c.models) models.set(`${c.id}/${m.id}`, m.name || m.id);
+                return ctx.store
+                    .projects()
+                    .filter((p) => !p.missing)
+                    .flatMap((p) =>
+                        ctx.store.chats(p.id).map((c) => ({
+                            ...c,
+                            projectId: p.id,
+                            projectName: p.name,
+                            running: ctx.runs.has(c.id),
+                            modelName: c.model
+                                ? models.get(`${c.model.connectionId}/${c.model.model}`) || c.model.model
+                                : '',
+                        }))
+                    )
+                    .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
+                    .slice(0, input.limit);
+            }),
         get: proc.input(z.object({ projectId: z.string(), chatId: z.string() })).query(({ ctx, input }) => {
             const c = ctx.store.chat(input.projectId, input.chatId);
             if (!c) throw new TRPCError({ code: 'NOT_FOUND', message: 'Unknown chat' });

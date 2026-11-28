@@ -23,6 +23,7 @@ export function useLiveEvents(): void {
                         qc.invalidateQueries({ queryKey: trpc.projects.list.queryKey() });
                         // The open chat's title (set from its first message) and running flag.
                         qc.invalidateQueries({ queryKey: trpc.chats.get.pathKey() });
+                        qc.invalidateQueries({ queryKey: trpc.chats.recent.pathKey() });
                         break;
                     case 'dev':
                         qc.invalidateQueries({ queryKey: trpc.dev.status.queryKey({ projectId: e.projectId }) });

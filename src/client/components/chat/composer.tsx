@@ -1,9 +1,8 @@
 import * as React from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { Link } from '@tanstack/react-router';
-import { BotIcon, CheckIcon, ChevronDownIcon, LockIcon, PaperclipIcon, ShieldIcon } from 'lucide-react';
+import { SettingsLink } from '@/lib/settings-nav';
+import { BotIcon, CheckIcon, ChevronDownIcon, LockIcon, Minimize2Icon, PaperclipIcon, ShieldIcon } from 'lucide-react';
 import { useTRPC } from '@/lib/trpc';
-import { cn } from '@/lib/utils';
 import { Button } from '../ui/button';
 import { MenuContent, MenuItem, MenuLabel, MenuRoot, MenuSeparator, MenuTrigger, Tip } from '../ui/primitives';
 
@@ -27,23 +26,46 @@ export interface PendingApproval {
 const chip =
     'inline-flex h-6 items-center gap-1 rounded-[var(--control-radius)] px-[7px] text-xs font-normal text-foreground/70 outline-none hover:bg-accent hover:text-foreground data-[popup-open]:bg-accent dark:text-muted-foreground [&_svg]:size-3.5';
 
+/** A provider's glyph for the model chip: a small tinted monogram per connection kind (no third-party logos). */
+const KIND_GLYPH: Record<string, { letter: string; hue: number }> = {
+    anthropic: { letter: 'A', hue: 40 },
+    'claude-subscription': { letter: 'C', hue: 40 },
+    openai: { letter: 'O', hue: 160 },
+    google: { letter: 'G', hue: 250 },
+    zai: { letter: 'Z', hue: 280 },
+    'openai-compatible': { letter: '⇄', hue: 200 },
+    mock: { letter: 'R', hue: 300 },
+};
+
+export function ProviderGlyph({ kind }: { kind?: string }) {
+    const g = KIND_GLYPH[kind || ''] || { letter: '·', hue: 0 };
+    return (
+        <span
+            aria-hidden
+            className="inline-flex size-4 shrink-0 items-center justify-center rounded-[5px] text-[9px] leading-none font-bold"
+            style={{ background: `oklch(0.6 0.14 ${g.hue} / 0.2)`, color: `oklch(0.62 0.16 ${g.hue})` }}
+        >
+            {g.letter}
+        </span>
+    );
+}
+
 /** The model picker: connections grouped, models under each; unready ones point to Settings. */
 export function ModelPicker({ value, onChange }: { value: ModelChoice | null; onChange: (m: ModelChoice) => void }) {
     const trpc = useTRPC();
     const groups = useQuery(trpc.models.queryOptions());
-    const current = groups.data
-        ?.find((g) => g.connectionId === value?.connectionId)
-        ?.models.find((m) => m.id === value?.model);
+    const group = groups.data?.find((g) => g.connectionId === value?.connectionId);
+    const current = group?.models.find((m) => m.id === value?.model);
     if (groups.data && groups.data.length === 0)
         return (
-            <Link to="/settings/$section" params={{ section: 'providers' }} className={chip}>
+            <SettingsLink section="providers" className={chip}>
                 <BotIcon /> Connect a provider
-            </Link>
+            </SettingsLink>
         );
     return (
         <MenuRoot>
             <MenuTrigger className={chip}>
-                <BotIcon />
+                {group ? <ProviderGlyph kind={group.kind} /> : <BotIcon />}
                 <span className="max-w-40 truncate">{current?.name || value?.model || 'Choose a model'}</span>
                 <ChevronDownIcon className="!size-3 opacity-60" />
             </MenuTrigger>
@@ -51,7 +73,8 @@ export function ModelPicker({ value, onChange }: { value: ModelChoice | null; on
                 {groups.data?.map((g, gi) => (
                     <React.Fragment key={g.connectionId}>
                         {gi > 0 && <MenuSeparator />}
-                        <MenuLabel>
+                        <MenuLabel className="flex items-center gap-1.5">
+                            <ProviderGlyph kind={g.kind} />
                             {g.name}
                             {!g.ready && <span className="ml-1 text-warning-foreground">· no key</span>}
                         </MenuLabel>
@@ -195,8 +218,16 @@ export function Composer({
                                 <PaperclipIcon />
                             </Button>
                         </Tip>
-                        {/* The controls sit right, next to send (the reference layout); the cost leads them. */}
-                        <span className="ml-auto pr-1.5 text-xs text-muted-foreground tabular-nums">{cost}</span>
+                        {cost && (
+                            <Tip label="Context used by this chat (compaction arrives in F5)">
+                                <span className="flex h-7 shrink-0 items-center gap-1.5 rounded-[var(--control-radius)] px-2 text-sm text-foreground/80 tabular-nums sm:h-6 sm:text-xs [&_svg]:size-3.5 [&_svg]:text-muted-foreground">
+                                    <Minimize2Icon />
+                                    <span className="text-muted-foreground">{cost}</span>
+                                </span>
+                            </Tip>
+                        )}
+                        {/* The controls sit right, next to send (the reference layout). */}
+                        <span className="ml-auto" />
                         <SafetyChip />
                         <ModelPicker value={model} onChange={onModel} />
                         <span className="w-1" />

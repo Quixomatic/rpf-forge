@@ -64,7 +64,7 @@ export function WorkspaceBar({ projectId }: { projectId: string }) {
     const git = info.data?.git;
     const changes = git ? Object.keys(git.changes).length : 0;
     return (
-        <div className="flex min-w-0 items-center gap-0.5 overflow-hidden">
+        <div className="flex h-6 min-w-0 flex-wrap items-center gap-0.5 overflow-hidden">
             {f && (
                 <Fact
                     icon={ServerIcon}

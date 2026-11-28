@@ -3,7 +3,7 @@ import { useChat } from '@ai-sdk/react';
 import { DefaultChatTransport, lastAssistantMessageIsCompleteWithApprovalResponses } from 'ai';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useNavigate } from '@tanstack/react-router';
-import { PanelLeftIcon, PanelRightIcon, UploadIcon, CircleCheckIcon } from 'lucide-react';
+import { PanelBottomIcon, PanelLeftIcon, PanelRightIcon, UploadIcon, CircleCheckIcon } from 'lucide-react';
 import { useTRPC } from '@/lib/trpc';
 import { setUi, useUi } from '@/lib/ui-state';
 import { csrfToken } from '@/lib/utils';
@@ -75,7 +75,6 @@ function ChatInner({
     onDone: () => void;
 }) {
     const trpc = useTRPC();
-    const ui = useUi();
     const [model, setModel] = React.useState<ModelChoice | null>(initialModel);
     const modelRef = React.useRef(model);
     modelRef.current = model;
@@ -184,7 +183,7 @@ function ChatInner({
                     }}
                     pending={running ? null : pending}
                     onAnswer={(ok) => pending && answer(pending.id, ok)}
-                    cost={tokens ? `${tokens.toLocaleString()} tokens` : ''}
+                    cost={tokens ? (tokens >= 1000 ? `${(tokens / 1000).toFixed(1)}k` : String(tokens)) : ''}
                     banner={
                         serverRunning && !running
                             ? 'This chat is still running from before a reload; it will appear when it finishes.'
@@ -235,12 +234,19 @@ export function ChatHeader({
                         <UploadIcon />
                     </Button>
                 </Tip>
+                <span className="mx-1 h-4 w-px bg-border" aria-hidden />
+                <Tip label="Terminal (F2b)">
+                    <Button variant="ghost" size="icon-sm" disabled aria-label="Toggle terminal">
+                        <PanelBottomIcon />
+                    </Button>
+                </Tip>
                 <Tip label="Toggle the right panel">
                     <Button
                         variant="ghost"
                         size="icon-sm"
+                        aria-pressed={ui.panelOpen}
                         onClick={() => setUi({ panelOpen: !ui.panelOpen })}
-                        className={ui.panelOpen ? 'bg-accent' : ''}
+                        className={ui.panelOpen ? 'bg-accent [&_svg]:text-foreground' : ''}
                     >
                         <PanelRightIcon />
                     </Button>

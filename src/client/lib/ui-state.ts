@@ -16,6 +16,8 @@ export interface UiState {
     panelTab: PanelTab;
     drawerOpen: boolean;
     theme: Theme;
+    /** The sidebar's view: chats by recency (cards) or grouped under their projects. */
+    sidebarView: 'recent' | 'projects';
 }
 
 const DEFAULTS: UiState = {
@@ -26,6 +28,7 @@ const DEFAULTS: UiState = {
     panelTab: 'preview',
     drawerOpen: false,
     theme: 'system',
+    sidebarView: 'projects',
 };
 
 const KEY = 'forge.ui';

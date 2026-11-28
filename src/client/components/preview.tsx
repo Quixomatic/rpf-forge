@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { Link } from '@tanstack/react-router';
+import { SettingsLink } from '@/lib/settings-nav';
 import { CircleAlertIcon, ExternalLinkIcon, MonitorIcon, RotateCwIcon } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { Empty } from './empty';
@@ -109,11 +109,11 @@ export function Preview({ dev, onRestart }: { dev?: DevInfo; onRestart: () => vo
                             dev.code === 'no_portal' ? null : (
                                 <>
                                     {dev.code === 'no_profile' && (
-                                        <Link to="/settings/$section" params={{ section: 'instances' }}>
+                                        <SettingsLink section="instances">
                                             <Button size="sm" variant="outline">
                                                 Add a profile
                                             </Button>
-                                        </Link>
+                                        </SettingsLink>
                                     )}
                                     <Button size="sm" variant="outline" onClick={onRestart}>
                                         <RotateCwIcon /> Restart
