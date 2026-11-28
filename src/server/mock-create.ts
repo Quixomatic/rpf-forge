@@ -5,8 +5,12 @@ import type { CreateApi, CreateExtras } from './core.ts';
 /**
  * A scripted stand-in for the new-project wizard's instance side (`ForgeCore.create`), for building and testing the
  * wizard with no instance (source runs with FORGE_DEV_MOCK=1 and FORGE_DEV_MOCK_CREATE=1, and the tests). It answers
- * with the shapes of the real Forge API (`/status`, `/apps`, `/update-sets`, `/portals`, `/write/create_portal`'s
- * dry-run plan) and "creates" by writing a small workspace folder, so the new project opens like a pulled one.
+ * with exactly what rpf's forge-create hands over: the real Forge API's records passed through (`/status`, `/apps`,
+ * `/update-sets`, `/portals`, `/portal`, `/themes`, `/components?kind=layout`, `/portals/slug-available`, and
+ * `/write/create_portal`'s dry-run plan), checked against a live instance. In particular `app` is the instance's
+ * `{ id, scope, name }` object and portals carry no `reactPortal` flag: the wizard's server normalizes both
+ * (create-shapes.ts), and the mock must not hide a shape the real engine sends. "Creating" writes a small workspace
+ * folder, so the new project opens like a pulled one.
  *
  * Scripted cases: the profile `off` is refused as Forge-off, `noaccess` without design access; a portal name
  * containing "fail pull" makes the first pull fail (the draft exists, Retry pull works).
@@ -14,64 +18,148 @@ import type { CreateApi, CreateExtras } from './core.ts';
 
 const delay = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
+/** `GET /apps?list=authoring` rows (forge/authoring.ts authoringApps). */
 const APPS = [
-    { id: 'a1', scope: 'x_acme_crm', name: 'Acme CRM', version: '2.4.0', current: true },
-    { id: 'a2', scope: 'x_acme_hr', name: 'HR Service Delivery', version: '1.1.0' },
-    { id: 'a3', scope: 'x_312987_portal', name: 'React Portal', version: '1.69.0', reactPortal: true },
+    {
+        id: 'a1',
+        scope: 'x_acme_crm',
+        name: 'Acme CRM',
+        version: '2.4.0',
+        reactPortal: false,
+        current: true,
+        canAuthor: true,
+    },
+    {
+        id: 'a2',
+        scope: 'x_acme_hr',
+        name: 'HR Service Delivery',
+        version: '1.1.0',
+        reactPortal: false,
+        current: false,
+        canAuthor: true,
+    },
+    {
+        id: 'a3',
+        scope: 'x_312987_portal',
+        name: 'React Portal',
+        version: '1.69.0',
+        reactPortal: true,
+        current: false,
+        canAuthor: true,
+    },
 ];
 
-const SETS: Record<string, any[]> = {
+/** The `{ id, scope, name }` a record's owning application comes as (security/scope.ts appOf). */
+function appRef(id: string): { id: string; scope: string; name: string } {
+    const a = APPS.find((x) => x.id === id)!;
+    return { id: a.id, scope: a.scope, name: a.name };
+}
+
+/** A `GET /update-sets` row (forge/authoring.ts UpdateSetRow). */
+function setRow(id: string, name: string, isDefault: boolean, createdBy: string, remembered = false) {
+    return { id, name, isDefault, createdBy, createdOn: '2026-11-02 14:20:11', current: false, remembered };
+}
+
+const SETS: Record<string, ReturnType<typeof setRow>[]> = {
     a1: [
-        { id: 's1', name: 'Acme portal (React Portal)', isDefault: false, remembered: true, createdBy: 'dana.reyes' },
-        { id: 's2', name: 'Default', isDefault: true, createdBy: 'system' },
+        setRow('s1', 'Acme portal (React Portal)', false, 'dana.reyes', true),
+        setRow('s2', 'Default', true, 'system'),
     ],
-    a2: [{ id: 's3', name: 'Default', isDefault: true, createdBy: 'system' }],
-    a3: [{ id: 's4', name: 'Default', isDefault: true, createdBy: 'system' }],
+    a2: [setRow('s3', 'Default', true, 'system')],
+    a3: [setRow('s4', 'Default', true, 'system')],
 };
 
+/** A `GET /portals` row (registry/catalog.ts listPortals): `app` is an object, and there is no `reactPortal`. */
+function portalRow(
+    id: string,
+    slug: string,
+    name: string,
+    appId: string,
+    o: { active: boolean; isTemplate?: boolean; isDefaultTemplate?: boolean; pageCount: number }
+) {
+    return {
+        id,
+        slug,
+        name,
+        description: '',
+        app: appRef(appId),
+        active: o.active,
+        isDefault: false,
+        isTemplate: !!o.isTemplate,
+        isDefaultTemplate: !!o.isDefaultTemplate,
+        origin: null,
+        pageCount: o.pageCount,
+        themeInfo: { key: 'starter', name: 'Starter' },
+        brand: { icon: 'layout-dashboard', logo: '' },
+        composition: {
+            pages: o.pageCount,
+            placements: o.pageCount * 3,
+            panels: 1,
+            menuItems: 5,
+            variants: 0,
+            components: 6,
+        },
+        updatedOn: '2026-11-20 09:12:44',
+        theme: 't1',
+        defaultLayout: 'l1',
+        release: null,
+    };
+}
+
 const PORTALS = [
-    {
-        id: 'p1',
-        slug: 'starter',
-        name: 'Starter',
+    portalRow('p1', 'starter', 'Starter', 'a3', {
+        active: true,
         isTemplate: true,
         isDefaultTemplate: true,
-        active: true,
         pageCount: 6,
-        app: 'x_312987_portal',
-    },
-    {
-        id: 'p2',
-        slug: 'intranet',
-        name: 'Intranet',
-        isTemplate: true,
-        active: true,
-        pageCount: 11,
-        app: 'x_312987_portal',
-    },
-    { id: 'p3', slug: 'acme', name: 'Acme Sales', active: true, pageCount: 14, app: 'x_acme_crm' },
-    {
-        id: 'p4',
-        slug: 'sp',
-        name: 'Service Portal',
-        active: true,
-        pageCount: 9,
-        app: 'x_312987_portal',
-        reactPortal: true,
-    },
-    { id: 'p5', slug: 'hr', name: 'HR Portal', active: false, pageCount: 4, app: 'x_acme_hr' },
+    }),
+    portalRow('p2', 'intranet', 'Intranet', 'a3', { active: true, isTemplate: true, pageCount: 11 }),
+    portalRow('p3', 'acme', 'Acme Sales', 'a1', { active: true, pageCount: 14 }),
+    portalRow('p4', 'sp', 'Service Portal', 'a3', { active: true, pageCount: 9 }),
+    portalRow('p5', 'hr', 'HR Portal', 'a2', { active: false, pageCount: 4 }),
 ];
+
+/** A `GET /themes` row (registry/catalog.ts listThemes), as forge-create keeps it (the active ones). */
+function themeRow(id: string, key: string, name: string, primary: string) {
+    return {
+        id,
+        key,
+        name,
+        active: true,
+        revision: 1,
+        app: appRef('a3'),
+        build: null,
+        description: '',
+        source: 'preset',
+        presetGroup: 'Core',
+        order: 100,
+        tokens: { light: { primary }, dark: { primary } },
+        usedBy: [],
+        updatedOn: '2026-11-20 09:12:44',
+    };
+}
 
 const THEMES = [
-    { key: 'starter', name: 'Starter', active: true, tokens: { light: { primary: '#2563eb' } } },
-    { key: 'slate', name: 'Slate', active: true, tokens: { light: { primary: '#475569' } } },
-    { key: 'emerald', name: 'Emerald', active: true, tokens: { light: { primary: '#059669' } } },
+    themeRow('t1', 'starter', 'Starter', '#2563eb'),
+    themeRow('t2', 'slate', 'Slate', '#475569'),
+    themeRow('t3', 'emerald', 'Emerald', 'oklch(0.6 0.15 160)'),
 ];
 
-const LAYOUTS = [
-    { uniqueId: 'rp/app-shell', name: 'App shell', id: 'l1' },
-    { uniqueId: 'rp/top-nav', name: 'Top navigation', id: 'l2' },
-];
+/** A `GET /components?kind=layout` row (forge/services.ts searchComponents). */
+function layoutRow(id: string, uniqueId: string, name: string) {
+    return {
+        id,
+        uniqueId,
+        name,
+        kind: 'layout',
+        description: '',
+        placeable: false,
+        optionKeys: [],
+        buildState: 'built',
+    };
+}
+
+const LAYOUTS = [layoutRow('l1', 'rp/app-shell', 'App shell'), layoutRow('l2', 'rp/top-nav', 'Top navigation')];
 
 /** A slug from a name, as forge-core's slugFromName does it. */
 function slugFromName(name: string): string {
@@ -187,17 +275,41 @@ export function mockCreateEngine(o: { stepMs?: number } = {}): CreateApi {
         },
         updateSets: async (_p, appId) => SETS[appId] || [],
         portals: async () => PORTALS,
+        // GET /portal?ref= (forge/api.ts portalRoute): the portal record (app as an object), pages, panels, menus.
         portal: async (_p, ref) => {
             const p = PORTALS.find((x) => x.id === ref || x.slug === ref);
-            const n = p?.pageCount || 0;
+            if (!p) throw Object.assign(new Error(`No portal "${ref}"`), { code: 'not_found' });
             return {
-                portal: { slug: p?.slug, roles: [] },
-                themeInfo: { name: 'Starter' },
-                pages: Array.from({ length: n }, (_, i) => ({
-                    route: i === 0 ? 'home' : `page-${i}`,
+                portal: {
+                    id: p.id,
+                    slug: p.slug,
+                    name: p.name,
+                    active: p.active,
+                    isDefault: false,
+                    isTemplate: p.isTemplate,
+                    description: '',
+                    roles: [],
+                    theme: p.theme,
+                    defaultLayout: p.defaultLayout,
+                    homePage: `${p.id}-pg0`,
+                    navigation: [],
+                    settings: {},
+                    app: p.app,
+                },
+                pages: Array.from({ length: p.pageCount }, (_, i) => ({
+                    id: `${p.id}-pg${i}`,
+                    name: i === 0 ? 'Home' : `Page ${i}`,
                     title: i === 0 ? 'Home' : `Page ${i}`,
+                    route: i === 0 ? 'home' : `page-${i}`,
+                    order: i * 100,
                     active: true,
+                    portalId: p.id,
                 })),
+                panels: [],
+                variants: [],
+                portalPlacements: {},
+                layouts: LAYOUTS.map((l) => ({ id: l.id, uniqueId: l.uniqueId, name: l.name, regions: [] })),
+                menus: [],
             };
         },
         themes: async () => THEMES,
@@ -205,8 +317,14 @@ export function mockCreateEngine(o: { stepMs?: number } = {}): CreateApi {
         slugAvailable: async (_p, slug) => {
             const taken = PORTALS.find((p) => p.slug === slug);
             return taken
-                ? { available: false, takenBy: { name: taken.name, active: taken.active }, suggestion: `${slug}-2` }
-                : { available: true };
+                ? {
+                      slug,
+                      available: false,
+                      reason: 'taken',
+                      takenBy: { id: taken.id, name: taken.name, active: taken.active },
+                      suggestion: `${slug}-2`,
+                  }
+                : { slug, available: true };
         },
         brandTheme: async (th) => {
             if (!/^#[0-9a-f]{6}$/i.test(String(th.color || ''))) throw new Error('Use a hex color such as #2563eb');
@@ -232,6 +350,11 @@ export function mockCreateEngine(o: { stepMs?: number } = {}): CreateApi {
                 });
             const slug = a.slug || slugFromName(a.name);
             const isNew = typeof a.updateSet === 'object';
+            // create_update_set refuses React Portal itself (forge/authoring.ts authoringApp(…, false)).
+            if (isNew && app.reactPortal)
+                throw Object.assign(new Error(`${app.name} is React Portal itself: pick another application`), {
+                    code: 'wrong_scope',
+                });
             const set = isNew
                 ? { id: '', name: a.updateSet.create, isNew: true }
                 : { ...(SETS[app.id] || []).find((s) => s.id === a.updateSet || s.name === a.updateSet), isNew: false };
@@ -262,12 +385,14 @@ export function mockCreateEngine(o: { stepMs?: number } = {}): CreateApi {
             for (const c of creates)
                 counts[c.table.replace(/^x_312987_portal_/, '')] =
                     (counts[c.table.replace(/^x_312987_portal_/, '')] || 0) + 1;
+            // The real warnings (forge/authoring.ts writeCreatePortalIn), with forge-create's new-set rewording.
             const warnings = [
-                `Created in update set "${set.name}" of ${app.scope}`,
-                'The portal is created as a draft: publish it in Studio',
+                `Created in ${app.name}, ${isNew ? 'the new ' : ''}update set "${set.name}". Your application picker is switched for this request only and restored at its end.`,
             ];
             if (app.reactPortal)
-                warnings.push('React Portal owns this portal: a React Portal upgrade may change these records');
+                warnings.push(
+                    'React Portal itself owns this portal: its records belong to React Portal (reconcile your edits after upgrades)'
+                );
             const local = [`pull ${slug} into ${opt.folder}`];
             if (opt.extras.prettierrc) local.push('write .prettierrc.json');
             if (opt.extras.gitignore) local.push('write .gitignore');
@@ -279,14 +404,26 @@ export function mockCreateEngine(o: { stepMs?: number } = {}): CreateApi {
                 app: { id: app.id, scope: app.scope, name: app.name, reactPortal: !!app.reactPortal },
                 updateSet: set,
                 plan: {
-                    summary: `Create the draft portal ${slug} ("${a.name}")`,
+                    op: 'create_portal',
+                    summary: `Create portal ${slug} ("${a.name}") as an inactive draft in ${app.name}`,
                     creates,
                     updates: [],
+                    deactivates: [],
                     warnings,
                     hash: `7c19e0a4b2d3f581${slug.length.toString(16)}`.slice(0, 16),
+                    target: { app: appRef(app.id), updateSet: { id: set.id || 's-preview', name: set.name } },
                 },
                 counts: Object.entries(counts),
-                updateSetPlan: isNew ? { summary: `Create update set "${set.name}" in ${app.scope}` } : null,
+                updateSetPlan: isNew
+                    ? {
+                          op: 'create_update_set',
+                          summary: `Create the update set "${set.name}" in ${app.name}`,
+                          creates: [{ table: 'sys_update_set', display: set.name }],
+                          updates: [],
+                          deactivates: [],
+                          warnings: [],
+                      }
+                    : null,
                 contrast: [],
                 local,
             };
@@ -307,6 +444,16 @@ export function mockCreateEngine(o: { stepMs?: number } = {}): CreateApi {
                 };
             step(`Creating ${slug} on mock.service-now.com`);
             await delay(stepMs * 2);
+            // create_portal's result (design/portal-create-service.ts portalSummary + authoring.ts session/target).
+            const created = {
+                id: `p-${slug}`,
+                slug,
+                name: a.name,
+                active: false,
+                homePage: `p-${slug}-pg0`,
+                session: 'x_acme_crm → x_acme_crm; restored',
+                target: { app: appRef(app.id), updateSet: set },
+            };
             step(`Pulling ${slug} into ${opt.folder}`);
             await delay(stepMs);
             const key = `${opt.folder}`;
@@ -314,9 +461,9 @@ export function mockCreateEngine(o: { stepMs?: number } = {}): CreateApi {
                 failedOnce.add(key);
                 return {
                     slug,
-                    created: { id: `p-${slug}` },
+                    created,
                     updateSet: set,
-                    studioUrl: `https://mock.service-now.com/studio/portals/${slug}`,
+                    studioUrl: `https://mock.service-now.com/x/312987/portal/studio/params/view/pages/id/p-${slug}`,
                     folder: opt.folder,
                     pull: null,
                     files: [],
@@ -328,9 +475,9 @@ export function mockCreateEngine(o: { stepMs?: number } = {}): CreateApi {
             for (const f of files) step(`wrote ${f}`);
             return {
                 slug,
-                created: { id: `p-${slug}` },
+                created,
                 updateSet: set,
-                studioUrl: `https://mock.service-now.com/studio/portals/${slug}`,
+                studioUrl: `https://mock.service-now.com/x/312987/portal/studio/params/view/pages/id/p-${slug}`,
                 folder: opt.folder,
                 pull: { mode: 'fresh', written: 12 },
                 files,
@@ -342,19 +489,17 @@ export function mockCreateEngine(o: { stepMs?: number } = {}): CreateApi {
                 throw Object.assign(new Error(`${opt.folder} is not empty: pick an empty or new folder`), {
                     code: 'folder_not_empty',
                 });
-            const portal = PORTALS.find((p) => p.slug === opt.portal || p.id === opt.portal) || {
-                slug: opt.portal,
-                name: opt.portal,
-                app: 'x_acme_crm',
-            };
-            const app = APPS.find((x) => x.scope === portal.app) || APPS[0]!;
-            step(`Pulling ${portal.slug} into ${opt.folder}`);
+            const portal = PORTALS.find((p) => p.slug === opt.portal || p.id === opt.portal);
+            const slug = portal ? portal.slug : opt.portal;
+            // The portal's owning app is an object, as on the instance; an unknown portal lands in Acme CRM.
+            const app = APPS.find((x) => x.id === portal?.app.id) || APPS[0]!;
+            step(`Pulling ${slug} into ${opt.folder}`);
             await delay(stepMs * 2);
             const set = (SETS[app.id] || []).find((s) => s.id === opt.updateSet || s.name === opt.updateSet) || {
                 id: opt.updateSet,
                 name: opt.updateSet,
             };
-            const files = writeWorkspace(opt.folder, portal.slug, portal.name, app, set, opt.extras);
+            const files = writeWorkspace(opt.folder, slug, portal ? portal.name : slug, app, set, opt.extras);
             for (const f of files) step(`wrote ${f}`);
             return { folder: opt.folder, pull: { mode: 'fresh', written: 12 }, files };
         },

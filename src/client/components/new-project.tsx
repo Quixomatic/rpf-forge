@@ -34,6 +34,42 @@ import { Dialog as D } from '@base-ui/react/dialog';
  * a good create keeps the dialog open with "Retry pull" (the draft exists).
  */
 
+/**
+ * A portal row as the wizard's server hands it over (server/create-shapes.ts normalizePortal). The Forge API sends
+ * `app` as `{ id, scope, name }` and no `reactPortal`; the server flattens both, so these fields are safe to render.
+ */
+interface WizardPortal {
+    id: string;
+    slug: string;
+    name: string;
+    /** The owning application's scope ('' when unknown). */
+    app: string;
+    appName: string;
+    active: boolean;
+    isTemplate: boolean;
+    isDefaultTemplate: boolean;
+    pageCount: number;
+    /** React Portal itself owns the portal (scope x_312987_portal). */
+    reactPortal: boolean;
+}
+
+/** An authoring application (server/create-shapes.ts normalizeApps). */
+interface WizardApp {
+    id: string;
+    scope: string;
+    name: string;
+    reactPortal: boolean;
+    current: boolean;
+}
+
+/** An in-progress update set (server/create-shapes.ts normalizeUpdateSets). */
+interface WizardSet {
+    id: string;
+    name: string;
+    isDefault: boolean;
+    remembered: boolean;
+}
+
 type Start = 'new' | 'pull' | 'copy';
 type StepId = 'start' | 'instance' | 'app' | 'portal' | 'look' | 'folder' | 'review';
 
@@ -468,7 +504,7 @@ function Wizard({ preset }: { preset?: Start }) {
                             <PortalStep
                                 d={d}
                                 set={set}
-                                portals={portals.data || []}
+                                portals={(portals.data || []) as WizardPortal[]}
                                 loading={portals.isLoading}
                                 slugCheck={slugQ.data}
                                 slugChecking={slugQ.isFetching}
@@ -480,6 +516,7 @@ function Wizard({ preset }: { preset?: Start }) {
                         ) : (
                             <ReviewStep
                                 d={d}
+                                sets={(sets.data || []) as WizardSet[]}
                                 plan={planMut.data}
                                 error={planMut.error?.message}
                                 planning={planMut.isPending}
@@ -724,12 +761,14 @@ function AppStep({
 }: {
     d: Draft;
     set: (p: Partial<Draft>) => void;
-    apps: any[];
-    sets: any[];
+    apps: WizardApp[];
+    sets: WizardSet[];
     loadingSets: boolean;
     canCreateSets: boolean;
 }) {
     const app = apps.find((a) => a.scope === d.app);
+    // The instance refuses a new update set in React Portal itself (create_update_set, authoring.ts), so don't offer one.
+    const newSetOk = canCreateSets && !app?.reactPortal;
     return (
         <>
             <StepTitle title="App and update set">
@@ -742,7 +781,13 @@ function AppStep({
                     <Select
                         aria-label="Application"
                         value={d.app}
-                        onChange={(v) => set({ app: v, setId: '' })}
+                        onChange={(v) =>
+                            set({
+                                app: v,
+                                setId: '',
+                                ...(apps.find((a) => a.scope === v)?.reactPortal ? { setMode: 'existing' } : {}),
+                            })
+                        }
                         options={apps.map((a) => ({
                             value: a.scope,
                             label: `${a.name} (${a.scope})${a.reactPortal ? ' · React Portal itself' : a.current ? ' · current' : ''}`,
@@ -780,7 +825,7 @@ function AppStep({
                             }))}
                         />
                     </div>
-                    {canCreateSets && (
+                    {newSetOk && (
                         <div className="flex flex-wrap items-center gap-2 text-sm">
                             <label className="flex items-center gap-2">
                                 <input
@@ -820,7 +865,7 @@ function PortalStep({
 }: {
     d: Draft;
     set: (p: Partial<Draft>) => void;
-    portals: any[];
+    portals: WizardPortal[];
     loading: boolean;
     slugCheck?: Record<string, any>;
     slugChecking: boolean;
@@ -917,8 +962,9 @@ function PortalStep({
                         />
                         <span className="w-32 shrink-0 truncate font-mono text-xs">{p.slug}</span>
                         <span className="min-w-0 flex-1 truncate text-sm">{p.name}</span>
-                        <span className="shrink-0 text-xs text-muted-foreground">
-                            {p.app} · {p.isTemplate ? 'template' : p.active ? 'live' : 'draft'} · {p.pageCount} pages
+                        <span className="shrink-0 text-xs text-muted-foreground" title={p.appName || undefined}>
+                            {p.app || 'no application'} · {p.isTemplate ? 'template' : p.active ? 'live' : 'draft'} ·{' '}
+                            {p.pageCount} pages
                         </span>
                         {p.reactPortal && <Badge variant="info">React Portal</Badge>}
                     </label>
@@ -1241,6 +1287,7 @@ function FolderStep({
 /** Step 7: the dry-run plan from the instance (or, for Pull, what the pull does). */
 function ReviewStep({
     d,
+    sets,
     plan,
     error,
     planning,
@@ -1248,6 +1295,7 @@ function ReviewStep({
     onReplan,
 }: {
     d: Draft;
+    sets: WizardSet[];
     plan?: Record<string, any>;
     error?: string;
     planning: boolean;
@@ -1266,7 +1314,7 @@ function ReviewStep({
                     <dt className="text-muted-foreground">App</dt>
                     <dd>{d.app}</dd>
                     <dt className="text-muted-foreground">Pushes go to</dt>
-                    <dd>update set {d.setId}</dd>
+                    <dd>update set “{sets.find((s) => s.id === d.setId)?.name || d.setId}”</dd>
                     <dt className="text-muted-foreground">Folder</dt>
                     <dd className="font-mono text-xs break-all">{d.folder}</dd>
                     <dt className="text-muted-foreground">Then</dt>
@@ -1327,11 +1375,13 @@ function ReviewStep({
                             ))}
                         </ul>
                     )}
-                    {reactPortalApp && (
-                        <p className="text-xs text-info-foreground">
-                            React Portal owns these records: a React Portal upgrade may change them.
-                        </p>
-                    )}
+                    {/* The instance's plan already warns about React Portal ownership (authoring.ts); don't say it twice. */}
+                    {reactPortalApp &&
+                        !(plan.plan?.warnings || []).some((w: string) => /React Portal itself owns/.test(w)) && (
+                            <p className="text-xs text-info-foreground">
+                                React Portal owns these records: a React Portal upgrade may change them.
+                            </p>
+                        )}
                     {(plan.contrast || []).length > 0 && (
                         <p className="text-xs text-warning-foreground">
                             Theme contrast: {plan.contrast.length} pair(s) below target.

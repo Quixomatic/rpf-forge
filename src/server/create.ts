@@ -3,6 +3,7 @@ import { homedir } from 'node:os';
 import { isAbsolute, resolve } from 'node:path';
 import type { ForgeContext } from './context.ts';
 import type { CreateApi, CreateExtras } from './core.ts';
+import { withStableShapes } from './create-shapes.ts';
 
 /**
  * The new-project wizard's runs (design §3.2): a create (the approved plan, then the pull and extras) or a pull of an
@@ -49,11 +50,14 @@ export class CreateManager {
 
     constructor(private readonly ctx: ForgeContext) {}
 
-    /** The injected create API, or a readable error in builds without it. */
+    /**
+     * The injected create API with its reads normalized (create-shapes.ts), or a readable error in builds without it.
+     * Every wizard route goes through here, so both engines reach the client in one shape.
+     */
     api(): CreateApi {
         if (!this.ctx.core.create)
             throw Object.assign(new Error('This rpf build creates projects with rpf init'), { code: 'unavailable' });
-        return this.ctx.core.create;
+        return withStableShapes(this.ctx.core.create);
     }
 
     /** Appends a progress line and tells the dialog. */
