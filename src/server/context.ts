@@ -21,7 +21,7 @@ export interface ForgeContext {
     bus: EventBus;
     /** Running chats: chat id → the run's abort controller (Stop). */
     runs: Map<string, AbortController>;
-    /** HMAC secret for tool approval requests (per run, never leaves the server). */
+    /** HMAC secret for tool approval requests (persisted in the rpf home, owner-only; never leaves the server). */
     approvalSecret: string;
     /** FORGE_DEV_MOCK=1: the replay model connection is offered. */
     devMock: boolean;

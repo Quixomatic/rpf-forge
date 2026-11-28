@@ -18,6 +18,11 @@ import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { readNotices } from './notices.ts';
 import { codedMessage, userFolder } from './create.ts';
 import { runRpfJson } from './rpf-cli.ts';
+import { settleOpenToolCalls } from './agent/run.ts';
+
+/** A Claude turn's approval or question whose waiting turn is gone (it ended, or Forge restarted). */
+export const SDK_ANSWER_EXPIRED =
+    'This request expired: the turn that asked it is no longer running. Send a message to continue.';
 
 /**
  * The app API (design §1b): tRPC v11 over fetch, served under /api/trpc, with one SSE subscription (`events`) for
@@ -495,6 +500,7 @@ export const router = t.router({
             .input(
                 z.object({
                     chatId: z.string(),
+                    projectId: z.string().optional(),
                     approvalId: z.string().optional(),
                     approved: z.boolean().optional(),
                     always: z.boolean().optional(),
@@ -514,8 +520,18 @@ export const router = t.router({
                             answer: input.answer,
                         })
                       : false;
-                if (!ok) throw new TRPCError({ code: 'CONFLICT', message: 'Nothing is waiting for that answer' });
-                return { answered: true };
+                if (ok) return { answered: true };
+                // Nothing in this process is waiting: the turn ended, or Forge restarted while it waited (the gate
+                // lives in memory). Settle the stored request so the chat stops offering an answer nobody hears.
+                if (input.projectId && !ctx.runs.has(input.chatId)) {
+                    const chat = ctx.store.chat(input.projectId, input.chatId);
+                    if (chat && settleOpenToolCalls(chat, false)) {
+                        ctx.store.saveChat(input.projectId, chat);
+                        ctx.bus.emit({ type: 'chats', projectId: input.projectId });
+                    }
+                    throw new TRPCError({ code: 'CONFLICT', message: SDK_ANSWER_EXPIRED });
+                }
+                throw new TRPCError({ code: 'CONFLICT', message: 'Nothing is waiting for that answer' });
             }),
         stop: proc.input(z.object({ chatId: z.string() })).mutation(({ ctx, input }) => {
             const run = ctx.runs.get(input.chatId);

@@ -36,6 +36,7 @@ import {
 } from './context.ts';
 import { compactChat, contextWindow, needsCompaction } from './compact.ts';
 import { runClaudeTurn } from '../claude/turn.ts';
+import { reissueExpiredApprovals } from '../approvals.ts';
 
 /**
  * One agent run (design §4): the chat's history from disk plus the new message, `streamText` with the project's
@@ -45,6 +46,9 @@ import { runClaudeTurn } from '../claude/turn.ts';
  * the last assistant message carries the user's approval answers, and only those answers (for approval requests
  * this server issued and still has pending) are taken from it. Model text can never approve anything.
  */
+
+/** What the chat says when an answered approval no longer verifies; the request is issued again with it. */
+export const APPROVAL_EXPIRED = 'This approval expired. Approve the step again to run it.';
 
 /** A runaway guard, not a budget (decision 10). */
 export const STEP_CAP = 60;
@@ -109,11 +113,62 @@ export function applyApprovals(stored: ForgeUIMessage, incoming: ForgeUIMessage)
     return answered;
 }
 
+/** Tool part states that already pair the call with a result the model request can carry. */
+const SETTLED = new Set(['output-available', 'output-error', 'output-denied']);
+
+/**
+ * The synthetic result for a tool call that ended without one, by how it was left.
+ * @param part the unsettled UI tool part
+ */
+function unsettledReason(part: any): string {
+    if (part.type === 'tool-ask') return 'Not answered: the user sent a new message instead.';
+    if (part.state === 'approval-requested')
+        return 'Not run: the approval was never answered (the user sent a new message instead).';
+    if (part.state === 'approval-responded')
+        return 'Interrupted: the approved call never ran (the run stopped or Forge restarted). Run it again if it is still needed.';
+    return 'Interrupted: the call never finished (the run stopped or Forge restarted). Check its effect before repeating it.';
+}
+
+/**
+ * Gives every tool call that ended without a result a synthetic error result, so the history stays a valid model
+ * request (the AI SDK refuses a request with a tool call and no result: "Tool result is missing"). A call is left
+ * open when its run stopped or failed, Forge restarted mid-call, or an approval or question was never answered.
+ * The reference app does the same with its turn items: unfinished ones become "interrupted" when the turn ends.
+ * Denied approvals already carry a result (execution denied) and are left alone.
+ * Runs on every request (mergeIncoming), so chats stored before this rule heal on the next send.
+ * @param chat the stored chat (changed in place)
+ * @param keepLast leave the newest message alone (it is the one whose approvals or answers are being applied)
+ * @returns how many calls were settled
+ */
+export function settleOpenToolCalls(chat: ChatRecord, keepLast: boolean): number {
+    let n = 0;
+    const upTo = keepLast ? chat.messages.length - 1 : chat.messages.length;
+    for (let i = 0; i < upTo; i++) {
+        const m = chat.messages[i]!;
+        if (m.role !== 'assistant') continue;
+        for (const part of m.parts as any[]) {
+            const isTool =
+                typeof part.type === 'string' && (part.type.startsWith('tool-') || part.type === 'dynamic-tool');
+            if (!isTool || SETTLED.has(part.state)) continue;
+            if (part.state === 'approval-responded' && part.approval?.approved === false) continue;
+            part.errorText = unsettledReason(part);
+            part.state = 'output-error';
+            // The request/answer pair would be replayed as a pending approval response; the error result replaces it.
+            delete part.approval;
+            if (part.input === undefined) part.input = {};
+            n++;
+        }
+    }
+    return n;
+}
+
 /**
  * Merges the browser's message into the stored chat.
  * @throws RunError for a message that is neither a new user turn nor an approval answer
  */
 export function mergeIncoming(chat: ChatRecord, msg: ForgeUIMessage): void {
+    // Calls left open in earlier messages (or in the newest one, when a new turn starts) get a result first.
+    settleOpenToolCalls(chat, msg.role !== 'user');
     const last = chat.messages[chat.messages.length - 1];
     if (msg.role === 'user') {
         if (chat.messages.some((m) => m.id === msg.id))
@@ -171,6 +226,13 @@ export async function runChat(ctx: ForgeContext, body: ChatRequest): Promise<Res
         return runClaudeTurn(ctx, project, chat, conn, selection);
     }
     mergeIncoming(chat, body.message);
+    // An approval signed under a key this server no longer has (the key file was removed or replaced) would fail
+    // inside streamText with a raw signature error. Issue it again instead and ask for a fresh answer.
+    if (body.message.role === 'assistant' && reissueExpiredApprovals(ctx.approvalSecret, chat.messages.at(-1))) {
+        ctx.store.saveChat(project.id, chat);
+        ctx.bus.emit({ type: 'chats', projectId: project.id });
+        throw new RunError(409, 'approval_expired', APPROVAL_EXPIRED);
+    }
     // "Always allow this session" on a command approval: remember its prefix for this chat (never for commands that
     // reach the instance; the rules decide that, not the browser).
     for (const part of (chat.messages[chat.messages.length - 1]?.parts || []) as any[]) {

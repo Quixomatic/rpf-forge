@@ -1,4 +1,3 @@
-import { randomBytes } from 'node:crypto';
 import { join } from 'node:path';
 import type { AddressInfo } from 'node:net';
 import { serve, type ServerType } from '@hono/node-server';
@@ -24,6 +23,7 @@ import { readJson, writeJson } from './paths.ts';
 import { SettingsStore } from './settings.ts';
 import { Store } from './store.ts';
 import { ClaudeProvider } from './claude/provider.ts';
+import { loadApprovalSecret } from './approvals.ts';
 
 /**
  * The Forge server entry: `rpf forge` imports this file (assets/forge-app/server.mjs) and calls startForge.
@@ -74,7 +74,8 @@ export async function startForge(o: ForgeOptions): Promise<ForgeServer> {
         settings: new SettingsStore(o.core.home, o.core.secrets),
         bus: new EventBus(),
         runs: new Map(),
-        approvalSecret: randomBytes(32).toString('hex'),
+        // Persisted (owner-only), so approvals pending at a restart still verify after it.
+        approvalSecret: loadApprovalSecret(o.core.home),
         devMock: !!o.devMock,
         dev: null as unknown as DevManager,
         browsers: null as unknown as BrowserManager,

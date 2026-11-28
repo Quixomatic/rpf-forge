@@ -92,6 +92,7 @@ function ChatInner({
     onDone: () => void;
 }) {
     const trpc = useTRPC();
+    const qc = useQueryClient();
     const [model, setModel] = React.useState<ModelChoice | null>(initialModel);
     const modelRef = React.useRef(model);
     modelRef.current = model;
@@ -123,12 +124,15 @@ function ChatInner({
                     const r = await fetch(input, init);
                     if (!r.ok) {
                         let msg = `Request failed (${r.status})`;
+                        let code = '';
                         try {
-                            msg = (await r.clone().json()).message || msg;
+                            const j = await r.clone().json();
+                            msg = j.message || msg;
+                            code = j.code || '';
                         } catch {
                             // not JSON
                         }
-                        throw new Error(msg);
+                        throw Object.assign(new Error(msg), { code });
                     }
                     return r;
                 }) as typeof fetch,
@@ -140,9 +144,19 @@ function ChatInner({
         messages: initial,
         transport,
         sendAutomaticallyWhen: lastAssistantMessageIsCompleteWithApprovalResponses,
-        onError: (e) => setError(e.message),
+        onError: (e) => {
+            setError(e.message);
+            // The server issued the approval again (it was signed under a key it no longer has): show its stored
+            // copy, which offers Approve / Decline once more, instead of the answered one in this tab.
+            if ((e as Error & { code?: string }).code === 'approval_expired') void reloadMessages();
+        },
         onFinish: () => onDone(),
     });
+    /** Replaces this tab's messages with the stored chat (after the server changed it outside a stream). */
+    const reloadMessages = async () => {
+        const fresh = await qc.fetchQuery({ ...trpc.chats.get.queryOptions({ projectId, chatId }), staleTime: 0 });
+        c.setMessages(fresh.messages as ForgeMessage[]);
+    };
     const running = c.status === 'submitted' || c.status === 'streaming';
 
     // A message typed on the project's draft screen is sent once, when this chat opens.
@@ -170,7 +184,15 @@ function ChatInner({
           }
         : null;
 
-    const sdkAnswer = useMutation(trpc.chats.answerSdk.mutationOptions());
+    // A Claude answer nobody is waiting for (the turn ended, or Forge restarted) settles on the server; show that.
+    const sdkAnswer = useMutation(
+        trpc.chats.answerSdk.mutationOptions({
+            onError: (e) => {
+                setError(e.message);
+                void reloadMessages();
+            },
+        })
+    );
     /**
      * Answers an approval; `always` asks the server to remember the command's prefix for this chat. Claude
      * subscription turns (approval ids `sdk:…`) are still running, parked in Forge's gate: the answer goes to the
@@ -179,7 +201,7 @@ function ChatInner({
     const answer = (approvalId: string, approved: boolean, always?: boolean) => {
         setError(undefined);
         if (approvalId.startsWith('sdk:')) {
-            sdkAnswer.mutate({ chatId, approvalId, approved, always: !!always });
+            sdkAnswer.mutate({ chatId, projectId, approvalId, approved, always: !!always });
             return;
         }
         setRunStarted(Date.now());
@@ -262,7 +284,7 @@ function ChatInner({
                         // A Claude subscription turn waits inside Forge's ask tool: answer it there.
                         const lastMsg = c.messages[c.messages.length - 1];
                         if ((lastMsg?.metadata as any)?.runner === 'claude') {
-                            sdkAnswer.mutate({ chatId, toolCallId, answer });
+                            sdkAnswer.mutate({ chatId, projectId, toolCallId, answer });
                             return;
                         }
                         setRunStarted(Date.now());
