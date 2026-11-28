@@ -28,6 +28,7 @@ import { SettingsModal } from './pages/settings';
 import { UsageModal } from './pages/usage';
 import { useOpenSettings } from './lib/settings-nav';
 import { NewProjectDialog } from './components/new-project';
+import { CommandPalette } from './components/command-palette';
 import { WelcomePage } from './pages/welcome';
 
 /**
@@ -144,6 +145,7 @@ function Shell() {
                 <Outlet />
             </main>
             <NewProjectDialog />
+            <CommandPalette />
             {search.settings === 'usage' ? (
                 <UsageModal onClose={() => openSettings(null)} />
             ) : (

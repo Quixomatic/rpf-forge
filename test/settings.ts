@@ -495,6 +495,15 @@ try {
     ok('about: cached state', u0.current === '0.0.0-test' && u0.latest === null);
     const u1 = await trpc('about.checkUpdate', {}, true);
     ok('about: check finds a newer version', u1.newer && u1.latest === '9.9.9');
+    const upEvents = await eventsDuring(async () => {
+        const r = await trpc('about.runUpdate', {}, true);
+        ok('update: the installer ran', r.code === 0);
+    });
+    ok(
+        'update: output streamed, then done',
+        upEvents.some((e: any) => e.type === 'update' && /npm install/.test(e.line || '')) &&
+            upEvents.some((e: any) => e.type === 'update' && e.done?.code === 0)
+    );
     const n = await trpc('about.notices');
     ok(
         'licenses: entries with license ids and text',

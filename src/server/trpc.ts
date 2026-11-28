@@ -17,6 +17,7 @@ import { homedir } from 'node:os';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { readNotices } from './notices.ts';
 import { codedMessage, userFolder } from './create.ts';
+import { runRpfJson } from './rpf-cli.ts';
 
 /**
  * The app API (design §1b): tRPC v11 over fetch, served under /api/trpc, with one SSE subscription (`events`) for
@@ -246,6 +247,43 @@ export const router = t.router({
         }),
     }),
 
+    /** Settings › Doctor and Skills (design §3.8): the CLI's own commands, read as JSON. */
+    tools: t.router({
+        /** `rpf doctor --json` for a profile (or the project's), with the project folder for the workspace check. */
+        doctor: proc
+            .input(z.object({ profile: z.string().max(80).optional(), projectId: z.string().optional() }))
+            .mutation(async ({ ctx, input }) => {
+                const p = input.projectId ? ctx.store.project(input.projectId) : null;
+                const args = ['doctor'];
+                if (input.profile) args.push('--profile', input.profile);
+                if (p && !p.missing) args.push('--dir', p.path);
+                return wrap(() => runRpfJson(ctx, args));
+            }),
+        /** `rpf skills list --json` in a project (the project's state and the global one). */
+        skills: proc.input(z.object({ projectId: z.string().optional() })).query(async ({ ctx, input }) => {
+            const p = input.projectId ? ctx.store.project(input.projectId) : null;
+            return wrap(() => runRpfJson(ctx, ['skills', 'list', ...(p && !p.missing ? ['--dir', p.path] : [])]));
+        }),
+        /** Install or update the skills in a project (or globally); edited files are kept unless `force`. */
+        syncSkills: proc
+            .input(
+                z.object({
+                    projectId: z.string().optional(),
+                    mode: z.enum(['install', 'update']),
+                    global: z.boolean().default(false),
+                    force: z.boolean().default(false),
+                })
+            )
+            .mutation(async ({ ctx, input }) => {
+                const p = input.projectId ? ctx.store.project(input.projectId) : null;
+                const args = ['skills', input.mode];
+                if (input.global) args.push('--global');
+                else if (p && !p.missing) args.push('--dir', p.path);
+                if (input.force) args.push('--force');
+                return wrap(() => runRpfJson(ctx, args));
+            }),
+    }),
+
     /** Settings › About and updates, and Open-source licenses. */
     about: t.router({
         /** rpf's version state from the CLI's update cache (no network). */
@@ -257,6 +295,17 @@ export const router = t.router({
             const st = await ctx.core.update.check();
             ctx.bus.emit({ type: 'update' });
             return st;
+        }),
+        /**
+         * Update: runs `rpf update`'s install command, streaming its lines as `update` events; the caller then asks
+         * the user to restart Forge (the running process keeps the old code).
+         */
+        runUpdate: proc.mutation(async ({ ctx }) => {
+            if (!ctx.core.update)
+                throw new TRPCError({ code: 'PRECONDITION_FAILED', message: 'Update rpf with rpf update here' });
+            const r = await ctx.core.update.run((line) => ctx.bus.emit({ type: 'update', line }));
+            ctx.bus.emit({ type: 'update', done: r });
+            return r;
         }),
         /** The bundled packages' notices (THIRD_PARTY_NOTICES.txt next to the client). */
         notices: proc.query(({ ctx }) => {

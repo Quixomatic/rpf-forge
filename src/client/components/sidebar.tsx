@@ -23,7 +23,7 @@ import { Kbd, Tip } from './ui/primitives';
 import { ForgeMark } from './brand';
 import { ChatCard } from './sidebar-card';
 import { MenuContent, MenuItem, MenuLabel, MenuRoot, MenuTrigger } from './ui/primitives';
-import { SettingsLink } from '@/lib/settings-nav';
+import { SettingsLink, useOpenSettings } from '@/lib/settings-nav';
 import { devDot } from './workspace-bar';
 
 /**
@@ -35,6 +35,8 @@ export function Sidebar() {
     const trpc = useTRPC();
     const projects = useQuery(trpc.projects.list.queryOptions());
     const meta = useQuery(trpc.meta.queryOptions());
+    const update = useQuery(trpc.about.update.queryOptions());
+    const openSettings = useOpenSettings();
     const [filter, setFilter] = React.useState('');
     const [searching, setSearching] = React.useState(false);
     const params = useParams({ strict: false }) as { projectId?: string; chatId?: string };
@@ -80,7 +82,10 @@ export function Sidebar() {
                     />
                 ) : (
                     <button
-                        onClick={() => setSearching(true)}
+                        // The reference app's search row opens the command palette (projects, chats, actions).
+                        onClick={() =>
+                            window.dispatchEvent(new CustomEvent('forge:command', { detail: 'commandPalette.toggle' }))
+                        }
                         className="flex h-8 min-w-0 flex-1 items-center gap-2 rounded-md px-2 text-sm font-medium text-sidebar-muted-foreground hover:bg-sidebar-row-hover"
                     >
                         <SearchIcon className="size-4 text-sidebar-icon" />
@@ -180,9 +185,21 @@ export function Sidebar() {
                         <FolderOpenIcon className="size-4" />
                     </Link>
                 </Tip>
-                <span className="ml-auto pr-1 text-2xs text-sidebar-muted-foreground tabular-nums">
-                    rpf {meta.data?.version || ''}
-                </span>
+                {update.data?.newer ? (
+                    // The reference app's update pill: a newer rpf is known (from the CLI's daily check).
+                    <button
+                        type="button"
+                        onClick={() => openSettings('about')}
+                        title={`rpf ${update.data.latest} is available`}
+                        className="ml-auto inline-flex h-5 items-center gap-1 rounded-full bg-info/12 px-2 text-2xs font-medium text-info-foreground hover:bg-info/20"
+                    >
+                        <span className="size-1.5 rounded-full bg-info" /> Update
+                    </button>
+                ) : (
+                    <span className="ml-auto pr-1 text-2xs text-sidebar-muted-foreground tabular-nums">
+                        rpf {meta.data?.version || ''}
+                    </span>
+                )}
             </div>
             <ResizeRail />
         </aside>

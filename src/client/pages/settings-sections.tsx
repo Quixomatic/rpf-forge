@@ -4,6 +4,9 @@ import { useNavigate, useRouterState } from '@tanstack/react-router';
 import {
     ArrowLeftIcon,
     ChevronRightIcon,
+    CircleCheckIcon,
+    CircleXIcon,
+    InfoIcon,
     CopyIcon,
     EllipsisIcon,
     ExternalLinkIcon,
@@ -753,6 +756,7 @@ export function AboutSettings() {
                         Open
                     </Button>
                 </SettingsRow>
+                {st?.newer && <UpdateRow st={st} />}
             </SettingsSection>
             <SettingsSection title="Legal">
                 <SettingsRow title="Open-source licenses" description="Notices for the libraries bundled in Forge.">
@@ -898,5 +902,315 @@ export function LicensesSettings() {
                 })
             )}
         </SettingsSection>
+    );
+}
+
+/* ================================ Doctor ================================ */
+
+type Check = { id: string; level: 'ok' | 'warn' | 'fail' | 'info'; message: string; fix?: string };
+
+/** The level's icon and color (the doctor's ok / warn / fail / info). */
+function CheckIcon2({ level }: { level: Check['level'] }) {
+    if (level === 'ok') return <CircleCheckIcon className="size-4 text-success-foreground" />;
+    if (level === 'warn') return <TriangleAlertIcon className="size-4 text-warning-foreground" />;
+    if (level === 'fail') return <CircleXIcon className="size-4 text-destructive-foreground" />;
+    return <InfoIcon className="size-4 text-muted-foreground" />;
+}
+
+/**
+ * Settings › Doctor (design §3.8): `rpf doctor` for the project's profile or any profile, its checks as rows with
+ * the fix, and "Copy as JSON". Runs only when asked (it calls the instance's /status).
+ */
+export function DoctorSettings() {
+    const trpc = useTRPC();
+    const current = useCurrentProject();
+    const profiles = useQuery({ ...trpc.profiles.list.queryOptions(), retry: false });
+    const info = useQuery({ ...trpc.projects.info.queryOptions({ id: current }), enabled: !!current });
+    const run = useMutation(trpc.tools.doctor.mutationOptions());
+    const [profile, setProfile] = React.useState('');
+    const [copied, setCopied] = React.useState(false);
+    const names = (profiles.data?.profiles || []).map((p: any) => p.name as string);
+    const chosen = profile || info.data?.profile || profiles.data?.default || '';
+    const checks = ((run.data as any)?.checks || []) as Check[];
+    const counts = ['fail', 'warn', 'ok'].map((l) => [l, checks.filter((c) => c.level === l).length] as const);
+    return (
+        <SettingsSection
+            title="Doctor"
+            action={
+                run.data && (
+                    <Button
+                        size="xs"
+                        variant="ghost-muted"
+                        onClick={() => {
+                            void navigator.clipboard?.writeText(JSON.stringify(run.data, null, 2));
+                            setCopied(true);
+                            setTimeout(() => setCopied(false), 1500);
+                        }}
+                    >
+                        <CopyIcon /> {copied ? 'Copied' : 'Copy as JSON'}
+                    </Button>
+                )
+            }
+        >
+            <SettingsRow
+                title="Check this computer and an instance"
+                description="Node, rpf's toolchain, git, the credential store, the profile and its token, the workspace, and the instance (Forge on, roles, API level, React Portal and Global Helpers versions)."
+            >
+                <select
+                    aria-label="Profile"
+                    value={chosen}
+                    onChange={(e) => setProfile(e.target.value)}
+                    className="h-7 rounded-md border border-input bg-background px-2 text-xs dark:bg-input/32"
+                >
+                    {!names.length && <option value="">No profiles</option>}
+                    {names.map((n) => (
+                        <option key={n} value={n}>
+                            {n}
+                        </option>
+                    ))}
+                </select>
+                <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={run.isPending}
+                    onClick={() => run.mutate({ profile: chosen || undefined, projectId: current || undefined })}
+                >
+                    {run.isPending ? (
+                        <>
+                            <Spinner size="xs" /> Checking…
+                        </>
+                    ) : run.data ? (
+                        'Run again'
+                    ) : (
+                        'Run checks'
+                    )}
+                </Button>
+            </SettingsRow>
+            {run.error && <p className="px-4 py-3 text-xs text-destructive-foreground">{run.error.message}</p>}
+            {checks.length > 0 && (
+                <div className="px-3 py-2 sm:px-4">
+                    <p className="pb-1 text-xs text-muted-foreground">
+                        {counts
+                            .map(
+                                ([l, n]) =>
+                                    `${n} ${l === 'ok' ? 'ok' : l === 'warn' ? 'warning' + (n === 1 ? '' : 's') : 'failed'}`
+                            )
+                            .join(' · ')}
+                    </p>
+                    {checks.map((c, i) => (
+                        <div key={`${c.id}-${i}`} className="flex min-h-8 items-start gap-2.5 py-1">
+                            <span className="mt-0.5 shrink-0">
+                                <CheckIcon2 level={c.level} />
+                            </span>
+                            <span className="min-w-0 text-sm">
+                                {c.message}
+                                {c.fix && <span className="block text-xs text-muted-foreground">→ {c.fix}</span>}
+                            </span>
+                        </div>
+                    ))}
+                </div>
+            )}
+        </SettingsSection>
+    );
+}
+
+/* ================================ Skills ================================ */
+
+/**
+ * Settings › Skills (design §3.8): the skills rpf ships and their state in the project and in ~/.claude/skills
+ * (`rpf skills list`), with Install / Update by the three-way rule: an edited file is reported and kept unless
+ * "Force" (the user's copy is saved as .orig).
+ */
+export function SkillsSettings() {
+    const trpc = useTRPC();
+    const qc = useQueryClient();
+    const current = useCurrentProject();
+    const list = useQuery({ ...trpc.tools.skills.queryOptions({ projectId: current || undefined }), retry: false });
+    const sync = useMutation(
+        trpc.tools.syncSkills.mutationOptions({
+            onSuccess: () => qc.invalidateQueries({ queryKey: trpc.tools.skills.queryKey() }),
+        })
+    );
+    const [confirmForce, setConfirmForce] = React.useState('');
+    const data = list.data as any;
+    const places = ((data?.installed || []) as any[]).filter((p) => current || p.where === 'global');
+    const report = (sync.data as any)?.skills as any[] | undefined;
+    return (
+        <>
+            <SettingsSection title="Skills">
+                {list.isLoading && <p className="px-4 py-3 text-sm text-muted-foreground">Reading skills…</p>}
+                {list.error && <p className="px-4 py-3 text-xs text-destructive-foreground">{list.error.message}</p>}
+                {(data?.bundled || []).map((s: any) => (
+                    <SettingsRow key={s.name} title={s.name} description={s.description}>
+                        <span className="self-center text-xs text-muted-foreground tabular-nums">
+                            {s.files.length} {s.files.length === 1 ? 'file' : 'files'} · rpf {data.version}
+                        </span>
+                    </SettingsRow>
+                ))}
+            </SettingsSection>
+            {places.map((p) => {
+                const where = p.where === 'global' ? 'global' : 'project';
+                const anyInstalled = p.skills.some((s: any) => s.state !== 'not-installed');
+                const edited = p.skills.some((s: any) => s.state === 'edited');
+                return (
+                    <SettingsSection
+                        key={p.where}
+                        title={where === 'global' ? 'Installed for every project' : 'Installed in this project'}
+                        action={
+                            <>
+                                <Button
+                                    size="xs"
+                                    variant="outline"
+                                    disabled={sync.isPending}
+                                    onClick={() =>
+                                        sync.mutate({
+                                            projectId: current || undefined,
+                                            mode: anyInstalled ? 'update' : 'install',
+                                            global: where === 'global',
+                                            force: false,
+                                        })
+                                    }
+                                >
+                                    {anyInstalled ? 'Update' : 'Install'}
+                                </Button>
+                                {edited &&
+                                    (confirmForce === where ? (
+                                        <Button
+                                            size="xs"
+                                            variant="destructive"
+                                            onClick={() => {
+                                                setConfirmForce('');
+                                                sync.mutate({
+                                                    projectId: current || undefined,
+                                                    mode: 'update',
+                                                    global: where === 'global',
+                                                    force: true,
+                                                });
+                                            }}
+                                        >
+                                            Overwrite my edits
+                                        </Button>
+                                    ) : (
+                                        <Button size="xs" variant="ghost-muted" onClick={() => setConfirmForce(where)}>
+                                            Force…
+                                        </Button>
+                                    ))}
+                            </>
+                        }
+                    >
+                        <p className="px-3 pt-3 font-mono text-2xs break-all text-muted-foreground sm:px-4">{p.root}</p>
+                        {p.skills.map((s: any) => (
+                            <SettingsRow
+                                key={s.name}
+                                title={s.name}
+                                description={
+                                    s.state === 'edited'
+                                        ? `Edited: ${s.edited.join(', ')} (kept on update; Force saves yours as .orig)`
+                                        : s.state === 'outdated'
+                                          ? `An update is available${s.version ? ` (installed from rpf ${s.version})` : ''}`
+                                          : s.state === 'up-to-date'
+                                            ? `Up to date${s.version ? ` · from rpf ${s.version}` : ''}`
+                                            : 'Not installed'
+                                }
+                            >
+                                <Badge
+                                    variant={
+                                        s.state === 'up-to-date'
+                                            ? 'success'
+                                            : s.state === 'not-installed'
+                                              ? 'outline'
+                                              : 'warning'
+                                    }
+                                >
+                                    {s.state === 'up-to-date'
+                                        ? 'up to date'
+                                        : s.state === 'not-installed'
+                                          ? 'not installed'
+                                          : s.state}
+                                </Badge>
+                            </SettingsRow>
+                        ))}
+                    </SettingsSection>
+                );
+            })}
+            {sync.error && <p className="text-xs text-destructive-foreground">{sync.error.message}</p>}
+            {report && (
+                <p className="px-1 text-xs text-muted-foreground">
+                    {report
+                        .map(
+                            (r) =>
+                                `${r.name}: ${r.action.replace('-', ' ')}${r.edited?.length ? ` (kept ${r.edited.length} edited)` : ''}${r.overwritten?.length ? ` (yours saved as .orig)` : ''}`
+                        )
+                        .join(' · ')}
+                </p>
+            )}
+        </>
+    );
+}
+
+/* ================================ Update ================================ */
+
+/**
+ * The update itself (design §3.8 "Update", in About as the reference app has it): the installer, the exact command,
+ * Update (runs it and streams its output), then a note to restart Forge.
+ */
+function UpdateRow({ st }: { st: { latest: string | null; command: string; installer: string } }) {
+    const trpc = useTRPC();
+    const run = useMutation(trpc.about.runUpdate.mutationOptions());
+    const [lines, setLines] = React.useState<string[]>([]);
+    React.useEffect(() => {
+        const on = (e: Event) => {
+            const d = (e as CustomEvent).detail as { line?: string };
+            if (d.line !== undefined) setLines((l) => [...l, d.line!].slice(-200));
+        };
+        window.addEventListener('forge:update', on);
+        return () => window.removeEventListener('forge:update', on);
+    }, []);
+    return (
+        <SettingsRow
+            title={`Update to rpf ${st.latest}`}
+            description={
+                <>
+                    {st.command ? (
+                        <>
+                            Runs <code className="font-mono">{st.command}</code> ({st.installer}).
+                        </>
+                    ) : (
+                        "Couldn't tell how rpf was installed: update it in a terminal."
+                    )}
+                    {lines.length > 0 && (
+                        <pre className="mt-2 max-h-48 overflow-auto rounded-md bg-muted p-2 font-mono text-2xs whitespace-pre-wrap text-foreground/80">
+                            {lines.join('\n')}
+                        </pre>
+                    )}
+                    {run.data && (
+                        <span
+                            className={cn(
+                                'mt-1 block',
+                                run.data.code === 0 ? 'text-success-foreground' : 'text-destructive-foreground'
+                            )}
+                        >
+                            {run.data.code === 0
+                                ? 'Updated. Restart Forge (Ctrl+C in its terminal, then rpf forge) to run the new version.'
+                                : `The update failed (exit ${run.data.code}).`}
+                        </span>
+                    )}
+                </>
+            }
+        >
+            <Button
+                size="sm"
+                disabled={!st.command || run.isPending || run.data?.code === 0}
+                onClick={() => run.mutate()}
+            >
+                {run.isPending ? (
+                    <>
+                        <Spinner size="xs" /> Updating…
+                    </>
+                ) : (
+                    'Update'
+                )}
+            </Button>
+        </SettingsRow>
     );
 }

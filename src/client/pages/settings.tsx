@@ -27,6 +27,8 @@ import { InstancesSettings } from './settings-instances';
 import {
     AboutSettings,
     DiffsSettings,
+    DoctorSettings,
+    SkillsSettings,
     KeybindingsSettings,
     LicensesSettings,
     ProjectsSettings,
@@ -34,7 +36,7 @@ import {
 
 /**
  * Settings (design §3.7): a section list on the left, grouped rows on the right, in the app modal. The sections live
- * in settings-providers.tsx, settings-instances.tsx and settings-sections.tsx; Doctor and Skills arrive with F8.
+ * in settings-providers.tsx, settings-instances.tsx and settings-sections.tsx.
  */
 
 const SECTIONS: { id: string; label: string; icon: LucideIcon; group: string }[] = [
@@ -154,14 +156,8 @@ export function SettingsPage({ section, onSection }: { section: string; onSectio
                         {cur.id === 'diffs' && <DiffsSettings />}
                         {cur.id === 'about' && <AboutSettings />}
                         {cur.id === 'licenses' && <LicensesSettings />}
-                        {['doctor', 'skills'].includes(cur.id) && (
-                            <Section title={cur.label}>
-                                <Row
-                                    title="Coming in a later phase"
-                                    description="This section is part of the approved design and lands with its phase."
-                                />
-                            </Section>
-                        )}
+                        {cur.id === 'doctor' && <DoctorSettings />}
+                        {cur.id === 'skills' && <SkillsSettings />}
                     </div>
                 </div>
             </div>

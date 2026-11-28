@@ -255,7 +255,7 @@ function describeMcp(p: ToolPart, running: boolean): RowView {
     return { icon, label, meta };
 }
 
-/** A command's output under its row (T3's command block): the tail of the output, and a link to its live terminal. */
+/** A command's output under its row (the reference app's command block): the tail of the output, and a link to its live terminal. */
 function CommandOutput({ part }: { part: ToolPart }) {
     const o = part.output || {};
     return (
