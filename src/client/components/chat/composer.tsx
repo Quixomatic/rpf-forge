@@ -14,6 +14,7 @@ import {
 import { useTRPC } from '@/lib/trpc';
 import { cn } from '@/lib/utils';
 import { Button } from '../ui/button';
+import { ProviderIcon } from '../provider-icons';
 import { MenuContent, MenuItem, MenuLabel, MenuRoot, MenuSeparator, MenuTrigger, Tip } from '../ui/primitives';
 
 /**
@@ -40,28 +41,9 @@ export interface PendingApproval {
 const chip =
     'inline-flex h-6 items-center gap-1 rounded-[var(--control-radius)] px-[7px] text-xs font-normal text-foreground/70 outline-none hover:bg-accent hover:text-foreground data-[popup-open]:bg-accent dark:text-muted-foreground [&_svg]:size-3.5';
 
-/** A provider's glyph for the model chip: a small tinted monogram per connection kind (no third-party logos). */
-const KIND_GLYPH: Record<string, { letter: string; hue: number }> = {
-    anthropic: { letter: 'A', hue: 40 },
-    'claude-subscription': { letter: 'C', hue: 40 },
-    openai: { letter: 'O', hue: 160 },
-    google: { letter: 'G', hue: 250 },
-    zai: { letter: 'Z', hue: 280 },
-    'openai-compatible': { letter: '⇄', hue: 200 },
-    mock: { letter: 'R', hue: 300 },
-};
-
+/** A provider's mark for the model chip and menus (brand marks in their colors, see provider-icons.tsx). */
 export function ProviderGlyph({ kind }: { kind?: string }) {
-    const g = KIND_GLYPH[kind || ''] || { letter: '·', hue: 0 };
-    return (
-        <span
-            aria-hidden
-            className="inline-flex size-4 shrink-0 items-center justify-center rounded-[5px] text-[9px] leading-none font-bold"
-            style={{ background: `oklch(0.6 0.14 ${g.hue} / 0.2)`, color: `oklch(0.62 0.16 ${g.hue})` }}
-        >
-            {g.letter}
-        </span>
-    );
+    return <ProviderIcon kind={kind} />;
 }
 
 /** A model's Reasoning option (Claude: low … max, Ultrathink). */

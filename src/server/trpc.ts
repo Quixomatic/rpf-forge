@@ -916,13 +916,15 @@ export const router = t.router({
                         : !needsKey(c.kind) || ctx.settings.keyHint(c.id).set,
                 defaultModel: c.defaultModel,
                 // Claude models carry their default Reasoning level from the catalog (the picker marks it).
-                models: c.models.map((m) => ({
-                    ...m,
-                    defaultEffort:
-                        c.kind === 'claude-subscription'
-                            ? CLAUDE_MODELS.find((x) => x.id === m.id)?.defaultEffort || 'medium'
-                            : undefined,
-                })),
+                models: c.models
+                    .filter((m) => !m.hidden)
+                    .map((m) => ({
+                        ...m,
+                        defaultEffort:
+                            c.kind === 'claude-subscription'
+                                ? CLAUDE_MODELS.find((x) => x.id === m.id)?.defaultEffort || 'medium'
+                                : undefined,
+                    })),
                 efforts: efforts(c.kind),
             }))
     ),

@@ -35,6 +35,8 @@ export const ModelInfo = z.object({
     context: z.number().int().positive().optional(),
     vision: z.boolean().optional(),
     reasoning: z.boolean().optional(),
+    /** Kept in the list but left out of the model picker (Settings › Models switch). */
+    hidden: z.boolean().optional(),
 });
 export type ModelInfo = z.infer<typeof ModelInfo>;
 

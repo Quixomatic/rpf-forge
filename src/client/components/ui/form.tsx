@@ -115,7 +115,7 @@ export function Field({
     className?: string;
 }) {
     return (
-        <label className={cn('grid gap-1.5', className)}>
+        <label className={cn('grid content-start gap-1.5', className)}>
             <span className="text-xs font-medium text-foreground">{label}</span>
             {children}
             {description && <span className="text-xs text-muted-foreground">{description}</span>}

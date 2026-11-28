@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useQuery } from '@tanstack/react-query';
 import {
     SearchIcon,
     XIcon,
@@ -19,10 +19,11 @@ import {
 } from 'lucide-react';
 import { useTRPC } from '@/lib/trpc';
 import { setUi, useUi, type Theme } from '@/lib/ui-state';
-import { cn, relTime } from '@/lib/utils';
-import { Button } from '@/components/ui/button';
+import { cn } from '@/lib/utils';
 import { AppModal, AppModalClose } from '@/components/app-modal';
-import { Badge, Kbd } from '@/components/ui/primitives';
+import { Kbd } from '@/components/ui/primitives';
+import { ProvidersSettings } from './settings-providers';
+import { InstancesSettings } from './settings-instances';
 
 /**
  * Settings (design §3.7): a section list on the left, grouped rows on the right. F0 has General, Appearance and a
@@ -139,8 +140,9 @@ export function SettingsPage({ section, onSection }: { section: string; onSectio
                     <div className="mx-auto flex max-w-4xl flex-col gap-8 px-5 pt-6 pb-12 sm:px-6">
                         {cur.id === 'general' && <General />}
                         {cur.id === 'appearance' && <Appearance />}
-                        {cur.id === 'providers' && <Providers />}
-                        {!['general', 'appearance', 'providers'].includes(cur.id) && (
+                        {cur.id === 'providers' && <ProvidersSettings />}
+                        {cur.id === 'instances' && <InstancesSettings />}
+                        {!['general', 'appearance', 'providers', 'instances'].includes(cur.id) && (
                             <Section title={cur.label}>
                                 <Row
                                     title="Coming in a later phase"
@@ -241,159 +243,6 @@ function Appearance() {
                 </div>
             </Row>
         </Section>
-    );
-}
-
-const KIND_LABEL: Record<string, string> = {
-    anthropic: 'Anthropic API',
-    openai: 'OpenAI',
-    google: 'Google',
-    zai: 'z.ai',
-    'openai-compatible': 'OpenAI-compatible',
-    'claude-subscription': 'Claude subscription',
-    mock: 'Replay (development)',
-};
-
-function Providers() {
-    const trpc = useTRPC();
-    const qc = useQueryClient();
-    const s = useQuery(trpc.settings.get.queryOptions());
-    const meta = useQuery(trpc.meta.queryOptions());
-    const save = useMutation(
-        trpc.settings.saveConnection.mutationOptions({
-            onSuccess: () => qc.invalidateQueries({ queryKey: trpc.settings.get.queryKey() }),
-        })
-    );
-    const setDefault = useMutation(
-        trpc.settings.setDefault.mutationOptions({
-            onSuccess: () => qc.invalidateQueries({ queryKey: trpc.settings.get.queryKey() }),
-        })
-    );
-    const def = s.data?.defaults.chat;
-    const hasClaude = s.data?.connections.some((c) => c.kind === 'claude-subscription');
-    const claude = useQuery({ ...trpc.claude.status.queryOptions(), enabled: !!hasClaude });
-    const refresh = useMutation(trpc.claude.refresh.mutationOptions());
-    // The first look at a Claude connection runs the probe (no API request; the reference app's status check).
-    React.useEffect(() => {
-        if (hasClaude && claude.data?.status === 'unknown' && !refresh.isPending) refresh.mutate();
-        // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [hasClaude, claude.data?.status]);
-    return (
-        <>
-            <Section
-                title="Providers and models"
-                action={
-                    !hasClaude ? (
-                        <Button
-                            size="xs"
-                            variant="outline"
-                            onClick={() =>
-                                save.mutate({
-                                    connection: {
-                                        id: 'claude',
-                                        kind: 'claude-subscription',
-                                        name: 'Claude',
-                                        enabled: true,
-                                        models: [],
-                                    },
-                                })
-                            }
-                        >
-                            Add Claude subscription
-                        </Button>
-                    ) : meta.data?.devMock && !s.data?.connections.some((c) => c.kind === 'mock') ? (
-                        <Button
-                            size="xs"
-                            variant="outline"
-                            onClick={() =>
-                                save.mutate({
-                                    connection: {
-                                        id: 'replay',
-                                        kind: 'mock',
-                                        name: 'Replay',
-                                        enabled: true,
-                                        models: [],
-                                    },
-                                })
-                            }
-                        >
-                            Add the replay model
-                        </Button>
-                    ) : null
-                }
-            >
-                {s.data?.connections.length === 0 && (
-                    <Row
-                        title="No providers yet"
-                        description="The full Add provider flow (keys, sign-in, models, test) arrives in F6."
-                    />
-                )}
-                {s.data?.connections.map((c) => (
-                    <div key={c.id} className="px-3 py-3 sm:px-4">
-                        <div className="flex items-center gap-2">
-                            <span className="text-sm font-medium">{c.name}</span>
-                            <Badge variant="outline">{KIND_LABEL[c.kind]}</Badge>
-                            {c.kind === 'claude-subscription' ? (
-                                <span className="ml-auto flex items-center gap-2 text-xs text-muted-foreground">
-                                    <span
-                                        className={cn(
-                                            'size-1.5 rounded-full',
-                                            claude.data?.status === 'ready'
-                                                ? 'bg-success'
-                                                : claude.data?.status === 'error'
-                                                  ? 'bg-destructive'
-                                                  : 'bg-warning'
-                                        )}
-                                    />
-                                    {refresh.isPending ? 'Checking provider status' : claude.data?.headline}
-                                    {claude.data?.version && <code>v{claude.data.version}</code>}
-                                    <Button size="xs" variant="ghost" onClick={() => refresh.mutate()}>
-                                        Refresh
-                                    </Button>
-                                </span>
-                            ) : (
-                                <span className="ml-auto text-xs text-muted-foreground">
-                                    {c.needsKey ? c.key.set ? <>● Key set ••••{c.key.last4}</> : '○ No key' : '● Ready'}
-                                    {c.checkedAt && ` · checked ${relTime(c.checkedAt)} ago`}
-                                </span>
-                            )}
-                        </div>
-                        {c.kind === 'claude-subscription' && claude.data?.message && (
-                            <p className="mt-1 text-xs text-muted-foreground">
-                                {claude.data.message}
-                                {claude.data.advisory && ` · ${claude.data.advisory}`}
-                            </p>
-                        )}
-                        <div className="mt-2 flex flex-wrap gap-1.5">
-                            {c.models.map((m) => {
-                                const isDef = def?.connectionId === c.id && def.model === m.id;
-                                return (
-                                    <button
-                                        key={m.id}
-                                        onClick={() =>
-                                            setDefault.mutate({
-                                                which: 'chat',
-                                                model: { connectionId: c.id, model: m.id },
-                                            })
-                                        }
-                                        className={cn(
-                                            'h-6 rounded-md border px-2 text-xs',
-                                            isDef
-                                                ? 'border-primary/40 bg-primary/8 text-foreground'
-                                                : 'text-muted-foreground hover:text-foreground'
-                                        )}
-                                        title={isDef ? 'The default chat model' : 'Make this the default chat model'}
-                                    >
-                                        {m.name || m.id}
-                                        {isDef && ' ★'}
-                                    </button>
-                                );
-                            })}
-                        </div>
-                    </div>
-                ))}
-            </Section>
-        </>
     );
 }
 
