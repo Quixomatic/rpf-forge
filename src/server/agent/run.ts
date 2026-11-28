@@ -266,7 +266,11 @@ export async function runChat(ctx: ForgeContext, body: ChatRequest): Promise<Res
     ctx.runs.set(chat.id, abort);
     ctx.bus.emit({ type: 'run', projectId: project.id, chatId: chat.id, state: 'running' });
 
+    // The run's error, kept until the end: the final persist would otherwise drop the metadata done() wrote, and an
+    // approval continuation that failed at once left an empty bubble with no reason (2026-11-28, GLM 5.3 Flash).
+    let runError = '';
     const done = (state: 'idle' | 'error', error?: string) => {
+        if (state === 'error' && error) runError = error.slice(0, 500);
         ctx.runs.delete(chat.id);
         // Keep the failure on the turn's message, so the sidebar can say Failed after the stream is gone.
         if (state === 'error' && error) {
@@ -283,13 +287,24 @@ export async function runChat(ctx: ForgeContext, body: ChatRequest): Promise<Res
     const persist = (messages: ForgeUIMessage[]) => {
         const fresh = ctx.store.chat(project.id, chat.id);
         if (!fresh) return; // deleted mid-run
+        const last = messages.at(-1);
+        if (runError && last?.role === 'assistant')
+            last.metadata = { ...(last.metadata || {}), error: runError } as ForgeMessageMeta;
         fresh.messages = messages;
         fresh.model = selection;
         // What the model's context looked like (cleared outputs, loaded tools), so the next turn sends the same prefix.
         fresh.context = req.state();
         ctx.store.saveChat(project.id, fresh);
     };
-    const startedAt = new Date().toISOString();
+    // An approval answer continues the same assistant message in a new stream (a "segment"): the message keeps the
+    // turn's first start time and sums every segment's usage (usage.jsonl gets one row per segment).
+    const prior =
+        body.message.role === 'assistant'
+            ? (chat.messages.at(-1)?.metadata as ForgeMessageMeta | undefined)
+            : undefined;
+    const startedAt = prior?.createdAt || new Date().toISOString();
+    /** Parts the message had before this segment (an empty segment adds none). */
+    const partsBefore = body.message.role === 'assistant' ? chat.messages.at(-1)?.parts.length || 0 : 0;
     // The context the next run sends, as the reference app's chip counts it: the last model call's input + output
     // (a run's input total sums every step and overstates it many times over).
     let lastContext = 0;
@@ -341,13 +356,20 @@ export async function runChat(ctx: ForgeContext, body: ChatRequest): Promise<Res
                     model: selection,
                     createdAt: startedAt,
                     finishedAt: new Date().toISOString(),
-                    usage: { ...finalUsage, context: lastContext || tokens.input + tokens.output },
+                    usage: {
+                        ...sumUsage(prior?.usage, finalUsage),
+                        context: lastContext || tokens.input + tokens.output,
+                    },
                 };
             }
             return undefined;
         },
         onStepEnd: ({ messages }) => persist(messages),
         onFinish: ({ messages }) => {
+            const tail = messages[messages.length - 1];
+            // A run that ended without adding anything and without an error would show an empty bubble: say so.
+            if (!runError && tail?.role === 'assistant' && !abort.signal.aborted && !hasContent(tail, partsBefore))
+                runError = 'The model returned an empty response. Send your message again to retry.';
             persist(messages);
             const last = messages[messages.length - 1];
             const fu = finalUsage as (Tokens & { cost: number | null }) | null;
@@ -363,10 +385,44 @@ export async function runChat(ctx: ForgeContext, body: ChatRequest): Promise<Res
                     model: selection.model,
                     ...fu,
                 });
-            if (ctx.runs.get(chat.id) === abort) done('idle');
+            if (ctx.runs.get(chat.id) === abort) done(runError ? 'error' : 'idle', runError || undefined);
         },
         onError: (e) => scrubSecrets(String((e as Error)?.message || e), [apiKey]),
     });
+}
+
+/**
+ * A message's usage after one more segment: tokens and cost added to what earlier segments of the same message
+ * recorded. Cost stays null when neither segment has a price.
+ * @param before the message's stored usage (undefined for its first segment)
+ * @param seg this segment's tokens and cost
+ * @returns the summed usage (without `context`, which is always the latest call's)
+ */
+export function sumUsage(
+    before: ForgeMessageMeta['usage'] | undefined,
+    seg: Tokens & { cost: number | null }
+): Tokens & { cost: number | null } {
+    if (!before) return { ...seg };
+    const cost = before.cost == null && seg.cost == null ? null : Number(before.cost || 0) + Number(seg.cost || 0);
+    return {
+        input: (before.input || 0) + seg.input,
+        cachedInput: (before.cachedInput || 0) + seg.cachedInput,
+        output: (before.output || 0) + seg.output,
+        reasoning: (before.reasoning || 0) + seg.reasoning,
+        cost,
+    };
+}
+
+/**
+ * Whether a segment added anything the user can see: text, reasoning or a tool call past the parts the message
+ * already had (step markers don't count).
+ * @param m the assistant message
+ * @param from how many parts it had before the segment
+ */
+export function hasContent(m: ForgeUIMessage, from: number): boolean {
+    return (m.parts as any[])
+        .slice(from)
+        .some((p) => p.type !== 'step-start' && !(p.type === 'text' && !p.text?.trim()));
 }
 
 /** What one run sends the model, before the provider package turns it into its own request body. */

@@ -14,7 +14,7 @@ import { rpfEnv } from '../agent/mcp.ts';
 import { compileEffort } from './model-catalog.ts';
 import { expandSkillsForClaude, listSkills } from '../skills.ts';
 import type { ChatSession } from './provider.ts';
-import { contextTokens, outcomeOf, readRateLimit, turnTokens, type UsageLimit } from './usage.ts';
+import { contextTokens, outcomeOf, readRateLimit, turnCost, turnTokens, type UsageLimit } from './usage.ts';
 
 /**
  * One Claude subscription turn (design §10a), the reference app's Claude adapter mapped onto Forge's timeline:
@@ -288,6 +288,9 @@ export function runClaudeTurn(
                 ...rpfEnv(),
                 FORGE_WORKSPACE_ROOTS: project.path,
                 FORGE_DEV_HEADLESS: '1',
+                // rpf's MCP instructions drop the remote-authoring workflow ("get_context first"), which contradicts
+                // Forge's own (forge-mcp serverInstructions).
+                RPFORGE_MCP_HOST: 'forge',
                 ...(browser ? { FORGE_DEV_ATTACH: browser } : {}),
             },
         };
@@ -652,7 +655,9 @@ export function runClaudeTurn(
             const outcome = outcomeOf(result, turn.limit);
             if (!outcome.usageLimited && provider.limit?.blocked) provider.setLimit(null);
             const tokens = turnTokens(result);
-            const apiEquivalent = Number((result as any).total_cost_usd || 0);
+            const costTotal = Number((result as any).total_cost_usd || 0);
+            const apiEquivalent = turnCost(costTotal, cs.costTotal);
+            cs.costTotal = costTotal;
             const usage = { ...tokens, cost: null, apiEquivalent, context: lastContext || tokens.input };
             if (outcome.state === 'failed' && outcome.error) writer.write({ type: 'error', errorText: outcome.error });
             writer.write({

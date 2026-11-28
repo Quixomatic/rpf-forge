@@ -85,13 +85,14 @@ export function readBlob(home: string, projectId: string, id: string): Buffer | 
 /**
  * The agent browser's results for the model, without the parts that repeat on every call and rarely matter: the AMB
  * channel table (a count and any channel that isn't subscribed) and successful server calls (a count; failures stay
- * whole). The UI's copy of the result keeps everything.
+ * whole). The UI's copy of the result keeps everything. rpf's dev_open / dev_act already return this shape unless
+ * verbose; an already summarized report passes through unchanged.
  */
 export function digestDev(result: any): any {
     if (!result || typeof result !== 'object' || Array.isArray(result)) return result;
     const out: any = { ...result };
-    if (out.amb && typeof out.amb === 'object') {
-        const channels: any[] = Array.isArray(out.amb.channels) ? out.amb.channels : [];
+    if (out.amb && typeof out.amb === 'object' && Array.isArray(out.amb.channels)) {
+        const channels: any[] = out.amb.channels;
         const odd = channels.filter((c) => c?.status !== 'subscribed');
         out.amb = {
             connection: out.amb.state?.connection,

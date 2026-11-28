@@ -385,7 +385,27 @@ try {
             'prompt: push through workspace_push and the push dialog; README push steps named as not for Forge',
             /workspace_push/.test(sp) && /push dialog/.test(sp) && /npm run seed/.test(sp) && /Don.t run them/.test(sp)
         );
-        ok('prompt: verify in the dev browser after changes', /dev_open/.test(sp) && /dev_screenshot/.test(sp));
+        ok('prompt: verify in the dev browser after changes', /dev_open the page with screenshot: true/.test(sp));
+        ok(
+            'prompt: text in the DOM is not proof it is visible (screenshot, or dev_inspect find)',
+            /not proof it is visible/.test(sp) && /dev_inspect find/.test(sp)
+        );
+        ok(
+            'prompt: workspace_push only when workspace_check did not run',
+            /only when you didn.t run workspace_check/.test(sp)
+        );
+        ok(
+            'prompt: where to look (layout options, header slots, grep the route)',
+            /concepts\/layouts, heading "Layout options"/.test(sp) &&
+                /primitives\/header-slots/.test(sp) &&
+                /route: '<name>'/.test(sp)
+        );
+        ok('prompt: focused reads and batched edits', /about 40 lines/.test(sp) && /edits\[\]/.test(sp));
+        ok(
+            'prompt: Claude turns load rpf tools in one ToolSearch call',
+            /one ToolSearch call/.test(systemPrompt('/p', null, guide, { claude: true })) &&
+                !/one ToolSearch call/.test(sp)
+        );
         ok(
             'prompt: the hard rules come from the skill, its CLI push steps and reference links don’t',
             /no array spread/.test(sp) && !/plan-hash/.test(sp) && !/r\.md/.test(sp) && /## Hard rules/.test(sp)

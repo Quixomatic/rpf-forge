@@ -10,6 +10,9 @@ import type { LanguageModelV4, LanguageModelV4Prompt, LanguageModelV4StreamPart 
  * - `delete <path>`: ask to delete the file (an approval row), then report;
  * - `list tools`: reply with the names of the tools this run sends (tests);
  * - `list deferred tools`: reply with the names the system prompt lists under "More tools" (tests);
+ * - `fail`: the model call fails (tests: the error reaches the turn's message);
+ * - `delete <path> then fail`: ask to delete, and fail on the call after the answer (tests: an approval continuation
+ *   that fails);
  * - anything else: list the project root, read a README if there is one, then summarize.
  */
 
@@ -52,6 +55,8 @@ interface Step {
     reasoning?: string;
     text?: string;
     calls?: { name: string; input: Record<string, unknown> }[];
+    /** The model call fails with this message (the `fail` scripts). */
+    fail?: string;
 }
 
 /**
@@ -69,6 +74,9 @@ export function nextStep(prompt: LanguageModelV4Prompt, toolNames: string[] = []
     const done = resultsSinceUser(prompt);
     const edit = /\bedit\s+(\S+)/i.exec(user);
     const del = /\bdelete\s+(\S+)/i.exec(user);
+    if (/^fail$/i.test(user)) return { fail: 'Replay model failure (scripted)' };
+    if (/\bthen fail$/i.test(user) && done.length > 0)
+        return { fail: 'Replay model failure after the answer (scripted)' };
     if (/^list tools$/i.test(user)) return { text: 'Tools: ' + toolNames.slice().sort().join(', ') };
     if (/^list deferred tools$/i.test(user)) {
         const text = system && typeof system.content === 'string' ? system.content : '';
@@ -189,6 +197,7 @@ export function mockModel(modelId: string, delayMs = Number(process.env.FORGE_MO
                 (options.tools || []).map((t: any) => t.name)
             );
             const n = ++callNo;
+            if (step.fail) throw new Error(step.fail);
             const parts: LanguageModelV4StreamPart[] = [{ type: 'stream-start', warnings: [] }];
             if (step.reasoning) {
                 parts.push({ type: 'reasoning-start', id: `r${n}` });

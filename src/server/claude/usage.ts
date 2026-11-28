@@ -26,6 +26,20 @@ export function turnTokens(result: SDKResultMessage): Tokens {
     };
 }
 
+/**
+ * One turn's API-equivalent cost. The SDK result's `total_cost_usd` adds up over a long-lived query session (the
+ * reference app's sessions too), so each turn is the difference from the session's previous result. A total below
+ * the previous one means a new Claude Code process (a reopened session counts from zero again).
+ * @param total this result's `total_cost_usd`
+ * @param previous the session's previous result total (undefined for its first turn)
+ * @returns the turn's cost in USD (never negative)
+ */
+export function turnCost(total: number, previous: number | undefined): number {
+    const t = Number(total) || 0;
+    const p = Number(previous) || 0;
+    return t >= p ? t - p : t;
+}
+
 /** Context tokens in use after a model response (the next request's size): input, cache and output. */
 export function contextTokens(usage: any): number {
     if (!usage) return 0;

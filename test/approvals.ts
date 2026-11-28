@@ -248,6 +248,92 @@ try {
         );
     }
 
+    // 7. An approval answer resumes the run on the same message: the turn keeps its start time and sums the usage of
+    //    both segments (the GLM 5.3 Flash chat showed createdAt after finishedAt and only the last segment's usage).
+    {
+        const { chatId, asst } = await pendingDelete(pid, 'e.txt');
+        const first = asst.metadata;
+        const r = await chat({ projectId: pid, chatId, message: approve(structuredClone(asst)) });
+        ok('the approved run resumes', r.status === 200 && !r.errors.length, r.errors.join(' | '));
+        const rec = (await trpc('chats.get', { projectId: pid, chatId })).data;
+        const meta = rec.messages.at(-1).metadata;
+        ok('the resumed turn keeps its first start time', meta.createdAt === first.createdAt, JSON.stringify(meta));
+        ok('createdAt is not after finishedAt', Date.parse(meta.createdAt) <= Date.parse(meta.finishedAt));
+        ok(
+            'the message sums both segments’ usage',
+            meta.usage.input > first.usage.input && meta.usage.output >= first.usage.output,
+            `${first.usage.input} → ${meta.usage.input}`
+        );
+        ok(
+            'the resumed segment added its reply',
+            rec.messages.at(-1).parts.some((p: any) => p.type === 'text' && /Deleted/.test(p.text))
+        );
+        const rows = readFileSync(join(HOME, 'projects', pid, 'usage.jsonl'), 'utf8')
+            .trim()
+            .split('\n')
+            .map((l) => JSON.parse(l))
+            .filter((u) => u.chatId === chatId);
+        ok(
+            'usage.jsonl keeps one row per segment, adding up to the message',
+            rows.length === 2 && rows[0].input + rows[1].input === meta.usage.input,
+            JSON.stringify(rows.map((u) => u.input))
+        );
+    }
+
+    // 8. A run that fails (also right after an approval answer) stores its error on the message: no empty bubble.
+    {
+        const c = (await trpc('chats.create', { projectId: pid }, true)).data;
+        const r = await chat({
+            projectId: pid,
+            chatId: c.id,
+            message: { id: `u-${c.id}`, role: 'user', parts: [{ type: 'text', text: 'fail' }] },
+        });
+        ok(
+            'a failing run streams its error',
+            r.errors.some((e) => /scripted/.test(e)),
+            r.text.slice(0, 400)
+        );
+        let rec = (await trpc('chats.get', { projectId: pid, chatId: c.id })).data;
+        const last = rec.messages.at(-1);
+        ok(
+            'the failure is stored on the turn’s message',
+            last.role === 'assistant' && /scripted/.test(last.metadata?.error || ''),
+            JSON.stringify(last)
+        );
+
+        writeFileSync(join(PROJ, 'f.txt'), 'x\n');
+        const c2 = (await trpc('chats.create', { projectId: pid }, true)).data;
+        await chat({
+            projectId: pid,
+            chatId: c2.id,
+            message: { id: `u-${c2.id}`, role: 'user', parts: [{ type: 'text', text: 'delete f.txt then fail' }] },
+        });
+        rec = (await trpc('chats.get', { projectId: pid, chatId: c2.id })).data;
+        const r2 = await chat({
+            projectId: pid,
+            chatId: c2.id,
+            message: approve(structuredClone(rec.messages.at(-1))),
+        });
+        ok(
+            'a continuation that fails streams its error',
+            r2.errors.some((e) => /after the answer/.test(e)),
+            r2.text
+        );
+        rec = (await trpc('chats.get', { projectId: pid, chatId: c2.id })).data;
+        ok(
+            'and stores it on the message',
+            /after the answer/.test(rec.messages.at(-1).metadata?.error || ''),
+            JSON.stringify(rec.messages.at(-1).metadata)
+        );
+        ok('the approved call still ran', !existsSync(join(PROJ, 'f.txt')));
+        const status = (await trpc('chats.list', { projectId: pid })).data?.find?.((x: any) => x.id === c2.id);
+        ok(
+            'the sidebar row says Failed',
+            !status || status.status === 'failed' || status.waiting === 'failed',
+            JSON.stringify(status)
+        );
+    }
+
     // 6. The Claude path: a turn's approval pending at restart (the gate lived in memory), answered after it.
     {
         const c = (await trpc('chats.create', { projectId: pid }, true)).data;

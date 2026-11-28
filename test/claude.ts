@@ -10,8 +10,8 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { startForge, type ForgeCore } from '../src/server/index.ts';
-import { makeGate } from '../src/server/claude/gate.ts';
-import { outcomeOf, readRateLimit, turnTokens } from '../src/server/claude/usage.ts';
+import { claudeTools, makeGate } from '../src/server/claude/gate.ts';
+import { outcomeOf, readRateLimit, turnCost, turnTokens } from '../src/server/claude/usage.ts';
 import { compileEffort } from '../src/server/claude/model-catalog.ts';
 import { replayRunner, subsetMatches } from '../src/server/claude/query-runner.ts';
 
@@ -175,6 +175,13 @@ try {
             (await gate('PowerShell', { command: 'git status' })).behavior === 'allow' &&
                 (await gate('PowerShell', { command: 'rpf push' })).behavior === 'deny'
         );
+        ok(
+            'tools: one shell per platform (PowerShell on Windows, Bash elsewhere)',
+            claudeTools('win32').includes('PowerShell') &&
+                !claudeTools('win32').includes('Bash') &&
+                claudeTools('linux').includes('Bash') &&
+                !claudeTools('darwin').includes('PowerShell')
+        );
         const bg: any = await gate('PowerShell', { command: 'git log', run_in_background: true });
         ok('gate: shell commands run in the foreground', bg.updatedInput.run_in_background === false);
         const push: any = await gate('mcp__rpf__workspace_push', { planHash: 'abc' });
@@ -193,6 +200,12 @@ try {
             },
         } as any);
         ok('usage: cache reads and writes count as input', t.input === 175 && t.cachedInput === 50 && t.output === 10);
+        ok(
+            'usage: a turn costs the difference from the session total; a lower total is a new process',
+            turnCost(0.5, undefined) === 0.5 &&
+                Math.abs(turnCost(0.677, 0.624) - 0.053) < 1e-9 &&
+                turnCost(0.09, 0.7) === 0.09
+        );
         const lim = readRateLimit({
             status: 'rejected',
             rateLimitType: 'seven_day_sonnet',
@@ -307,6 +320,17 @@ try {
     await waitIdle(c.id);
     rec = await trpc('chats.get', { projectId: pid, chatId: c.id });
     ok('multi-turn: four messages', rec.messages.length === 4);
+    {
+        // total_cost_usd is cumulative for the session (0.0123, then 0.03): each turn stores its own share.
+        const costs = rec.messages
+            .filter((m: any) => m.role === 'assistant')
+            .map((m: any) => m.metadata?.usage?.apiEquivalent);
+        ok(
+            'multi-turn: each turn costs its own share of the session total',
+            costs[0] === 0.0123 && Math.abs(costs[1] - 0.0177) < 1e-9,
+            JSON.stringify(costs)
+        );
+    }
 
     // tool_allowed: a read-only command and a write, recorded in the ledger.
     use('tool_allowed');

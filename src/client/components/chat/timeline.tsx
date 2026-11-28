@@ -274,10 +274,19 @@ function AssistantMessage({
                 <AssistantMessageMeta className="mt-0.5" at={meta.at} text={meta.text} status={status} alwaysVisible />
             </div>
         ) : null;
+    // A stored failure on a turn with no reply text (the live stream's error box is gone after a reload): say why,
+    // instead of an empty bubble with only a Failed badge.
+    const storedError =
+        terminal && status === 'failed' && !replyText.trim() ? (
+            <div className="mx-1 mb-1 rounded-lg border border-destructive/30 bg-destructive/8 px-3 py-2 text-sm text-destructive-foreground">
+                {m.metadata?.error}
+            </div>
+        ) : null;
     if (!hidden)
         return (
             <div className="flex flex-col pb-4" data-timeline-message={m.id}>
                 {list.map(render)}
+                {storedError}
                 {trailingMeta}
             </div>
         );
@@ -295,6 +304,7 @@ function AssistantMessage({
                 {list.filter((_, i) => open || !hidden.has(i)).map(render)}
                 {/* A push plan stays in view under a folded turn (as the reference UI's proposed-plan card does). */}
                 {!open && planPart && <PlanCard part={planPart} />}
+                {storedError}
                 {trailingMeta}
             </div>
         </div>

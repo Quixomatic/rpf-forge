@@ -187,12 +187,12 @@ def result(n=1, cost=0.0123, **kw):
 
 EXIT = {'type': 'runtime_exit', 'status': 'success'}
 
-# Forge's tool list for Claude (built-ins that apply, both shells) and the rpf tools left out of it while Safe.
+# Forge's tool list for Claude (built-ins that apply; the one shell depends on the platform, so it isn't listed) and the rpf tools left out of it while Safe.
 OPEN_RPF = {
     'type': 'query.open',
     'options': {
         **OPEN['options'],
-        'tools': ['Read', 'Write', 'Edit', 'Glob', 'Grep', 'Bash', 'PowerShell', 'TodoWrite', 'AskUserQuestion', 'ToolSearch', 'WaitForMcpServers'],
+        'tools': {'$includes': ['Read', 'Write', 'Edit', 'Glob', 'Grep', 'TodoWrite', 'AskUserQuestion', 'ToolSearch', 'WaitForMcpServers']},
         'disallowedTools': {'$includes': ['WebFetch', 'mcp__rpf__switch_app', 'mcp__rpf__create_component']},
     },
 }
@@ -249,7 +249,8 @@ SCENARIOS = {
         result(1),
         prompt(2, 'Second question'),
         *text_message('msg_m2', 'And this is the second answer, same session.'),
-        result(2),
+        # The SDK's total_cost_usd is cumulative for the session: the second turn cost 0.03 - 0.0123.
+        result(2, cost=0.03),
         EXIT,
     ],
     # A read-only command and a file write: both pass the gate without asking; the write lands in the ledger.

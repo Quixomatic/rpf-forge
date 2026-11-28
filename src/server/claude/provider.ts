@@ -67,6 +67,8 @@ export interface ChatSession {
     idle?: ReturnType<typeof setTimeout>;
     /** The Safety switches the session's tool list was built for (a change reopens the session). */
     safetyKey?: string;
+    /** The last result's `total_cost_usd`: the SDK reports it cumulative for the session (turn cost = the difference). */
+    costTotal?: number;
 }
 
 const PROBE_TTL_MS = 5 * 60_000;

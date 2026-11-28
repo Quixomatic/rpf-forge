@@ -17,24 +17,31 @@ export const RPF_SERVER = 'rpf';
 export const FORGE_SERVER = 'forge';
 
 /**
- * The Claude Code built-in tools a Forge turn offers (the SDK's `tools` list): files, the shell (Bash, or PowerShell on
- * Windows; Claude Code offers whichever the machine has), todos, questions, and the tool search that loads MCP tools.
- * Everything else (web access, subagents, notebooks, background tasks, plan mode, worktrees, schedules, skills) doesn't
- * apply in Forge, so the model never sees it instead of being refused after the call.
+ * The Claude Code built-in tools a Forge turn offers (the SDK's `tools` list): files, ONE shell, todos, questions, and the
+ * tool search that loads MCP tools. Everything else (web access, subagents, notebooks, background tasks, plan mode,
+ * worktrees, schedules, skills) doesn't apply in Forge, so the model never sees it instead of being refused after the
+ * call. Only the platform's shell is offered (PowerShell on Windows, Bash elsewhere): each definition is 1-2k tokens
+ * of the fixed prefix on every request, and two shells invite the model to mix their syntax.
+ * @param platform the OS (process.platform)
+ * @returns the tool names
  */
-export const CLAUDE_TOOLS = [
-    'Read',
-    'Write',
-    'Edit',
-    'Glob',
-    'Grep',
-    'Bash',
-    'PowerShell',
-    'TodoWrite',
-    'AskUserQuestion',
-    'ToolSearch',
-    'WaitForMcpServers',
-];
+export function claudeTools(platform: NodeJS.Platform = process.platform): string[] {
+    return [
+        'Read',
+        'Write',
+        'Edit',
+        'Glob',
+        'Grep',
+        platform === 'win32' ? 'PowerShell' : 'Bash',
+        'TodoWrite',
+        'AskUserQuestion',
+        'ToolSearch',
+        'WaitForMcpServers',
+    ];
+}
+
+/** The tool list for this machine. */
+export const CLAUDE_TOOLS = claudeTools();
 
 /** Kept as a second fence in case a Claude Code version adds them to the list anyway (egress, subagents, notebooks). */
 export const DISALLOWED_TOOLS = ['WebFetch', 'WebSearch', 'Task', 'Agent', 'NotebookEdit', 'KillShell', 'BashOutput'];
