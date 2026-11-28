@@ -107,7 +107,15 @@ try {
         names.includes('read_file') && names.includes('edit_file') && names.includes('ask')
     );
     ok('switch_app never offered', !names.includes('switch_app'));
-    ok('remote write tools hidden when Safe', !names.includes('create_component') && !names.includes('apply_spec'));
+    const deferredSafe = (await say(pid, c.id, 'list deferred tools')).replace(/^Deferred: /, '').split(', ');
+    ok(
+        'remote write tools hidden when Safe (not sent, not listed)',
+        !names.includes('create_component') && !deferredSafe.includes('create_component')
+    );
+    ok(
+        'rarely used tools deferred: listed under More tools, not sent',
+        deferredSafe.includes('workspace_pull') && !names.includes('workspace_pull') && names.includes('load_tools')
+    );
     ok('workspace_push offered (dry runs only)', names.includes('workspace_push'));
 
     await trpc(
@@ -115,9 +123,9 @@ try {
         { projectId: pid, chatId: c.id, safety: { remoteWrites: true, browserWrites: false } },
         true
     );
-    const wide = (await say(pid, c.id, 'list tools')).replace(/^Tools: /, '').split(', ');
+    const wide = (await say(pid, c.id, 'list deferred tools')).replace(/^Deferred: /, '').split(', ');
     ok(
-        'remote write tools appear with Remote writes',
+        'remote write tools appear with Remote writes (listed, loaded on demand)',
         wide.includes('create_component') && wide.includes('apply_spec')
     );
     ok('switch_app still never offered', !wide.includes('switch_app'));

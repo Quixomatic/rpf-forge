@@ -124,6 +124,7 @@ try {
             safety: { remoteWrites: false, browserWrites: false },
             allowPrefixes: ['npm test'],
             mcpReadOnly: (n) => (n === 'create_component' ? false : true),
+            mcpPinned: (n) => n.startsWith('workspace_'),
             ask: async (r) => {
                 asked.push(r.kind);
                 return { approved: true };
@@ -164,6 +165,18 @@ try {
             'gate: rpf tools get the workspace pinned',
             pinned.behavior === 'allow' && pinned.updatedInput.workspace === PROJ
         );
+        const docs: any = await gate('mcp__rpf__search_docs', { query: 'subheader' });
+        ok(
+            'gate: rpf tools without a workspace argument get none (their schema rejects extra fields)',
+            docs.behavior === 'allow' && !('workspace' in docs.updatedInput)
+        );
+        ok(
+            'gate: PowerShell follows the command rules like Bash',
+            (await gate('PowerShell', { command: 'git status' })).behavior === 'allow' &&
+                (await gate('PowerShell', { command: 'rpf push' })).behavior === 'deny'
+        );
+        const bg: any = await gate('PowerShell', { command: 'git log', run_in_background: true });
+        ok('gate: shell commands run in the foreground', bg.updatedInput.run_in_background === false);
         const push: any = await gate('mcp__rpf__workspace_push', { planHash: 'abc' });
         ok('gate: a real workspace_push is refused', push.behavior === 'deny');
         const dry: any = await gate('mcp__rpf__workspace_push', {});
@@ -318,6 +331,36 @@ try {
     ok('allowed: ledger has before and after', d.old === '# Demo\n' && d.new.includes('Updated by Claude'));
     const undo = await trpc('edits.undo', { projectId: pid, chatId: c.id, editId: wout?.output.editId }, true);
     ok('allowed: undo restores the file', undo.ok && readFileSync(join(PROJ, 'README.md'), 'utf8') === '# Demo\n');
+
+    // rpf_tools: rpf's lookups run with exactly the model's input (no `workspace` added), workspace tools get the
+    // project pinned, and the tools that don't apply are left out of Claude's list. The definitions stand in for
+    // `rpf mcp`'s list (this test has no profile): the same names, effect classes and `workspace` arguments.
+    const realDefs = srv.ctx.mcp.definitions.bind(srv.ctx.mcp);
+    srv.ctx.mcp.definitions = async () => [
+        { name: 'search_docs', readOnly: true, effect: 'read', pinned: false },
+        { name: 'read_doc', readOnly: true, effect: 'read', pinned: false },
+        { name: 'lookup_api', readOnly: true, effect: 'read', pinned: false },
+        { name: 'workspace_status', readOnly: true, effect: 'read', pinned: true },
+        { name: 'create_component', readOnly: false, effect: 'remote-write', pinned: false },
+        { name: 'switch_app', readOnly: false, effect: 'never', pinned: false },
+    ];
+    use('rpf_tools');
+    c = await trpc('chats.create', { projectId: pid }, true);
+    await trpc('chats.setModel', { projectId: pid, chatId: c.id, model: sel }, true);
+    r = await send(pid, c.id, 'Look up the subheader docs');
+    const rpfRows = r.chunks.filter((x) => x.type === 'tool-input-available').map((x) => x.toolName);
+    ok(
+        'rpf tools: search_docs, read_doc, lookup_api and workspace_status run under their own names',
+        rpfRows.join(',') === 'search_docs,read_doc,lookup_api,workspace_status',
+        rpfRows.join(',')
+    );
+    ok(
+        'rpf tools: none failed (the replay checked each one ran with exactly the expected input)',
+        !r.chunks.some((x) => x.type === 'tool-output-error' || x.type === 'error'),
+        JSON.stringify(r.chunks.filter((x) => x.type === 'tool-output-error' || x.type === 'error')).slice(0, 300)
+    );
+    await waitIdle(c.id);
+    srv.ctx.mcp.definitions = realDefs;
 
     // tool_denied: the composer declines while the stream is open; rpf push is refused by the gate.
     use('tool_denied');

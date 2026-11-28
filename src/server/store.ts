@@ -22,7 +22,10 @@ export interface ForgeMessageMeta {
         cost?: number | null;
         /** Claude subscription: the SDK's API-equivalent cost (not money spent). */
         apiEquivalent?: number;
-        /** Claude subscription: context tokens in use after the turn. */
+        /**
+         * Context tokens in use after the run: the last model call's input + output (what the next run starts from;
+         * the context chip shows it and compaction checks it). Claude subscription turns report it from the SDK.
+         */
         context?: number;
     };
     /** 'claude' for Claude subscription turns (their approvals are answered through chats.answerSdk). */
@@ -53,6 +56,14 @@ export interface Compaction {
 
 export type ForgeUIMessage = UIMessage<ForgeMessageMeta>;
 
+/** What the model's context held after the last run, kept so the next run sends the same request prefix. */
+export interface ChatContextState {
+    /** Tool calls whose outputs were cleared from the model's context (stubs with a read_output id). */
+    cleared?: string[];
+    /** Deferred tools loaded with load_tools. */
+    tools?: string[];
+}
+
 export interface ChatRecord {
     format: 1;
     id: string;
@@ -69,6 +80,8 @@ export interface ChatRecord {
     sdkSessionId?: string;
     /** Compactions, oldest first (the model sees the latest summary and the messages after its `upTo`). */
     compactions?: Compaction[];
+    /** BYOK runs: cleared outputs and loaded tools (absent = none). */
+    context?: ChatContextState;
     messages: ForgeUIMessage[];
 }
 

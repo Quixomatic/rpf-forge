@@ -40,6 +40,25 @@ export interface Safety {
     browserWrites: boolean;
 }
 
+/** One rpf tool as the Claude path's gate sees it. */
+export interface McpToolInfo {
+    name: string;
+    readOnly: boolean;
+    effect: McpEffect;
+    /** The tool takes a `workspace` argument (Forge pins it to the project; other tools reject the extra field). */
+    pinned: boolean;
+}
+
+/**
+ * The environment entries rpf's MCP child needs from Forge's own: its home, key source and an env-mode instance
+ * (`RPFORGE_*`, `RP_*`). Claude Code starts its MCP children from its cleaned environment, which drops them.
+ */
+export function rpfEnv(source: NodeJS.ProcessEnv = process.env): Record<string, string> {
+    const out: Record<string, string> = {};
+    for (const [k, v] of Object.entries(source)) if (typeof v === 'string' && /^(RPFORGE_|RP_)/.test(k)) out[k] = v;
+    return out;
+}
+
 interface Entry {
     client: Awaited<ReturnType<typeof createMCPClient>>;
     defs: { name: string; description?: string; inputSchema: any; annotations?: { readOnlyHint?: boolean } }[];
@@ -61,6 +80,37 @@ export function readBlob(home: string, projectId: string, id: string): Buffer | 
     if (!/^[0-9a-f]{64}\.(png|jpg)$/.test(id)) return null;
     const f = join(projectDir(home, projectId), 'blobs', id);
     return existsSync(f) ? readFileSync(f) : null;
+}
+
+/**
+ * The agent browser's results for the model, without the parts that repeat on every call and rarely matter: the AMB
+ * channel table (a count and any channel that isn't subscribed) and successful server calls (a count; failures stay
+ * whole). The UI's copy of the result keeps everything.
+ */
+export function digestDev(result: any): any {
+    if (!result || typeof result !== 'object' || Array.isArray(result)) return result;
+    const out: any = { ...result };
+    if (out.amb && typeof out.amb === 'object') {
+        const channels: any[] = Array.isArray(out.amb.channels) ? out.amb.channels : [];
+        const odd = channels.filter((c) => c?.status !== 'subscribed');
+        out.amb = {
+            connection: out.amb.state?.connection,
+            channels: channels.length,
+            ...(odd.length ? { notSubscribed: odd.map((c) => ({ channel: c.channel, status: c.status })) } : {}),
+        };
+    }
+    if (Array.isArray(out.serverLog)) {
+        const failed = out.serverLog.filter((e: any) => !(Number(e?.status) >= 200 && Number(e?.status) < 400));
+        const kinds: Record<string, number> = {};
+        for (const e of out.serverLog) kinds[e?.kind || 'call'] = (kinds[e?.kind || 'call'] || 0) + 1;
+        out.serverLog = {
+            calls: out.serverLog.length,
+            ok: out.serverLog.length - failed.length,
+            kinds,
+            ...(failed.length ? { failed } : {}),
+        };
+    }
+    return out;
 }
 
 /** The longest text result handed to the model (F5 replaces this with stored full output + head/tail digest). */
@@ -108,6 +158,27 @@ export class McpManager {
         const client = await createMCPClient({ transport });
         const listed = await client.listTools();
         return { client, defs: listed.tools as Entry['defs'] };
+    }
+
+    /**
+     * The rpf tools as Forge classifies them, for the Claude subscription path (Claude Code runs its own `rpf mcp`
+     * child; this list comes from Forge's, which is the same CLI entry and so lists the same tools): each tool's
+     * effect class and whether it takes the `workspace` argument Forge pins.
+     * @returns null when rpf's MCP server can't start (no profile)
+     */
+    async definitions(projectId: string): Promise<McpToolInfo[] | null> {
+        let e: Entry;
+        try {
+            e = await this.entry(projectId);
+        } catch {
+            return null;
+        }
+        return e.defs.map((d) => ({
+            name: d.name,
+            readOnly: d.annotations?.readOnlyHint !== false,
+            effect: classifyMcpTool(d.name, d.annotations?.readOnlyHint !== false),
+            pinned: !!d.inputSchema?.properties?.workspace,
+        }));
     }
 
     /**
@@ -159,9 +230,11 @@ export class McpManager {
                         args.dryRun = true;
                     }
                     const r: any = await e.client.callTool({ name: d.name, arguments: args });
+                    // The agent browser may have moved: the Preview's "Open <route>" chip follows it.
+                    if (d.name.startsWith('dev_')) this.ctx.bus.emit({ type: 'agent', projectId, running: true });
                     return this.convert(projectId, r);
                 },
-                toModelOutput: ({ output }: { output: any }) => this.forModel(projectId, output),
+                toModelOutput: ({ output }: { output: any }) => this.forModel(projectId, output, d.name),
             });
         }
         return { tools: out };
@@ -190,9 +263,10 @@ export class McpManager {
         };
     }
 
-    /** What the model sees: the result text (trimmed) plus the screenshots as images. */
-    private forModel(projectId: string, output: any) {
-        const body = output?.result !== undefined ? JSON.stringify(output.result) : output?.text || output?.error || '';
+    /** What the model sees: the result text (trimmed, dev tools digested) plus the screenshots as images. */
+    private forModel(projectId: string, output: any, name = '') {
+        const result = name.startsWith('dev_') ? digestDev(output?.result) : output?.result;
+        const body = result !== undefined ? JSON.stringify(result) : output?.text || output?.error || '';
         const trimmed =
             body.length > MAX_TEXT
                 ? body.slice(0, MAX_TEXT) + `\n… (${body.length - MAX_TEXT} more characters trimmed)`

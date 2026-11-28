@@ -9,7 +9,8 @@ import { lineStat } from '../agent/file-tools.ts';
 import { resolveInRoot } from '../agent/sandbox.ts';
 import { systemPrompt } from '../agent/prompt.ts';
 import { recordUsage } from '../usage.ts';
-import { DISALLOWED_TOOLS, RPF_SERVER, WRITE_TOOLS, makeGate, uiTool } from './gate.ts';
+import { CLAUDE_TOOLS, DISALLOWED_TOOLS, RPF_SERVER, WRITE_TOOLS, makeGate, uiTool } from './gate.ts';
+import { rpfEnv } from '../agent/mcp.ts';
 import { compileEffort } from './model-catalog.ts';
 import type { ChatSession } from './provider.ts';
 import { contextTokens, outcomeOf, readRateLimit, turnTokens, type UsageLimit } from './usage.ts';
@@ -138,18 +139,39 @@ export function runClaudeTurn(
     };
 
     /** Opens (or reuses) the chat's query session. */
-    const sessionFor = (): ChatSession => {
+    const sessionFor = async (): Promise<ChatSession> => {
+        const safety = chat.safety || { remoteWrites: false, browserWrites: false };
+        // The tool list is fixed for a session (it is part of the cached prefix): a Safety change reopens the session,
+        // resuming the same conversation.
+        const safetyKey = `${safety.remoteWrites ? 1 : 0}${safety.browserWrites ? 1 : 0}`;
         const open = provider.sessions.get(chat.id);
-        if (open) return open;
+        if (open && open.safetyKey === safetyKey) return open;
+        if (open) provider.closeSession(chat.id);
+        // rpf's tools as Forge classifies them (the same CLI entry Claude Code starts below lists the same tools).
+        const defs = await ctx.mcp.definitions(project.id);
+        const info = new Map((defs || []).map((d) => [d.name, d]));
+        // rpf tools that don't apply in this chat are left out of Claude's list rather than refused after the call.
+        const hidden = (defs || [])
+            .filter((d) => d.effect === 'never' || (d.effect === 'remote-write' && !safety.remoteWrites))
+            .map((d) => `mcp__${RPF_SERVER}__${d.name}`);
+        const browser = await ctx.browsers.endpoint(project.id).catch(() => '');
         const resume = (chat as any).sdkSessionId as string | undefined;
         const sessionId = resume || randomUUID();
-        const cs: ChatSession = { chatId: chat.id, session: null as any, messages: null as any, sessionId, turn: null };
+        const cs: ChatSession = {
+            chatId: chat.id,
+            session: null as any,
+            messages: null as any,
+            sessionId,
+            turn: null,
+            safetyKey,
+        };
         const gate = makeGate({
             root: project.path,
             hosts,
-            safety: chat.safety || { remoteWrites: false, browserWrites: false },
+            safety,
             allowPrefixes: chat.allowPrefixes || [],
-            mcpReadOnly: () => undefined,
+            mcpReadOnly: (name) => info.get(name)?.readOnly,
+            mcpPinned: (name) => !!info.get(name)?.pinned,
             ask: (req) => askUser(cs, req),
             remember: (prefix) => {
                 const c = ctx.store.chat(project.id, chat.id);
@@ -160,7 +182,7 @@ export function runClaudeTurn(
             },
         });
         const effort = compileEffort(selection.model, selection.effort);
-        const mcp = rpfServer();
+        const mcp = rpfServer(browser);
         cs.session = provider.runner().open({
             cwd: project.path,
             model: selection.model,
@@ -169,15 +191,16 @@ export function runClaudeTurn(
             systemPrompt: {
                 type: 'preset',
                 preset: 'claude_code',
-                append: systemPrompt(project.path, facts, ctx.core.agentGuide()),
+                // Fixed for the session (part of Claude Code's cached prefix): no per-turn text goes in.
+                append: systemPrompt(project.path, facts, ctx.core.agentGuide(), { claude: true }),
             },
-            tools: { type: 'preset', preset: 'claude_code' },
+            tools: CLAUDE_TOOLS,
             settingSources: [],
             strictMcpConfig: true,
             mcpServers: mcp ? { [RPF_SERVER]: mcp } : {},
             permissionMode: 'default',
             includePartialMessages: true,
-            disallowedTools: DISALLOWED_TOOLS,
+            disallowedTools: [...DISALLOWED_TOOLS, ...hidden],
             thinking: { type: 'adaptive', display: 'summarized' } as any,
             settings: { showThinkingSummaries: true } as any,
             ...(conn.binaryPath ? { pathToClaudeCodeExecutable: conn.binaryPath } : {}),
@@ -203,8 +226,12 @@ export function runClaudeTurn(
         return cs;
     };
 
-    /** rpf's MCP server for Claude Code (stdio, the project pinned), or null without a profile. */
-    const rpfServer = () => {
+    /**
+     * rpf's MCP server for Claude Code (stdio, the project pinned, attached to the project's agent browser like the
+     * BYOK runs' child), or null without a profile.
+     * @param browser the agent browser's DevTools endpoint ('' when it couldn't start)
+     */
+    const rpfServer = (browser: string) => {
         const profile = ctx.core.profileFor ? ctx.core.profileFor(project.path) : '';
         if (!profile && !process.env.RP_INSTANCE) return null;
         const cmd = ctx.core.mcpCommand();
@@ -212,7 +239,12 @@ export function runClaudeTurn(
             type: 'stdio',
             command: cmd.command,
             args: [...cmd.args, ...(profile ? ['--profile', profile] : [])],
-            env: { FORGE_WORKSPACE_ROOTS: project.path, FORGE_DEV_HEADLESS: '1' },
+            env: {
+                ...rpfEnv(),
+                FORGE_WORKSPACE_ROOTS: project.path,
+                FORGE_DEV_HEADLESS: '1',
+                ...(browser ? { FORGE_DEV_ATTACH: browser } : {}),
+            },
         };
     };
 
@@ -317,7 +349,7 @@ export function runClaudeTurn(
         originalMessages: chat.messages,
         generateId: () => randomUUID(),
         execute: async ({ writer }) => {
-            const cs = sessionFor();
+            const cs = await sessionFor();
             if (cs.idle) clearTimeout(cs.idle);
             const turn: TurnState = {
                 writer,
@@ -425,6 +457,9 @@ export function runClaudeTurn(
                             if (block.type !== 'tool_result') continue;
                             const t = turn.tools.get(block.tool_use_id);
                             if (!t || t.name === 'ask') continue;
+                            // The agent browser may have moved: the Preview's "Open <route>" chip follows it.
+                            if (t.name.startsWith('dev_'))
+                                ctx.bus.emit({ type: 'agent', projectId: project.id, running: true });
                             if (turn.declined.has(block.tool_use_id)) {
                                 writer.write({ type: 'tool-output-denied', toolCallId: block.tool_use_id });
                                 continue;

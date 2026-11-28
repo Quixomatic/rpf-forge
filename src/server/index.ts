@@ -52,6 +52,8 @@ export interface ForgeServer {
     enterUrl: string;
     /** The project opened on start, if any. */
     projectId?: string;
+    /** The server context, for in-process tests and tooling (the context budget replay); never sent anywhere. */
+    ctx: ForgeContext;
     close(): Promise<void>;
 }
 
@@ -153,6 +155,7 @@ export async function startForge(o: ForgeOptions): Promise<ForgeServer> {
         url,
         enterUrl: `${url}/__forge/enter?k=${keys.run}&to=${encodeURIComponent(to)}`,
         projectId,
+        ctx,
         async close() {
             for (const a of ctx.runs.values()) a.abort();
             ctx.claude.closeAll();

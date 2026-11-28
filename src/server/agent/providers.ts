@@ -28,26 +28,39 @@ export const BUILTIN_MODELS: Partial<Record<Connection['kind'], ModelInfo[]>> = 
     mock: [{ id: 'replay', name: 'Replay (development)', context: 100_000 }],
 };
 
+/** A built-in model's info (context window, vision), when the connection's own list doesn't have it. */
+export function modelInfo(kind: Connection['kind'], modelId: string): ModelInfo | undefined {
+    return BUILTIN_MODELS[kind]?.find((m) => m.id === modelId);
+}
+
 /**
  * The AI SDK language model for one connection and model id.
  * @param c the connection (kind, base URL, headers)
  * @param modelId the provider's model id
  * @param apiKey the key from the credential store ('' for kinds without one)
+ * @param fetch a fetch override (the context budget replay captures request bodies with it; never set in a run)
  * @throws for the Claude subscription kind (its turns run through the Agent SDK, F5b) and unknown kinds
  */
-export function languageModel(c: Connection, modelId: string, apiKey: string): LanguageModel {
+export function languageModel(
+    c: Connection,
+    modelId: string,
+    apiKey: string,
+    fetch?: typeof globalThis.fetch
+): LanguageModel {
     switch (c.kind) {
         case 'anthropic':
-            return createAnthropic({ apiKey })(modelId);
+            return createAnthropic({ apiKey, fetch })(modelId);
         case 'openai':
-            return createOpenAI({ apiKey, ...(c.baseURL ? { baseURL: c.baseURL } : {}) })(modelId);
+            return createOpenAI({ apiKey, fetch, ...(c.baseURL ? { baseURL: c.baseURL } : {}) })(modelId);
         case 'google':
-            return createGoogle({ apiKey })(modelId);
+            return createGoogle({ apiKey, fetch })(modelId);
         case 'zai':
-            return createZai({ apiKey, baseURL: c.baseURL || ZAI_BASE_URLS.general })(modelId);
+            return createZai({ apiKey, fetch, baseURL: c.baseURL || ZAI_BASE_URLS.general })(modelId);
         case 'openai-compatible':
             if (!c.baseURL) throw new Error(`${c.name} has no base URL`);
-            return createOpenAICompatible({ name: c.id, baseURL: c.baseURL, apiKey, headers: c.headers })(modelId);
+            return createOpenAICompatible({ name: c.id, baseURL: c.baseURL, apiKey, headers: c.headers, fetch })(
+                modelId
+            );
         case 'mock':
             return mockModel(modelId);
         case 'claude-subscription':

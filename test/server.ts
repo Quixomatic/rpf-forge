@@ -314,6 +314,13 @@ try {
         const editPart = rec.messages[1].parts.find((p: any) => p.type === 'tool-edit_file');
         const editId = editPart?.output?.editId;
         ok('edit result carries its editId', typeof editId === 'string');
+        // The context chip's number: the last model call (input + output), not the run's sum over its three steps.
+        const runUsage = rec.messages[1].metadata?.usage;
+        ok(
+            'usage: context is the last call, smaller than the run total',
+            runUsage?.context > 0 && runUsage.context < runUsage.input + runUsage.output,
+            JSON.stringify(runUsage)
+        );
         const ed = await trpc('edits.diff', { projectId: pid, editId });
         ok(
             'edit diff has before and after',

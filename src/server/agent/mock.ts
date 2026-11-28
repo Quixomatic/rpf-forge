@@ -8,7 +8,8 @@ import type { LanguageModelV4, LanguageModelV4Prompt, LanguageModelV4StreamPart 
  * Scripts, chosen from the last user message:
  * - `edit <path>`: read the file, then replace its first line with itself plus a marker comment, then report;
  * - `delete <path>`: ask to delete the file (an approval row), then report;
- * - `list tools`: reply with the names of the tools this run offers (tests);
+ * - `list tools`: reply with the names of the tools this run sends (tests);
+ * - `list deferred tools`: reply with the names the system prompt lists under "More tools" (tests);
  * - anything else: list the project root, read a README if there is one, then summarize.
  */
 
@@ -69,6 +70,12 @@ export function nextStep(prompt: LanguageModelV4Prompt, toolNames: string[] = []
     const edit = /\bedit\s+(\S+)/i.exec(user);
     const del = /\bdelete\s+(\S+)/i.exec(user);
     if (/^list tools$/i.test(user)) return { text: 'Tools: ' + toolNames.slice().sort().join(', ') };
+    if (/^list deferred tools$/i.test(user)) {
+        const text = system && typeof system.content === 'string' ? system.content : '';
+        const more = text.split('# More tools')[1] || '';
+        const names = [...more.matchAll(/^- ([a-z_]+):/gm)].map((m) => m[1]!);
+        return { text: 'Deferred: ' + names.sort().join(', ') };
+    }
     const run = /^run (.+)$/i.exec(user);
     if (run) {
         if (done.length === 0) return { calls: [{ name: 'shell', input: { command: run[1]! } }] };
@@ -99,7 +106,9 @@ export function nextStep(prompt: LanguageModelV4Prompt, toolNames: string[] = []
                 calls: [{ name: 'read_file', input: { path } }],
             };
         if (done.length === 1) {
-            const content = String(done[0]!.output?.content ?? '');
+            // read_file reaches the model as text: a header line, then the file.
+            const o = done[0]!.output;
+            const content = typeof o === 'string' ? o.split('\n').slice(1).join('\n') : String(o?.content ?? '');
             const first = content.split('\n')[0] ?? '';
             if (!first) return { text: `${path} is empty or missing, so there is nothing to edit.` };
             return {

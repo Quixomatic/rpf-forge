@@ -1,6 +1,15 @@
 import * as React from 'react';
+import { useQuery } from '@tanstack/react-query';
 import { SettingsLink } from '@/lib/settings-nav';
-import { CircleAlertIcon, ExternalLinkIcon, MonitorIcon, RotateCwIcon } from 'lucide-react';
+import { useTRPC } from '@/lib/trpc';
+import {
+    CircleAlertIcon,
+    ExternalLinkIcon,
+    MonitorIcon,
+    MousePointerClickIcon,
+    RotateCwIcon,
+    XIcon,
+} from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { Empty } from './empty';
 import { Button } from './ui/button';
@@ -16,17 +25,51 @@ export interface DevInfo {
 }
 
 /**
+ * Where the agent's browser is, as a path on the same dev server the Preview frames, with a short label: the page's
+ * route ("/pipeline") or "Home". Null when the agent is elsewhere (another server, nothing open yet).
+ * @param agentUrl the agent browser's page URL
+ * @param devUrl the dev server's URL
+ */
+export function agentPlace(
+    agentUrl: string | undefined,
+    devUrl: string | undefined
+): { path: string; label: string } | null {
+    if (!agentUrl || !devUrl) return null;
+    let a: URL;
+    let d: URL;
+    try {
+        a = new URL(agentUrl);
+        d = new URL(devUrl);
+    } catch {
+        return null;
+    }
+    // The agent browser goes through 127.0.0.1 or localhost; either names the same dev server on that port.
+    if (a.port !== d.port || !/^(127\.0\.0\.1|localhost)$/.test(a.hostname)) return null;
+    if (!a.pathname.startsWith('/x/')) return null;
+    const page = /\/params\/(?:.*\/)?page-id\/([^/]+)/.exec(a.pathname)?.[1];
+    return { path: a.pathname + a.search, label: page ? `/${decodeURIComponent(page)}` : 'Home' };
+}
+
+/**
  * The Preview tab (design §3.4, decision 6): the project's portal from its dev server, in an iframe, as the user (a
  * normal, write-capable session). The route box and width presets drive the frame; every navigation goes through the
  * dev server's enter link with `to=`, which also sets its run cookie, so the frame never shows a key prompt.
  */
-export function Preview({ dev, onRestart }: { dev?: DevInfo; onRestart: () => void }) {
+export function Preview({ projectId, dev, onRestart }: { projectId: string; dev?: DevInfo; onRestart: () => void }) {
+    const trpc = useTRPC();
     const [width, setWidth] = React.useState<number | null>(null);
     const [nonce, setNonce] = React.useState(0);
     const [route, setRoute] = React.useState('');
     const [typed, setTyped] = React.useState('');
     const live = dev && (dev.state === 'running' || dev.state === 'attached') && dev.enterUrl;
     const src = live ? `${dev!.enterUrl}${route ? `&to=${encodeURIComponent(route)}` : ''}` : '';
+    // The agent works in its own browser; when that is another page of this portal, offer to follow it (as the
+    // reference app reveals an agent's browser rather than moving the user's). Dismissed per agent page.
+    const agent = useQuery(trpc.agent.info.queryOptions({ projectId }));
+    const place = live ? agentPlace(agent.data?.url, dev!.url) : null;
+    const [dismissed, setDismissed] = React.useState('');
+    const follow =
+        place && place.path !== route && place.path !== dismissed && !(place.label === 'Home' && !route) ? place : null;
     return (
         <div className="flex h-full flex-col">
             <div className="flex h-9 shrink-0 items-center gap-1 border-b px-2">
@@ -79,6 +122,31 @@ export function Preview({ dev, onRestart }: { dev?: DevInfo; onRestart: () => vo
                 </Tip>
             </div>
             <div className="relative min-h-0 flex-1 overflow-auto bg-muted">
+                {follow && (
+                    <div className="absolute top-2 left-1/2 z-10 flex -translate-x-1/2 items-center gap-0.5 rounded-full border bg-popover/90 py-0.5 pr-0.5 pl-2.5 text-xs shadow-md backdrop-blur-md">
+                        <MousePointerClickIcon className="size-3 text-icon-muted" />
+                        <span className="ml-1 text-muted-foreground">Agent is on</span>
+                        <button
+                            onClick={() => {
+                                setRoute(follow.path);
+                                setTyped(follow.path);
+                                setNonce(nonce + 1);
+                            }}
+                            className="ml-0.5 rounded-full px-1.5 py-0.5 font-medium text-foreground hover:bg-accent"
+                        >
+                            Open {follow.label}
+                        </button>
+                        <Tip label="Dismiss">
+                            <button
+                                onClick={() => setDismissed(follow.path)}
+                                aria-label="Dismiss"
+                                className="inline-flex size-5 items-center justify-center rounded-full text-icon-muted hover:bg-accent hover:text-foreground"
+                            >
+                                <XIcon className="size-3" />
+                            </button>
+                        </Tip>
+                    </div>
+                )}
                 {live ? (
                     <iframe
                         key={nonce}

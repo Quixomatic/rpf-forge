@@ -11,9 +11,18 @@ import { tool } from 'ai';
 import { z } from 'zod';
 import { Ledger, sha } from '../src/server/ledger.ts';
 import {
+    NO_VISION_NOTE,
     TRIM_CHARS,
+    applyCleared,
     compactionCut,
     dedupeReads,
+    deferredTools,
+    imageMode,
+    loadToolsTool,
+    markCacheTail,
+    placeImages,
+    stripOldReasoning,
+    updateCleared,
     pruneImages,
     readOutputTool,
     trimText,
@@ -22,6 +31,10 @@ import {
 } from '../src/server/agent/context.ts';
 import { costOf, recordUsage, readAllUsage, totals, usageReport } from '../src/server/usage.ts';
 import { overlaps } from '../src/server/diffs.ts';
+import { grepForModel, readForModel } from '../src/server/agent/file-tools.ts';
+import { digestDev } from '../src/server/agent/mcp.ts';
+import { systemPrompt } from '../src/server/agent/prompt.ts';
+import { agentPlace } from '../src/client/components/preview.tsx';
 
 let failed = 0;
 const ok = (name: string, cond: boolean, extra = '') => {
@@ -80,7 +93,7 @@ try {
     });
     const pruned: any[] = pruneImages([img(1), img(2), img(3)] as any);
     const kinds = pruned.map((m) => m.content[0].output.value[1].type);
-    ok('images: the two newest kept, older become text', kinds.join() === 'text,file,file', kinds.join());
+    ok('images: only the newest kept, older become text', kinds.join() === 'text,text,file', kinds.join());
 
     // Re-read dedupe: an unchanged file read in full earlier answers "unchanged".
     const content = 'a\nb';
@@ -205,6 +218,204 @@ try {
     );
     runs.clear();
     ok('overlap: none when neither runs', overlaps(fake, pid, 'c1').length === 0);
+    // Request shaping (the cost fixes measured by test/budget.ts).
+    {
+        const shot = (id: string) => ({
+            role: 'tool',
+            content: [
+                {
+                    type: 'tool-result',
+                    toolCallId: id,
+                    toolName: 'dev_screenshot',
+                    output: {
+                        type: 'content',
+                        value: [
+                            { type: 'text', text: 'shot' },
+                            { type: 'file', mediaType: 'image/png', data: { type: 'data', data: 'AAAA' } },
+                        ],
+                    },
+                },
+            ],
+        });
+        ok(
+            'image mode: GLM 5.3 (no vision) gets a line, Claude native, a vision model on z.ai a user message',
+            imageMode({ kind: 'zai' }, undefined) === 'none' &&
+                imageMode({ kind: 'anthropic' }, { vision: true }) === 'native' &&
+                imageMode({ kind: 'zai' }, { vision: true }) === 'user'
+        );
+        const none: any[] = placeImages([shot('a')] as any, 'none');
+        ok(
+            'images, no vision: the screenshot becomes the no-vision line (no base64 reaches the provider)',
+            none[0].content[0].output.value[1].text === NO_VISION_NOTE && !JSON.stringify(none).includes('AAAA')
+        );
+        const user: any[] = placeImages([shot('a'), shot('b')] as any, 'user');
+        ok(
+            'images, text-only tool messages: the newest image follows as a user message, older ones are a line',
+            user.length === 3 &&
+                user[2].role === 'user' &&
+                user[2].content[1].type === 'file' &&
+                user[0].content[0].output.value[1].type === 'text' &&
+                user[1].content[0].output.value[1].type === 'text',
+            JSON.stringify(user.map((m) => m.role))
+        );
+
+        // Clearing: nothing below the floor; above it, one batch of the older large results, then stable.
+        const big = 'x'.repeat(9_000);
+        const turnOf = (n: number) =>
+            Array.from({ length: n }, (_, i) => [
+                {
+                    role: 'assistant',
+                    content: [
+                        { type: 'tool-call', toolCallId: `c${i}`, toolName: 'read_file', input: { path: `f${i}` } },
+                    ],
+                },
+                {
+                    role: 'tool',
+                    content: [
+                        {
+                            type: 'tool-result',
+                            toolCallId: `c${i}`,
+                            toolName: 'read_file',
+                            output: { type: 'text', value: big },
+                        },
+                    ],
+                },
+            ]).flat() as any[];
+        const small = new Set<string>();
+        ok('clearing: nothing while the history is under the floor', !updateCleared(turnOf(10), small) && !small.size);
+        const cleared = new Set<string>();
+        const long = turnOf(26);
+        ok(
+            'clearing: one batch of the results older than the newest 8',
+            updateCleared(long, cleared) && cleared.size === 18 && !cleared.has('c25')
+        );
+        ok('clearing: the next step adds nothing (prefix stays stable)', !updateCleared(long, cleared));
+        const stored: string[] = [];
+        const stubbed: any[] = applyCleared(long, cleared, (t) => {
+            stored.push(t);
+            return sha(t);
+        });
+        const stub = stubbed[1].content[0].output.value as string;
+        ok(
+            'clearing: a stub names the input and a read_output id, and the full text is stored',
+            /read_file \(path: f0\)/.test(stub) &&
+                /read_output\(\{ id: "[0-9a-f]{16}" \}\)/.test(stub) &&
+                stored[0] === big,
+            stub
+        );
+
+        const reasoned: any[] = stripOldReasoning([
+            { role: 'user', content: 'one' },
+            {
+                role: 'assistant',
+                content: [
+                    { type: 'reasoning', text: 'old' },
+                    { type: 'text', text: 'a' },
+                ],
+            },
+            { role: 'user', content: 'two' },
+            { role: 'assistant', content: [{ type: 'reasoning', text: 'new' }] },
+        ] as any);
+        ok(
+            'reasoning: earlier turns lose it, the current turn keeps it',
+            reasoned[1].content.length === 1 && reasoned[3].content[0].text === 'new'
+        );
+        const marked: any[] = markCacheTail([
+            { role: 'user', content: 'a' },
+            { role: 'user', content: 'b' },
+        ] as any);
+        ok(
+            'anthropic: the newest message is a cache breakpoint',
+            marked[1].providerOptions.anthropic.cacheControl.type === 'ephemeral' && !marked[0].providerOptions
+        );
+
+        const fake = (d: string) => tool({ description: d, inputSchema: z.object({}), execute: async () => ({}) });
+        const deferred = deferredTools({
+            read_file: fake('r'),
+            get_theme: fake('Read a theme. More.'),
+            dev_act: fake('Click.'),
+        });
+        ok(
+            'deferred tools: core tools stay, the rest are listed by name with their first sentence, sorted',
+            deferred.map((t) => t.name).join() === 'dev_act,get_theme' && deferred[1]!.summary === 'Read a theme.'
+        );
+        const loaded = new Set<string>();
+        const lt: any = loadToolsTool(['get_theme'], loaded);
+        const lr = await lt.execute({ names: ['get_theme', 'nope'] }, {});
+        ok('load_tools: loads listed tools only', loaded.has('get_theme') && lr.unknown[0] === 'nope');
+
+        const g: any = grepForModel({
+            pattern: 'x',
+            files: 2,
+            truncated: false,
+            matches: [
+                { path: 'a.ts', line: 1, text: '    const x = 1;' },
+                { path: 'a.ts', line: 9, text: 'x'.repeat(400) },
+                { path: 'b.ts', line: 2, text: 'x' },
+            ],
+        });
+        ok(
+            'grep for the model: grouped by file, lines trimmed and cut',
+            g.type === 'text' && g.value.includes('a.ts\n  1: const x = 1;') && !g.value.includes('x'.repeat(200)),
+            g.value
+        );
+        const rd: any = readForModel({ path: 'a.ts', totalLines: 2, from: 1, to: 2, content: 'say "hi"\nok' });
+        ok('read for the model: raw text with a header', rd.value === 'a.ts (lines 1-2 of 2)\nsay "hi"\nok');
+
+        const dev = digestDev({
+            url: 'u',
+            serverLog: [
+                { kind: 'execute', status: 200 },
+                { kind: 'execute', status: 500 },
+            ],
+            amb: { state: { connection: 'open' }, channels: [{ channel: 'c', status: 'subscribed' }] },
+        });
+        ok(
+            'dev digest: channel table and successful calls become counts; failures stay',
+            dev.amb.channels === 1 && dev.serverLog.ok === 1 && dev.serverLog.failed[0].status === 500
+        );
+
+        // The system prompt: Forge's push flow, the verify step, the skill's hard rules, no CLI push steps.
+        const guide =
+            '# Skill\n\n## 5. Push\n\nrpforge push --plan-hash x\n\n## 6. The hard rules (summary)\n\nDetails and reasons in [r](r.md).\n\n- no array spread\n';
+        const sp = systemPrompt('/p', null, guide, { deferred });
+        ok(
+            'prompt: push through workspace_push and the push dialog; README push steps named as not for Forge',
+            /workspace_push/.test(sp) && /push dialog/.test(sp) && /npm run seed/.test(sp) && /Don.t run them/.test(sp)
+        );
+        ok('prompt: verify in the dev browser after changes', /dev_open/.test(sp) && /dev_screenshot/.test(sp));
+        ok(
+            'prompt: the hard rules come from the skill, its CLI push steps and reference links don’t',
+            /no array spread/.test(sp) && !/plan-hash/.test(sp) && !/r\.md/.test(sp) && /## Hard rules/.test(sp)
+        );
+        ok('prompt: deferred tools listed once', (sp.match(/- get_theme:/g) || []).length === 1);
+        ok(
+            'prompt: Claude turns name the MCP prefix',
+            /mcp__rpf__/.test(systemPrompt('/p', null, guide, { claude: true }))
+        );
+        ok(
+            'prompt: byte-identical between calls (cacheable)',
+            systemPrompt('/p', null, guide, { deferred }) === systemPrompt('/p', null, guide, { deferred })
+        );
+    }
+    // The Preview's follow chip: the agent's page on the same dev server, as a route label.
+    {
+        const dev = 'http://127.0.0.1:64358';
+        const page = agentPlace('http://127.0.0.1:64358/x/312987/portal/site/saleswon/params/page-id/pipeline', dev);
+        ok('follow: the agent on /pipeline', page?.label === '/pipeline' && page.path.endsWith('/page-id/pipeline'));
+        ok(
+            'follow: the portal home',
+            agentPlace('http://localhost:64358/x/312987/portal/site/saleswon', dev)?.label === 'Home'
+        );
+        ok(
+            'follow: another server is not followed',
+            agentPlace('http://127.0.0.1:9999/x/312987/portal/site/a', dev) === null
+        );
+        ok(
+            'follow: about:blank or nothing',
+            agentPlace(undefined, dev) === null && agentPlace('about:blank', dev) === null
+        );
+    }
 } finally {
     rmSync(TMP, { recursive: true, force: true });
 }

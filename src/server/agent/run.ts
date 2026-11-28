@@ -1,19 +1,39 @@
-import { convertToModelMessages, isStepCount, streamText, tool, type ToolSet } from 'ai';
+import { convertToModelMessages, isStepCount, streamText, tool, type ModelMessage, type ToolSet } from 'ai';
 import { z } from 'zod';
 import type { ForgeContext } from '../context.ts';
-import { scrubSecrets, type ModelSelection } from '../settings.ts';
-import { titleFrom, type ChatRecord, type ForgeMessageMeta, type ForgeUIMessage } from '../store.ts';
+import { scrubSecrets, type Connection, type ModelSelection } from '../settings.ts';
+import {
+    titleFrom,
+    type ChatContextState,
+    type ChatRecord,
+    type ForgeMessageMeta,
+    type ForgeUIMessage,
+} from '../store.ts';
 import { fileTools } from './file-tools.ts';
 import { askTool } from './ask.ts';
 import { shellApproval, shellTool } from './shell.ts';
 import { classifyCommand } from './commands.ts';
 import { systemPrompt } from './prompt.ts';
-import { languageModel, needsKey } from './providers.ts';
+import { languageModel, modelInfo, needsKey } from './providers.ts';
 import { existsSync, readFileSync } from 'node:fs';
 import { sha } from '../ledger.ts';
 import { costOf, priceFor, recordUsage, type Tokens } from '../usage.ts';
 import { resolveInRoot } from './sandbox.ts';
-import { dedupeReads, pruneImages, readOutputTool, trimTools, visibleFrom } from './context.ts';
+import {
+    applyCleared,
+    CORE_TOOLS,
+    dedupeReads,
+    deferredTools,
+    imageMode,
+    loadToolsTool,
+    markCacheTail,
+    placeImages,
+    readOutputTool,
+    stripOldReasoning,
+    trimTools,
+    updateCleared,
+    visibleFrom,
+} from './context.ts';
 import { compactChat, contextWindow, needsCompaction } from './compact.ts';
 import { runClaudeTurn } from '../claude/turn.ts';
 
@@ -169,53 +189,9 @@ export async function runChat(ctx: ForgeContext, body: ChatRequest): Promise<Res
     if (needsCompaction(chat, contextWindow(conn, selection.model)))
         await compactChat(ctx, project.id, chat, selection).catch(() => null);
 
+    const req = await modelRequest(ctx, project, chat, conn, selection);
+    const { tools } = req;
     const facts = ctx.core.workspaceFacts(project.path);
-    const safety = chat.safety || { remoteWrites: false, browserWrites: false };
-    const mcp = await ctx.mcp.tools(project.id, safety, chat.id);
-    // Every file write of this turn goes into the edit ledger (undo, diffs), keyed by the turn's user message.
-    const turnId = [...chat.messages].reverse().find((m) => m.role === 'user')?.id || '';
-    const onWrite = (rel: string, before: string | null, after: string | null) =>
-        ctx.ledger.record(project.id, { chatId: chat.id, turnId, path: rel, kind: 'agent' }, before, after).editId;
-    // The current content hash of a project file (for "unchanged since your last read").
-    const fileHash = (rel: string) => {
-        try {
-            const { abs } = resolveInRoot(project.path, rel);
-            return existsSync(abs) ? sha(readFileSync(abs, 'utf8')) : null;
-        } catch {
-            return null;
-        }
-    };
-    const tools: ToolSet = trimTools(
-        dedupeReads(
-            {
-                ...fileTools(project.path, onWrite),
-                ...mcp.tools,
-                ask: askTool,
-                shell: shellTool(ctx, project.id),
-            },
-            chat,
-            fileHash,
-            sha
-        ),
-        ctx.ledger,
-        project.id
-    );
-    tools.read_output = readOutputTool(ctx.ledger, project.id);
-    // Development only (replay model + the scripted workspace engine): a dry-run-only workspace_push with the MCP
-    // wrapper's result shape, so the push plan card can be shown and tested without an instance.
-    if (
-        conn.kind === 'mock' &&
-        !tools.workspace_push &&
-        ctx.core.workspace &&
-        process.env.FORGE_DEV_MOCK_PUSH === '1'
-    ) {
-        const engine = ctx.core.workspace;
-        tools.workspace_push = tool({
-            description: 'Dry-run a push of the workspace (development engine).',
-            inputSchema: z.object({ dryRun: z.literal(true).default(true) }),
-            execute: async () => ({ result: await engine.push(project.path, { dryRun: true }) }),
-        });
-    }
     const hosts = (facts?.instances || []).map((u) => {
         try {
             return new URL(u).hostname;
@@ -237,35 +213,26 @@ export async function runChat(ctx: ForgeContext, body: ChatRequest): Promise<Res
         if (!fresh) return; // deleted mid-run
         fresh.messages = messages;
         fresh.model = selection;
+        // What the model's context looked like (cleared outputs, loaded tools), so the next turn sends the same prefix.
+        fresh.context = req.state();
         ctx.store.saveChat(project.id, fresh);
     };
     const startedAt = new Date().toISOString();
-
-    const summary = chat.compactions?.filter((x) => x.source !== 'claude').at(-1)?.summary;
-    const systemText =
-        systemPrompt(project.path, facts, ctx.core.agentGuide()) +
-        (mcp.error ? `\n\nInstance tools are unavailable in this run (${mcp.error}). Work with the files only.` : '') +
-        // Layer 5 (design §4): the summary of compacted turns, last so the stable layers above stay cacheable.
-        (summary ? `\n\n# Summary of earlier turns (compacted)\n\n${summary}` : '');
+    // The context the next run sends, as the reference app's chip counts it: the last model call's input + output
+    // (a run's input total sums every step and overstates it many times over).
+    let lastContext = 0;
     let finalUsage: (Tokens & { cost: number | null }) | null = null;
     const price = priceFor(settings, conn.kind, selection.model);
 
     const result = streamText({
         model: languageModel(conn, selection.model, apiKey),
-        // Anthropic caches explicitly: a breakpoint after the system layers. Other providers cache stable prefixes on
-        // their own, which the fixed layer order keeps stable.
-        system:
-            conn.kind === 'anthropic'
-                ? {
-                      role: 'system',
-                      content: systemText,
-                      providerOptions: { anthropic: { cacheControl: { type: 'ephemeral' } } },
-                  }
-                : systemText,
-        messages: await convertToModelMessages(chat.messages.slice(visibleFrom(chat)), { tools }),
-        // Only the newest screenshots stay images in what the model sees (the chat keeps them all).
-        prepareStep: ({ messages }) => ({ messages: pruneImages(messages) }),
+        system: req.system,
+        messages: req.messages,
+        prepareStep: req.prepareStep,
         tools,
+        activeTools: req.activeTools() as any,
+        // OpenAI caches stable prefixes automatically; a per-chat key keeps a chat's requests on the same cache.
+        ...(conn.kind === 'openai' ? { providerOptions: { openai: { promptCacheKey: `forge-${chat.id}` } } } : {}),
         stopWhen: isStepCount(STEP_CAP),
         // The command rules (design §5.3): read-only commands run, allowed prefixes run, rpf push is refused, the rest ask.
         toolApproval: { shell: shellApproval(project.path, hosts, chat.allowPrefixes || []) },
@@ -283,6 +250,12 @@ export async function runChat(ctx: ForgeContext, body: ChatRequest): Promise<Res
         sendReasoning: true,
         messageMetadata: ({ part }): ForgeMessageMeta | undefined => {
             if (part.type === 'start') return { model: selection, createdAt: startedAt };
+            if (part.type === 'finish-step') {
+                const u: any = (part as any).usage;
+                const step = (u?.inputTokens ?? 0) + (u?.outputTokens ?? 0);
+                if (step) lastContext = step;
+                return undefined;
+            }
             if (part.type === 'finish') {
                 const u = part.totalUsage;
                 const tokens: Tokens = {
@@ -296,7 +269,7 @@ export async function runChat(ctx: ForgeContext, body: ChatRequest): Promise<Res
                     model: selection,
                     createdAt: startedAt,
                     finishedAt: new Date().toISOString(),
-                    usage: finalUsage,
+                    usage: { ...finalUsage, context: lastContext || tokens.input + tokens.output },
                 };
             }
             return undefined;
@@ -322,4 +295,131 @@ export async function runChat(ctx: ForgeContext, body: ChatRequest): Promise<Res
         },
         onError: (e) => scrubSecrets(String((e as Error)?.message || e), [apiKey]),
     });
+}
+
+/** What one run sends the model, before the provider package turns it into its own request body. */
+export interface ModelRequest {
+    system: string | { role: 'system'; content: string; providerOptions?: any };
+    messages: ModelMessage[];
+    tools: ToolSet;
+    /** The tools sent on the next step (core tools plus the ones `load_tools` loaded). */
+    activeTools: () => string[];
+    /** The per-step pass over the history (images, cleared outputs, old reasoning, cache marks). */
+    prepareStep: (o: { messages: ModelMessage[]; stepNumber: number }) => {
+        messages: ModelMessage[];
+        activeTools: string[];
+    };
+    /** The chat's context state to persist with its messages. */
+    state: () => ChatContextState;
+}
+
+/**
+ * Assembles everything that shapes the model request of one run: the system layers, the tool set (file tools, rpf's
+ * MCP tools, ask, shell, read_output, load_tools) with its output shaping, the visible history, and the per-step pass.
+ * Exported so the context budget replay (test/budget.ts) measures exactly what a run would send.
+ * @param ctx the server context
+ * @param project the project (id and folder)
+ * @param chat the chat, with the new user message already merged
+ * @param conn the connection the run uses
+ * @param selection the chat's model
+ */
+export async function modelRequest(
+    ctx: ForgeContext,
+    project: { id: string; path: string },
+    chat: ChatRecord,
+    conn: Connection,
+    selection: ModelSelection
+): Promise<ModelRequest> {
+    const facts = ctx.core.workspaceFacts(project.path);
+    const safety = chat.safety || { remoteWrites: false, browserWrites: false };
+    const mcp = await ctx.mcp.tools(project.id, safety, chat.id);
+    // Cleared tool outputs and loaded tools carry over between turns, so the request prefix stays stable.
+    const cleared = new Set(chat.context?.cleared || []);
+    const loaded = new Set(chat.context?.tools || []);
+    // Every file write of this turn goes into the edit ledger (undo, diffs), keyed by the turn's user message.
+    const turnId = [...chat.messages].reverse().find((m) => m.role === 'user')?.id || '';
+    const onWrite = (rel: string, before: string | null, after: string | null) =>
+        ctx.ledger.record(project.id, { chatId: chat.id, turnId, path: rel, kind: 'agent' }, before, after).editId;
+    // The current content hash of a project file (for "unchanged since your last read").
+    const fileHash = (rel: string) => {
+        try {
+            const { abs } = resolveInRoot(project.path, rel);
+            return existsSync(abs) ? sha(readFileSync(abs, 'utf8')) : null;
+        } catch {
+            return null;
+        }
+    };
+    const tools: ToolSet = trimTools(
+        dedupeReads(
+            {
+                ...fileTools(project.path, onWrite),
+                ...mcp.tools,
+                ask: askTool,
+                shell: shellTool(ctx, project.id),
+            },
+            chat,
+            fileHash,
+            sha,
+            cleared
+        ),
+        ctx.ledger,
+        project.id
+    );
+    tools.read_output = readOutputTool(ctx.ledger, project.id);
+    // Development only (replay model + the scripted workspace engine): a dry-run-only workspace_push with the MCP
+    // wrapper's result shape, so the push plan card can be shown and tested without an instance.
+    if (
+        conn.kind === 'mock' &&
+        !tools.workspace_push &&
+        ctx.core.workspace &&
+        process.env.FORGE_DEV_MOCK_PUSH === '1'
+    ) {
+        const engine = ctx.core.workspace;
+        tools.workspace_push = tool({
+            description: 'Dry-run a push of the workspace (development engine).',
+            inputSchema: z.object({ dryRun: z.literal(true).default(true) }),
+            execute: async () => ({ result: await engine.push(project.path, { dryRun: true }) }),
+        });
+    }
+    const deferred = deferredTools(tools);
+    tools.load_tools = loadToolsTool(
+        deferred.map((t) => t.name),
+        loaded
+    );
+    const activeTools = () => Object.keys(tools).filter((n) => CORE_TOOLS.has(n) || loaded.has(n));
+
+    const summary = chat.compactions?.filter((x) => x.source !== 'claude').at(-1)?.summary;
+    const systemText =
+        systemPrompt(project.path, facts, ctx.core.agentGuide(), { deferred }) +
+        (mcp.error ? `\n\nInstance tools are unavailable in this run (${mcp.error}). Work with the files only.` : '') +
+        // Layer 5 (design §4): the summary of compacted turns, last so the stable layers above stay cacheable.
+        (summary ? `\n\n# Summary of earlier turns (compacted)\n\n${summary}` : '');
+    const info = conn.models.find((m) => m.id === selection.model) || modelInfo(conn.kind, selection.model);
+    const images = imageMode(conn, info);
+    const store = (full: string) => ctx.ledger.putText(project.id, full)!;
+    return {
+        // Anthropic caches explicitly: a breakpoint after the system layers, and one on the newest message each step
+        // (markCacheTail). Other providers cache stable prefixes on their own, which the fixed layer order, batched
+        // clearing and the deterministic image pass keep stable.
+        system:
+            conn.kind === 'anthropic'
+                ? {
+                      role: 'system',
+                      content: systemText,
+                      providerOptions: { anthropic: { cacheControl: { type: 'ephemeral' } } },
+                  }
+                : systemText,
+        messages: await convertToModelMessages(chat.messages.slice(visibleFrom(chat)), { tools }),
+        prepareStep: ({ messages }) => {
+            updateCleared(messages, cleared);
+            let shaped = stripOldReasoning(applyCleared(messages, cleared, store));
+            // Only the newest screenshot stays an image, placed the way the provider can carry it.
+            shaped = placeImages(shaped, images);
+            if (conn.kind === 'anthropic') shaped = markCacheTail(shaped);
+            return { messages: shaped, activeTools: activeTools() };
+        },
+        tools,
+        activeTools,
+        state: () => ({ cleared: [...cleared], tools: [...loaded] }),
+    };
 }

@@ -156,6 +156,14 @@ def permission(name, inp, tid, behavior):
     ]
 
 
+def permission_with(name, inp, tid, updated):
+    """A permission request Forge allows, with the exact input the tool must run with ($ROOT = the project folder)."""
+    return [
+        emit(f'permission.request:{name}', {'type': 'permission.request', 'toolName': name, 'input': inp, 'options': {'toolUseID': tid}}),
+        out(f'permission.response:{name}', {'type': 'permission.response', 'result': {'behavior': 'allow', 'updatedInput': updated}}),
+    ]
+
+
 def result(n=1, cost=0.0123, **kw):
     r = {
         'type': 'result',
@@ -179,7 +187,40 @@ def result(n=1, cost=0.0123, **kw):
 
 EXIT = {'type': 'runtime_exit', 'status': 'success'}
 
+# Forge's tool list for Claude (built-ins that apply, both shells) and the rpf tools left out of it while Safe.
+OPEN_RPF = {
+    'type': 'query.open',
+    'options': {
+        **OPEN['options'],
+        'tools': ['Read', 'Write', 'Edit', 'Glob', 'Grep', 'Bash', 'PowerShell', 'TodoWrite', 'AskUserQuestion', 'ToolSearch', 'WaitForMcpServers'],
+        'disallowedTools': {'$includes': ['WebFetch', 'mcp__rpf__switch_app', 'mcp__rpf__create_component']},
+    },
+}
+
 SCENARIOS = {
+    # rpf's docs and API lookups through Claude Code's MCP names: they run with exactly the model's input (their
+    # schemas reject an extra `workspace`), while a workspace tool gets the project pinned.
+    'rpf_tools': [
+        start('rpf_tools', ['Look up the subheader docs']),
+        out('query.open', OPEN_RPF),
+        prompt(1, 'Look up the subheader docs'),
+        init(),
+        *tool_call('msg_r1', 'toolu_docs1', 'mcp__rpf__search_docs', {'query': 'page subtitle sub-header', 'limit': 8}),
+        *permission_with('mcp__rpf__search_docs', {'query': 'page subtitle sub-header', 'limit': 8}, 'toolu_docs1', {'query': 'page subtitle sub-header', 'limit': 8}),
+        tool_result('toolu_docs1', '[{"path":"concepts/layouts","title":"Layouts"}]'),
+        *tool_call('msg_r2', 'toolu_doc1', 'mcp__rpf__read_doc', {'collection': 'react-portal', 'path': 'concepts/layouts'}),
+        *permission_with('mcp__rpf__read_doc', {'collection': 'react-portal', 'path': 'concepts/layouts'}, 'toolu_doc1', {'collection': 'react-portal', 'path': 'concepts/layouts'}),
+        tool_result('toolu_doc1', '# Layouts\n\nThe banner subheader takes subheaderSubtitle.'),
+        *tool_call('msg_r3', 'toolu_api1', 'mcp__rpf__lookup_api', {'symbol': 'utilities:app/header-slots'}),
+        *permission_with('mcp__rpf__lookup_api', {'symbol': 'utilities:app/header-slots'}, 'toolu_api1', {'symbol': 'utilities:app/header-slots'}),
+        tool_result('toolu_api1', '{"exports":["HeaderSlot","useHeaderSlot"]}'),
+        *tool_call('msg_r4', 'toolu_ws1', 'mcp__rpf__workspace_status', {}),
+        *permission_with('mcp__rpf__workspace_status', {}, 'toolu_ws1', {'workspace': '$ROOT'}),
+        tool_result('toolu_ws1', '{"local":[],"instance":[]}'),
+        *text_message('msg_r5', 'The banner subheader takes a subtitle.'),
+        result(1),
+        EXIT,
+    ],
     # One prompt, a thought and a streamed reply.
     'simple': [
         start('simple', ['Say hello']),

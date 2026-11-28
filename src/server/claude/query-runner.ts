@@ -139,7 +139,14 @@ export type TranscriptFrame =
 export type OutboundFrame =
     | { type: 'query.open'; options: Record<string, unknown> }
     | { type: 'prompt.offer'; message: { type: 'user'; message: { role: 'user'; content: string } } }
-    | { type: 'permission.response'; result: { behavior: 'allow' | 'deny'; toolUseID?: string } }
+    | {
+          type: 'permission.response';
+          /**
+           * `updatedInput`, when given, must equal the input Forge lets the tool run with, exactly (`$ROOT` stands for
+           * the project folder): the check that only tools taking `workspace` get it pinned.
+           */
+          result: { behavior: 'allow' | 'deny'; toolUseID?: string; updatedInput?: Record<string, unknown> };
+      }
     | { type: 'query.interrupt' };
 
 /** What the SDK sends at this point: a message, or a permission request (`canUseTool`). */
@@ -177,9 +184,14 @@ export function readTranscript(file: string): TranscriptFrame[] {
         .map((l) => JSON.parse(l) as TranscriptFrame);
 }
 
-/** True when every key of `want` matches `got` (deeply; arrays by position and length). */
+/**
+ * True when every key of `want` matches `got` (deeply; arrays by position and length). `{ "$includes": [...] }`
+ * matches an array that contains each listed value (for lists whose rest depends on the run, like disallowedTools).
+ */
 export function subsetMatches(want: unknown, got: unknown): boolean {
     if (want === null || typeof want !== 'object') return want === got;
+    if (!Array.isArray(want) && Array.isArray((want as any).$includes))
+        return Array.isArray(got) && (want as any).$includes.every((w: unknown) => got.includes(w));
     if (Array.isArray(want))
         return Array.isArray(got) && got.length === want.length && want.every((w, i) => subsetMatches(w, got[i]));
     if (!got || typeof got !== 'object') return false;
@@ -312,6 +324,17 @@ export function replayRunner(file: string, opts: { delayMs?: number } = {}): Que
                                 throw new ReplayMismatch(
                                     `${where}: expected ${next.frame.result.behavior} for ${req.toolName}, Forge answered ${r.behavior}`
                                 );
+                            const want = next.frame.result.updatedInput;
+                            if (want && r.behavior === 'allow') {
+                                const root = String(options.cwd || '.');
+                                const expected = JSON.stringify(want).split('"$ROOT"').join(JSON.stringify(root));
+                                const sorted = (o: any) =>
+                                    JSON.stringify(Object.fromEntries(Object.entries(o || {}).sort()));
+                                if (sorted(JSON.parse(expected)) !== sorted((r as any).updatedInput))
+                                    throw new ReplayMismatch(
+                                        `${where}: ${req.toolName} would run with ${JSON.stringify((r as any).updatedInput)}, expected ${expected}`
+                                    );
+                            }
                             i++;
                             continue;
                         }

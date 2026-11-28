@@ -34,7 +34,8 @@ export function needsCompaction(chat: ChatRecord, window: number): boolean {
     if (!window) return false;
     const start = visibleFrom(chat);
     const last = [...chat.messages.slice(start)].reverse().find((m) => m.role === 'assistant' && m.metadata?.usage);
-    const used = last?.metadata?.usage?.input || 0;
+    // The last model call's input + output (a run's input total sums every step and would trigger far too early).
+    const used = last?.metadata?.usage?.context || 0;
     return used >= COMPACT_AT * window && compactionCut(chat) !== null;
 }
 

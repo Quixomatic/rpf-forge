@@ -102,6 +102,47 @@ function* walk(root: string, from = '.'): Generator<string> {
     }
 }
 
+/** Matches the model sees from one grep (the UI's row keeps them all). */
+export const GREP_MODEL_MATCHES = 80;
+/** A matched line is cut at this length for the model (minified files make single lines of many kilobytes). */
+const GREP_LINE_CHARS = 160;
+
+/**
+ * A read for the model: a header line and the raw text, instead of JSON, whose escaping of quotes and newlines makes
+ * source files a good deal longer. Other results (errors, "unchanged") stay JSON.
+ * @param o the read_file output
+ */
+export function readForModel(o: any): { type: 'text'; value: string } | { type: 'json'; value: any } {
+    if (!o || typeof o.content !== 'string') return { type: 'json', value: o ?? null };
+    return { type: 'text', value: `${o.path} (lines ${o.from}-${o.to} of ${o.totalLines})\n${o.content}` };
+}
+
+/**
+ * A grep for the model: matches grouped by file as `line: text`, lines trimmed and cut, at most GREP_MODEL_MATCHES of
+ * them with a note on the rest, so a broad pattern costs a few hundred tokens instead of several thousand.
+ * @param o the grep output
+ */
+export function grepForModel(o: any): { type: 'text'; value: string } | { type: 'json'; value: any } {
+    if (!o || !Array.isArray(o.matches)) return { type: 'json', value: o ?? null };
+    const shown = o.matches.slice(0, GREP_MODEL_MATCHES);
+    const out = [
+        `${o.matches.length}${o.truncated ? '+' : ''} matches in ${o.files} files for /${o.pattern}/` +
+            (shown.length < o.matches.length ? ` (first ${shown.length} shown)` : ''),
+    ];
+    let file = '';
+    for (const m of shown) {
+        if (m.path !== file) {
+            file = m.path;
+            out.push(file);
+        }
+        const text = String(m.text).trim();
+        out.push(`  ${m.line}: ${text.length > GREP_LINE_CHARS ? text.slice(0, GREP_LINE_CHARS - 1) + '…' : text}`);
+    }
+    if (shown.length < o.matches.length || o.truncated)
+        out.push('… more matches: narrow the pattern, or pass path / glob to search fewer files.');
+    return { type: 'text', value: out.join('\n') };
+}
+
 /**
  * The file tool set for a project.
  * @param root the project folder (absolute)
@@ -124,7 +165,7 @@ export function fileTools(root: string, onWrite: WriteHook = () => {}): ToolSet 
     return {
         read_file: tool({
             description:
-                'Read a text file in the project. Returns numbered lines (up to 2000 per call; use offset/limit for more). Paths are relative to the project folder.',
+                'Read a text file in the project. Returns its lines (up to 2000 per call; use offset/limit for more). Paths are relative to the project folder.',
             inputSchema: z.object({
                 path: z.string().describe('path relative to the project folder'),
                 offset: z.number().int().min(1).optional().describe('first line (1-based)'),
@@ -148,6 +189,7 @@ export function fileTools(root: string, onWrite: WriteHook = () => {}): ToolSet 
                     content: slice.join('\n'),
                 };
             },
+            toModelOutput: ({ output }: { output: any }) => readForModel(output),
         }),
         list_dir: tool({
             description: 'List a folder in the project (names, file or folder, sizes).',
@@ -214,6 +256,7 @@ export function fileTools(root: string, onWrite: WriteHook = () => {}): ToolSet 
                 }
                 return { pattern, matches, files: files.size, truncated: matches.length >= MAX_RESULTS };
             },
+            toModelOutput: ({ output }: { output: any }) => grepForModel(output),
         }),
         write_file: tool({
             description: 'Create or overwrite a text file in the project with the full content given.',

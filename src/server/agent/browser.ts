@@ -28,6 +28,21 @@ interface Running {
     cast?: Screencast;
 }
 
+/**
+ * The URL of the browser's page (DevTools' target list, most recently active first), or undefined when it shows
+ * nothing yet.
+ * @param endpoint the DevTools HTTP endpoint
+ */
+async function pageUrl(endpoint: string): Promise<string | undefined> {
+    try {
+        const r = await fetch(`${endpoint}/json/list`, { signal: AbortSignal.timeout(1500) });
+        const list = (await r.json()) as { type: string; url: string }[];
+        return list.find((t) => t.type === 'page' && /^https?:/.test(t.url))?.url;
+    } catch {
+        return undefined;
+    }
+}
+
 /** A minimal DevTools connection over Node's WebSocket (request / response by id, events by method). */
 class Cdp {
     private id = 0;
@@ -187,13 +202,17 @@ export class BrowserManager {
         return { proc, endpoint: `http://127.0.0.1:${port}`, headless };
     }
 
-    /** Whether a project's browser runs, and whether it is headless. */
-    async info(projectId: string): Promise<{ running: boolean; headless?: boolean }> {
+    /**
+     * Whether a project's browser runs, whether it is headless, and the page it shows (the Preview offers to follow
+     * the agent there; it never navigates the user's preview on its own).
+     */
+    async info(projectId: string): Promise<{ running: boolean; headless?: boolean; url?: string }> {
         const r = this.running.get(projectId);
         if (!r) return { running: false };
         try {
             const x = await r;
-            return { running: x.proc.exitCode === null, headless: x.headless };
+            const running = x.proc.exitCode === null;
+            return { running, headless: x.headless, ...(running ? { url: await pageUrl(x.endpoint) } : {}) };
         } catch {
             return { running: false };
         }

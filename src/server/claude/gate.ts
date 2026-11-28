@@ -6,8 +6,9 @@ import type { PermissionResult } from '@anthropic-ai/claude-agent-sdk';
 /**
  * The one gate for Claude subscription turns (design §10a): every tool call Claude Code wants to make passes
  * `canUseTool`, which applies the same rules as BYOK runs. Paths stay inside the project (realpath, no symlink
- * escape), writes refuse `.git/`, `.forge/`, `forge.workspace.json` and large files, Bash follows the command rules
- * (§5.3), rpf MCP tools follow their effect classes (§5.2) with the `workspace` argument pinned, and anything that
+ * escape), writes refuse `.git/`, `.forge/`, `forge.workspace.json` and large files, Bash and PowerShell follow the
+ * command rules (§5.3), rpf MCP tools follow their effect classes (§5.2) with the `workspace` argument pinned where
+ * their schema has it, and anything that
  * needs a human waits for the UI's answer. Web tools and subagents are off.
  */
 
@@ -15,8 +16,31 @@ import type { PermissionResult } from '@anthropic-ai/claude-agent-sdk';
 export const RPF_SERVER = 'rpf';
 export const FORGE_SERVER = 'forge';
 
-/** Claude Code tools never offered in Forge turns (egress, subagents, notebooks). */
-export const DISALLOWED_TOOLS = ['WebFetch', 'WebSearch', 'Task', 'NotebookEdit', 'KillShell', 'BashOutput'];
+/**
+ * The Claude Code built-in tools a Forge turn offers (the SDK's `tools` list): files, the shell (Bash, or PowerShell on
+ * Windows; Claude Code offers whichever the machine has), todos, questions, and the tool search that loads MCP tools.
+ * Everything else (web access, subagents, notebooks, background tasks, plan mode, worktrees, schedules, skills) doesn't
+ * apply in Forge, so the model never sees it instead of being refused after the call.
+ */
+export const CLAUDE_TOOLS = [
+    'Read',
+    'Write',
+    'Edit',
+    'Glob',
+    'Grep',
+    'Bash',
+    'PowerShell',
+    'TodoWrite',
+    'AskUserQuestion',
+    'ToolSearch',
+    'WaitForMcpServers',
+];
+
+/** Kept as a second fence in case a Claude Code version adds them to the list anyway (egress, subagents, notebooks). */
+export const DISALLOWED_TOOLS = ['WebFetch', 'WebSearch', 'Task', 'Agent', 'NotebookEdit', 'KillShell', 'BashOutput'];
+
+/** Claude Code's shell tools: Bash, and PowerShell on Windows. Both run through the command rules (§5.3). */
+export const SHELL_TOOLS = new Set(['Bash', 'PowerShell']);
 
 /** Built-in tools that only read inside the project. */
 const READ_TOOLS = new Set(['Read', 'Glob', 'Grep', 'LS']);
@@ -33,6 +57,8 @@ export interface GateContext {
     allowPrefixes: string[];
     /** rpf MCP tool name → its `readOnlyHint` (undefined: unknown tool). */
     mcpReadOnly: (name: string) => boolean | undefined;
+    /** Whether an rpf MCP tool takes the `workspace` argument (only those get it pinned). */
+    mcpPinned: (name: string) => boolean;
     /**
      * Parks the call until the user answers in the UI.
      * @param kind 'command' offers "Always allow this session"; the others don't
@@ -69,7 +95,7 @@ export function makeGate(g: GateContext) {
         opts: { toolUseID?: string } = {}
     ): Promise<PermissionResult> => {
         if (DISALLOWED_TOOLS.includes(toolName)) return deny(`${toolName} isn't available in Forge`);
-        if (toolName === 'TodoWrite') return allow(input);
+        if (toolName === 'TodoWrite' || toolName === 'WaitForMcpServers') return allow(input);
 
         if (READ_TOOLS.has(toolName) || WRITE_TOOLS.has(toolName)) {
             const p = pathArg(input);
@@ -90,8 +116,11 @@ export function makeGate(g: GateContext) {
             return allow(input);
         }
 
-        if (toolName === 'Bash') {
+        if (SHELL_TOOLS.has(toolName)) {
             const cmd = String(input.command || '');
+            // Forge's commands are one-shot with a timeout (as BYOK runs' shell tool): a background shell would need
+            // the task tools, which Forge doesn't offer.
+            if (input.run_in_background) input = { ...input, run_in_background: false };
             const v = classifyCommand(cmd, g.root, g.hosts);
             if (v.kind === 'refused')
                 return deny(
@@ -117,7 +146,8 @@ export function makeGate(g: GateContext) {
             const ro = g.mcpReadOnly(name);
             const effect: McpEffect = classifyMcpTool(name, ro !== false);
             if (effect === 'never') return deny(`${name} isn't offered in Forge`);
-            const pinned = { ...input, workspace: g.root };
+            // Only tools whose schema has `workspace` get it: the others reject unknown fields (additionalProperties).
+            const pinned = g.mcpPinned(name) ? { ...input, workspace: g.root } : input;
             if (effect === 'push') {
                 if (input.planHash)
                     return deny(
@@ -193,6 +223,7 @@ export function uiTool(
         case 'LS':
             return { name: 'list_dir', input: { path: rel(input.path) } };
         case 'Bash':
+        case 'PowerShell':
             return { name: 'shell', input: { command: input.command, timeout: input.timeout } };
         case 'TodoWrite':
             return { name: 'todo', input };

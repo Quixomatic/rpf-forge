@@ -177,12 +177,11 @@ function ChatInner({
         c.addToolApprovalResponse({ id: approvalId, approved, ...(always ? { reason: 'always' } : {}) });
     };
 
-    // The context the next run sends. BYOK runs: the newest finished run's input tokens (after any compaction).
-    // Claude subscription turns: `usage.context`, the window the last model call filled (from `message_start`), since
-    // a Claude turn's input total sums every call in the turn and overstates the context.
+    // The context the next run sends, as the reference app's chip counts it: `usage.context`, the last model call's
+    // input + output. A run's input total sums every step (a 20-step run counts its history 20 times), so runs
+    // recorded before `context` existed show no chip rather than that sum.
     const lastUsage = [...c.messages].reverse().find((m) => (m.metadata as any)?.usage)?.metadata as any;
-    const contextTokens: number =
-        (lastUsage?.runner === 'claude' ? lastUsage?.usage?.context : 0) || lastUsage?.usage?.input || 0;
+    const contextTokens: number = lastUsage?.usage?.context || 0;
     const chatRec = useQuery(trpc.chats.get.queryOptions({ projectId, chatId }));
     const usageQ = useQuery(trpc.chats.usage.queryOptions({ projectId, chatId }));
     const overlapsQ = useQuery(trpc.chats.overlaps.queryOptions({ projectId, chatId }));

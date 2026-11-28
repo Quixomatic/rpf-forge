@@ -94,7 +94,7 @@ export function RightPanel({ projectId, dev, onRestart }: { projectId: string; d
             </div>
             <div className="min-h-0 flex-1 border-t">
                 {ui.panelTab === 'preview' ? (
-                    <Preview dev={dev} onRestart={onRestart} />
+                    <Preview projectId={projectId} dev={dev} onRestart={onRestart} />
                 ) : ui.panelTab === 'agent' ? (
                     <AgentTab projectId={projectId} />
                 ) : ui.panelTab === 'terminal' ? (

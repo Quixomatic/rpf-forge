@@ -65,6 +65,8 @@ export interface ChatSession {
     /** The turn currently reading this session (the gate and hooks write into it). */
     turn: any | null;
     idle?: ReturnType<typeof setTimeout>;
+    /** The Safety switches the session's tool list was built for (a change reopens the session). */
+    safetyKey?: string;
 }
 
 const PROBE_TTL_MS = 5 * 60_000;
