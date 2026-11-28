@@ -1,9 +1,18 @@
 import * as React from 'react';
 import type { UIMessage } from 'ai';
-import { ChevronDownIcon, ChevronRightIcon, CopyIcon } from 'lucide-react';
+import { ChevronDownIcon, ChevronRightIcon, CopyIcon, RotateCcwIcon } from 'lucide-react';
 import { cn, clock, duration } from '@/lib/utils';
 import { Markdown } from './markdown';
-import { AskCard, ThinkingRow, ToolGroup, ToolRow, isReadTool, toolName, type ToolPart } from './work-rows';
+import {
+    AskCard,
+    ChatContext,
+    ThinkingRow,
+    ToolGroup,
+    ToolRow,
+    isReadTool,
+    toolName,
+    type ToolPart,
+} from './work-rows';
 
 /**
  * The chat timeline (design §3.4): centered at 46rem; user messages in a tinted bubble on the right; assistant text
@@ -61,7 +70,8 @@ export function blocks(m: ForgeMessage, streaming: boolean): Block[] {
 }
 
 /** The user's message bubble. */
-function UserMessage({ m }: { m: ForgeMessage }) {
+function UserMessage({ m, canRewind }: { m: ForgeMessage; canRewind: boolean }) {
+    const { onRewind } = React.useContext(ChatContext);
     const text = m.parts.map((p: any) => (p.type === 'text' ? p.text : '')).join('\n');
     return (
         <div className="group flex flex-col items-end gap-1 pb-4">
@@ -77,6 +87,15 @@ function UserMessage({ m }: { m: ForgeMessage }) {
                 >
                     <CopyIcon className="size-3" />
                 </button>
+                {canRewind && (
+                    <button
+                        title="Rewind to here: undo this turn and the ones after it, and continue from before this message"
+                        onClick={() => onRewind(m.id)}
+                        className="hover:text-foreground"
+                    >
+                        <RotateCcwIcon className="size-3" />
+                    </button>
+                )}
             </div>
         </div>
     );
@@ -95,7 +114,19 @@ export function formatDuration(ms: number): string {
  * The fold over a finished turn's work: "Worked for 2m 14s ›". Everything but the turn's final text sits under it,
  * collapsed by default, as in the reference timeline.
  */
-function TurnFold({ label, at, open, onToggle }: { label: string; at?: string; open: boolean; onToggle: () => void }) {
+function TurnFold({
+    label,
+    at,
+    open,
+    onToggle,
+    onUndo,
+}: {
+    label: string;
+    at?: string;
+    open: boolean;
+    onToggle: () => void;
+    onUndo?: () => void;
+}) {
     const Chevron = open ? ChevronDownIcon : ChevronRightIcon;
     return (
         <div className="group/timeline-row border-b border-border/60 pt-1 pe-0.5 pb-2">
@@ -109,8 +140,21 @@ function TurnFold({ label, at, open, onToggle }: { label: string; at?: string; o
                     <span>{label}</span>
                     <Chevron className="size-3.5" />
                 </button>
+                {onUndo && (
+                    <button
+                        onClick={onUndo}
+                        className="ms-auto inline-flex items-center gap-1 rounded-md px-1 text-xs text-muted-foreground opacity-0 transition-opacity group-hover/timeline-row:opacity-100 hover:text-foreground"
+                    >
+                        <RotateCcwIcon className="size-3" /> Undo turn
+                    </button>
+                )}
                 {at && (
-                    <span className="ms-auto text-xs text-muted-foreground tabular-nums opacity-0 transition-opacity group-hover/timeline-row:opacity-100">
+                    <span
+                        className={cn(
+                            'text-xs text-muted-foreground tabular-nums opacity-0 transition-opacity group-hover/timeline-row:opacity-100',
+                            !onUndo && 'ms-auto'
+                        )}
+                    >
                         {clock(at)}
                     </span>
                 )}
@@ -124,13 +168,19 @@ function AssistantMessage({
     m,
     streaming,
     onApprove,
+    turnId,
 }: {
     m: ForgeMessage;
+    turnId?: string;
     streaming: boolean;
     onApprove: (approvalId: string, approved: boolean, always?: boolean) => void;
 }) {
     const [open, setOpen] = React.useState(false);
+    const { onUndoTurn } = React.useContext(ChatContext);
     const list = blocks(m, streaming);
+    const hasEdits = (m.parts as any[]).some(
+        (p) => ['tool-edit_file', 'tool-write_file', 'tool-delete_path'].includes(p.type) && p.output?.editId
+    );
     const at = m.metadata?.createdAt;
     let lastText = -1;
     list.forEach((b, i) => {
@@ -181,7 +231,13 @@ function AssistantMessage({
     if (!foldable) return <div className="flex flex-col pb-4">{list.map(render)}</div>;
     return (
         <div className="flex flex-col pb-4">
-            <TurnFold label={label} at={at} open={open} onToggle={() => setOpen(!open)} />
+            <TurnFold
+                label={label}
+                at={at}
+                open={open}
+                onToggle={() => setOpen(!open)}
+                onUndo={hasEdits && turnId ? () => onUndoTurn(turnId) : undefined}
+            />
             <div className="pt-2">
                 {open && list.filter((_, i) => i !== lastText).map(render)}
                 {render(list[lastText]!)}
@@ -241,11 +297,17 @@ export function Timeline({
             className="fade-top min-h-0 flex-1 overflow-y-auto px-3 sm:px-12"
         >
             <div className="mx-auto w-full max-w-[var(--chat-max)] pt-4 pb-6">
-                {messages.map((m) =>
+                {messages.map((m, i) =>
                     m.role === 'user' ? (
-                        <UserMessage key={m.id} m={m} />
+                        <UserMessage key={m.id} m={m} canRewind={!running} />
                     ) : (
-                        <AssistantMessage key={m.id} m={m} streaming={running && m === last} onApprove={onApprove} />
+                        <AssistantMessage
+                            key={m.id}
+                            m={m}
+                            streaming={running && m === last}
+                            onApprove={onApprove}
+                            turnId={[...messages.slice(0, i)].reverse().find((x) => x.role === 'user')?.id}
+                        />
                     )
                 )}
                 {running && <WorkingRow since={runStarted} />}

@@ -1,0 +1,213 @@
+import { execFileSync } from 'node:child_process';
+import { createHash, randomUUID } from 'node:crypto';
+import {
+    appendFileSync,
+    existsSync,
+    mkdirSync,
+    mkdtempSync,
+    readFileSync,
+    rmSync,
+    unlinkSync,
+    writeFileSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { projectDir } from './paths.ts';
+
+/**
+ * The edit ledger (design §7): every write Forge makes to a project file is one record with the file's content before
+ * and after (as content-addressed blobs), grouped by chat and turn. Undo restores `before`; when the file changed since
+ * (a later edit, an outside edit) it reverses just that edit with a three-way merge (`git merge-file`) and reports a
+ * conflict instead of guessing. An undo is itself a record, so it can be undone too. Instance writes are never here.
+ *
+ *   ~/.rpforge/projects/<id>/ledger.jsonl       one JSON record per line
+ *   ~/.rpforge/projects/<id>/blobs/<sha>.txt    file versions
+ */
+
+export type EditKind = 'agent' | 'undo' | 'human' | 'accept';
+
+export interface EditRecord {
+    editId: string;
+    chatId: string;
+    /** The turn (the id of the user message that started it); '' for human edits. */
+    turnId: string;
+    path: string;
+    /** sha256 of the content before (null: the file didn't exist). */
+    before: string | null;
+    /** sha256 of the content after (null: deleted). */
+    after: string | null;
+    at: string;
+    kind: EditKind;
+    /** For undo records: the edit they reverse. */
+    undoes?: string;
+}
+
+export const sha = (text: string) => createHash('sha256').update(text, 'utf8').digest('hex');
+
+export class Ledger {
+    constructor(private readonly home: string) {}
+
+    private file(projectId: string) {
+        return join(projectDir(this.home, projectId), 'ledger.jsonl');
+    }
+
+    private blobDir(projectId: string) {
+        return join(projectDir(this.home, projectId), 'blobs');
+    }
+
+    /** Stores a text version; returns its hash (null for "no file"). */
+    putText(projectId: string, text: string | null): string | null {
+        if (text === null) return null;
+        const h = sha(text);
+        const dir = this.blobDir(projectId);
+        mkdirSync(dir, { recursive: true });
+        const f = join(dir, `${h}.txt`);
+        if (!existsSync(f)) writeFileSync(f, text, 'utf8');
+        return h;
+    }
+
+    /** A stored text version (null for "no file", or a missing blob). */
+    getText(projectId: string, hash: string | null): string | null {
+        if (!hash || !/^[0-9a-f]{64}$/.test(hash)) return null;
+        const f = join(this.blobDir(projectId), `${hash}.txt`);
+        return existsSync(f) ? readFileSync(f, 'utf8') : null;
+    }
+
+    /**
+     * Records one write.
+     * @returns the new record
+     */
+    record(
+        projectId: string,
+        e: { chatId: string; turnId: string; path: string; kind: EditKind; undoes?: string },
+        before: string | null,
+        after: string | null
+    ): EditRecord {
+        const rec: EditRecord = {
+            editId: randomUUID(),
+            chatId: e.chatId,
+            turnId: e.turnId,
+            path: e.path,
+            before: this.putText(projectId, before),
+            after: this.putText(projectId, after),
+            at: new Date().toISOString(),
+            kind: e.kind,
+            ...(e.undoes ? { undoes: e.undoes } : {}),
+        };
+        const f = this.file(projectId);
+        mkdirSync(dirname(f), { recursive: true });
+        appendFileSync(f, JSON.stringify(rec) + '\n');
+        return rec;
+    }
+
+    /** Every record of a project, oldest first. */
+    all(projectId: string): EditRecord[] {
+        const f = this.file(projectId);
+        if (!existsSync(f)) return [];
+        return readFileSync(f, 'utf8')
+            .split('\n')
+            .filter(Boolean)
+            .flatMap((l) => {
+                try {
+                    return [JSON.parse(l) as EditRecord];
+                } catch {
+                    return [];
+                }
+            });
+    }
+
+    /** Edit ids that have been undone (and not redone). */
+    undone(projectId: string): Set<string> {
+        const recs = this.all(projectId);
+        const out = new Set<string>();
+        for (const r of recs)
+            if (r.kind === 'undo' && r.undoes) {
+                // Undoing an undo is a redo: the original edit is live again.
+                const target = recs.find((x) => x.editId === r.undoes);
+                if (target?.kind === 'undo' && target.undoes) out.delete(target.undoes);
+                else out.add(r.undoes);
+            }
+        return out;
+    }
+}
+
+/** The outcome of reversing one edit. */
+export interface UndoResult {
+    ok: boolean;
+    /** The file changed since the edit and the reverse didn't apply cleanly: nothing was written. */
+    conflict?: boolean;
+    /** The merged text with conflict markers, for the conflict view. */
+    merged?: string;
+    record?: EditRecord;
+    message?: string;
+}
+
+/**
+ * Three-way merge of text (`git merge-file -p ours base theirs`): applies base→theirs onto ours.
+ * @returns the merged text and whether it conflicted, or null when git isn't available
+ */
+export function mergeText(ours: string, base: string, theirs: string): { text: string; conflict: boolean } | null {
+    const dir = mkdtempSync(join(tmpdir(), 'forge-merge-'));
+    try {
+        const [o, b, t] = ['ours', 'base', 'theirs'].map((n) => join(dir, n));
+        writeFileSync(o!, ours);
+        writeFileSync(b!, base);
+        writeFileSync(t!, theirs);
+        try {
+            const text = execFileSync('git', ['merge-file', '-p', o!, b!, t!], { encoding: 'utf8', windowsHide: true });
+            return { text, conflict: false };
+        } catch (e: any) {
+            // git merge-file exits with the number of conflicts (> 0) and still prints the merge.
+            if (typeof e?.status === 'number' && e.status > 0 && typeof e.stdout === 'string')
+                return { text: e.stdout, conflict: true };
+            return null;
+        }
+    } finally {
+        rmSync(dir, { recursive: true, force: true });
+    }
+}
+
+/**
+ * Reverses one edit on disk and records the undo.
+ * @param ledger the ledger
+ * @param projectId the project
+ * @param root the project folder
+ * @param rec the edit to reverse
+ * @param chatId the chat the undo belongs to
+ */
+export function undoEdit(ledger: Ledger, projectId: string, root: string, rec: EditRecord, chatId: string): UndoResult {
+    const abs = join(root, rec.path);
+    const current = existsSync(abs) ? readFileSync(abs, 'utf8') : null;
+    const before = ledger.getText(projectId, rec.before);
+    const after = ledger.getText(projectId, rec.after);
+    if (rec.before && before === null)
+        return { ok: false, message: 'The earlier version of this file is gone (pruned)' };
+    let next: string | null;
+    if ((current === null ? null : sha(current)) === rec.after) next = before;
+    else if (current !== null && after !== null && before !== null) {
+        // The file moved on since this edit: take out just this edit's change.
+        const m = mergeText(current, after, before);
+        if (!m) return { ok: false, message: 'The file changed since this edit and git is not available to merge' };
+        if (m.conflict)
+            return {
+                ok: false,
+                conflict: true,
+                merged: m.text,
+                message: 'The file changed since this edit: undo would conflict',
+            };
+        next = m.text;
+    } else return { ok: false, conflict: true, message: 'The file was created or deleted since this edit' };
+    if (next === null) {
+        if (existsSync(abs)) unlinkSync(abs);
+    } else {
+        mkdirSync(dirname(abs), { recursive: true });
+        writeFileSync(abs, next);
+    }
+    const record = ledger.record(
+        projectId,
+        { chatId, turnId: rec.turnId, path: rec.path, kind: 'undo', undoes: rec.editId },
+        current,
+        next
+    );
+    return { ok: true, record };
+}

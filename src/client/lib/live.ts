@@ -36,6 +36,13 @@ export function useLiveEvents(): void {
                     case 'terminals':
                         qc.invalidateQueries({ queryKey: trpc.terminals.list.queryKey({ projectId: e.projectId }) });
                         break;
+                    case 'files':
+                        qc.invalidateQueries({ queryKey: trpc.diffs.files.pathKey() });
+                        qc.invalidateQueries({ queryKey: trpc.diffs.file.pathKey() });
+                        qc.invalidateQueries({ queryKey: trpc.files.tree.pathKey() });
+                        qc.invalidateQueries({ queryKey: trpc.edits.undone.queryKey({ projectId: e.projectId }) });
+                        qc.invalidateQueries({ queryKey: trpc.projects.info.queryKey({ id: e.projectId }) });
+                        break;
                     case 'agent':
                         qc.invalidateQueries({ queryKey: trpc.agent.info.queryKey({ projectId: e.projectId }) });
                         break;

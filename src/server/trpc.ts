@@ -4,7 +4,11 @@ import type { ForgeContext } from './context.ts';
 import { BUILTIN_MODELS, needsKey } from './agent/providers.ts';
 import { Connection, ModelSelection } from './settings.ts';
 import { gitInfo, listTree } from './project-info.ts';
-import { resolveInRoot } from './agent/sandbox.ts';
+import { resolveInRoot, writeRefusal } from './agent/sandbox.ts';
+import { sha, undoEdit } from './ledger.ts';
+import { changedFiles, fileDiff } from './diffs.ts';
+import { existsSync, mkdirSync, readFileSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
+import { dirname } from 'node:path';
 
 /**
  * The app API (design §1b): tRPC v11 over fetch, served under /api/trpc, with one SSE subscription (`events`) for
@@ -146,6 +150,51 @@ export const router = t.router({
                 ctx.store.saveChat(input.projectId, c);
                 return c.safety;
             }),
+        /**
+         * Rewind to before a user message: undo the edits of that turn and every later one (newest first), and fork the
+         * chat there. The original keeps all its turns, marked as rewound; the fork continues from the earlier point.
+         */
+        rewind: proc
+            .input(z.object({ projectId: z.string(), chatId: z.string(), messageId: z.string() }))
+            .mutation(({ ctx, input }) => {
+                const p = projectOr404(ctx, input.projectId);
+                const c = ctx.store.chat(p.id, input.chatId);
+                if (!c) throw new TRPCError({ code: 'NOT_FOUND' });
+                if (ctx.runs.has(c.id)) throw new TRPCError({ code: 'CONFLICT', message: 'Stop the run first' });
+                const at = c.messages.findIndex((m) => m.id === input.messageId && m.role === 'user');
+                if (at < 0) throw new TRPCError({ code: 'NOT_FOUND', message: 'Unknown message' });
+                const turns = new Set(
+                    c.messages
+                        .slice(at)
+                        .filter((m) => m.role === 'user')
+                        .map((m) => m.id)
+                );
+                const done = ctx.ledger.undone(p.id);
+                const recs = ctx.ledger
+                    .all(p.id)
+                    .filter(
+                        (r) => r.chatId === c.id && turns.has(r.turnId) && r.kind === 'agent' && !done.has(r.editId)
+                    )
+                    .reverse();
+                for (const rec of recs) {
+                    const r = undoEdit(ctx.ledger, p.id, p.path, rec, c.id);
+                    if (!r.ok) throw new TRPCError({ code: 'CONFLICT', message: `${rec.path}: ${r.message}` });
+                }
+                const msg = c.messages[at]!;
+                const text = msg.parts.map((x: any) => (x.type === 'text' ? x.text : '')).join('\n');
+                const fork = ctx.store.createChat(p.id, c.model);
+                fork.title = c.title;
+                fork.messages = c.messages.slice(0, at);
+                fork.safety = c.safety;
+                fork.allowPrefixes = c.allowPrefixes;
+                ctx.store.saveChat(p.id, fork);
+                (c as any).rewoundAt = input.messageId;
+                (c as any).rewoundTo = fork.id;
+                ctx.store.saveChat(p.id, c);
+                ctx.bus.emit({ type: 'chats', projectId: p.id });
+                ctx.bus.emit({ type: 'files', projectId: p.id });
+                return { chatId: fork.id, text, undone: recs.length };
+            }),
         delete: proc.input(z.object({ projectId: z.string(), chatId: z.string() })).mutation(({ ctx, input }) => {
             ctx.runs.get(input.chatId)?.abort();
             ctx.store.deleteChat(input.projectId, input.chatId);
@@ -271,8 +320,177 @@ export const router = t.router({
         close: proc.input(z.object({ id: z.string() })).mutation(({ ctx, input }) => ctx.ptys.close(input.id)),
     }),
 
+    /** The edit ledger: one edit's diff, undo of an edit or a whole turn. */
+    edits: t.router({
+        diff: proc.input(z.object({ projectId: z.string(), editId: z.string() })).query(({ ctx, input }) => {
+            const rec = ctx.ledger.all(input.projectId).find((r) => r.editId === input.editId);
+            if (!rec) throw new TRPCError({ code: 'NOT_FOUND', message: 'Unknown edit' });
+            return {
+                path: rec.path,
+                old: ctx.ledger.getText(input.projectId, rec.before) ?? '',
+                new: ctx.ledger.getText(input.projectId, rec.after) ?? '',
+                undone: ctx.ledger.undone(input.projectId).has(rec.editId),
+            };
+        }),
+        /** Which edits are undone (the rows show "Undone"). */
+        undone: proc
+            .input(z.object({ projectId: z.string() }))
+            .query(({ ctx, input }) => [...ctx.ledger.undone(input.projectId)]),
+        undo: proc
+            .input(z.object({ projectId: z.string(), chatId: z.string(), editId: z.string() }))
+            .mutation(({ ctx, input }) => {
+                const p = projectOr404(ctx, input.projectId);
+                const rec = ctx.ledger.all(p.id).find((r) => r.editId === input.editId);
+                if (!rec) throw new TRPCError({ code: 'NOT_FOUND', message: 'Unknown edit' });
+                const r = undoEdit(ctx.ledger, p.id, p.path, rec, input.chatId);
+                ctx.bus.emit({ type: 'files', projectId: p.id });
+                return { ok: r.ok, conflict: !!r.conflict, message: r.message, merged: r.merged };
+            }),
+        /** Undo every edit of a turn, newest first; stops at the first conflict (nothing after it is touched). */
+        undoTurn: proc
+            .input(z.object({ projectId: z.string(), chatId: z.string(), turnId: z.string() }))
+            .mutation(({ ctx, input }) => {
+                const p = projectOr404(ctx, input.projectId);
+                const done = ctx.ledger.undone(p.id);
+                const recs = ctx.ledger
+                    .all(p.id)
+                    .filter(
+                        (r) =>
+                            r.chatId === input.chatId &&
+                            r.turnId === input.turnId &&
+                            r.kind === 'agent' &&
+                            !done.has(r.editId)
+                    )
+                    .reverse();
+                let undone = 0;
+                for (const rec of recs) {
+                    const r = undoEdit(ctx.ledger, p.id, p.path, rec, input.chatId);
+                    if (!r.ok) {
+                        ctx.bus.emit({ type: 'files', projectId: p.id });
+                        return { ok: false, undone, conflictPath: rec.path, message: r.message };
+                    }
+                    undone++;
+                }
+                ctx.bus.emit({ type: 'files', projectId: p.id });
+                return { ok: true, undone };
+            }),
+    }),
+
+    /** The Diff tab: changed files of a scope, one file's base and current text, accept and revert per file. */
+    diffs: t.router({
+        files: proc
+            .input(
+                z.object({
+                    projectId: z.string(),
+                    chatId: z.string().default(''),
+                    scope: z.enum(['turn', 'session', 'head']),
+                    turnId: z.string().optional(),
+                })
+            )
+            .query(({ ctx, input }) => changedFiles(ctx, input.projectId, input.chatId, input.scope, input.turnId)),
+        file: proc
+            .input(
+                z.object({
+                    projectId: z.string(),
+                    chatId: z.string().default(''),
+                    scope: z.enum(['turn', 'session', 'head']),
+                    path: z.string(),
+                    turnId: z.string().optional(),
+                })
+            )
+            .query(({ ctx, input }) =>
+                fileDiff(ctx, input.projectId, input.chatId, input.scope, input.path, input.turnId)
+            ),
+        /** Accept: the file's session base moves to now (nothing on disk changes). */
+        accept: proc
+            .input(z.object({ projectId: z.string(), chatId: z.string(), path: z.string() }))
+            .mutation(({ ctx, input }) => {
+                const p = projectOr404(ctx, input.projectId);
+                const { abs, rel } = resolveInRoot(p.path, input.path);
+                const cur = existsSync(abs) ? readFileSync(abs, 'utf8') : null;
+                ctx.ledger.record(p.id, { chatId: input.chatId, turnId: '', path: rel, kind: 'accept' }, cur, cur);
+                ctx.bus.emit({ type: 'files', projectId: p.id });
+            }),
+        /** Revert: the file goes back to its session base (recorded, so it can be undone). */
+        revert: proc
+            .input(z.object({ projectId: z.string(), chatId: z.string(), path: z.string() }))
+            .mutation(({ ctx, input }) => {
+                const p = projectOr404(ctx, input.projectId);
+                const { abs, rel } = resolveInRoot(p.path, input.path);
+                const why = writeRefusal(rel);
+                if (why) throw new TRPCError({ code: 'BAD_REQUEST', message: why });
+                const base = fileDiff(ctx, p.id, input.chatId, 'session', rel);
+                const recs = ctx.ledger.all(p.id).filter((r) => r.chatId === input.chatId && r.path === rel);
+                const existedBefore = recs.find((r) => r.kind !== 'accept')?.before !== null;
+                const cur = existsSync(abs) ? readFileSync(abs, 'utf8') : null;
+                const next = existedBefore ? base.old : null;
+                if (next === null) {
+                    if (existsSync(abs)) unlinkSync(abs);
+                } else {
+                    mkdirSync(dirname(abs), { recursive: true });
+                    writeFileSync(abs, next);
+                }
+                ctx.ledger.record(p.id, { chatId: input.chatId, turnId: '', path: rel, kind: 'undo' }, cur, next);
+                ctx.bus.emit({ type: 'files', projectId: p.id });
+            }),
+    }),
+
     /** The project tree, one folder level per call, with git badges. */
     files: t.router({
+        /** A project file for a file tab (text, its hash for safe saves). */
+        read: proc.input(z.object({ projectId: z.string(), path: z.string() })).query(({ ctx, input }) => {
+            const p = projectOr404(ctx, input.projectId);
+            let r: { abs: string; rel: string };
+            try {
+                r = resolveInRoot(p.path, input.path);
+            } catch (e) {
+                throw new TRPCError({ code: 'BAD_REQUEST', message: (e as Error).message });
+            }
+            if (!existsSync(r.abs) || !statSync(r.abs).isFile())
+                throw new TRPCError({ code: 'NOT_FOUND', message: 'No such file' });
+            const size = statSync(r.abs).size;
+            if (size > 2 * 1024 * 1024)
+                return { path: r.rel, content: '', hash: '', size, readOnly: true, binary: false, tooLarge: true };
+            const buf = readFileSync(r.abs);
+            if (buf.subarray(0, 8192).includes(0))
+                return { path: r.rel, content: '', hash: '', size, readOnly: true, binary: true, tooLarge: false };
+            const content = buf.toString('utf8');
+            return {
+                path: r.rel,
+                content,
+                hash: sha(content),
+                size,
+                readOnly: !!writeRefusal(r.rel),
+                binary: false,
+                tooLarge: false,
+            };
+        }),
+        /** Saves a human edit from a file tab; refused if the file changed since it was opened (baseHash). */
+        write: proc
+            .input(
+                z.object({
+                    projectId: z.string(),
+                    path: z.string(),
+                    content: z.string().max(2 * 1024 * 1024),
+                    baseHash: z.string(),
+                })
+            )
+            .mutation(({ ctx, input }) => {
+                const p = projectOr404(ctx, input.projectId);
+                const { abs, rel } = resolveInRoot(p.path, input.path);
+                const why = writeRefusal(rel);
+                if (why) throw new TRPCError({ code: 'BAD_REQUEST', message: why });
+                const cur = existsSync(abs) ? readFileSync(abs, 'utf8') : null;
+                if ((cur === null ? '' : sha(cur)) !== input.baseHash)
+                    throw new TRPCError({
+                        code: 'CONFLICT',
+                        message: 'The file changed since you opened it; reload it first',
+                    });
+                writeFileSync(abs, input.content);
+                ctx.ledger.record(p.id, { chatId: '', turnId: '', path: rel, kind: 'human' }, cur, input.content);
+                ctx.bus.emit({ type: 'files', projectId: p.id });
+                return { hash: sha(input.content) };
+            }),
         tree: proc.input(z.object({ projectId: z.string(), path: z.string() })).query(async ({ ctx, input }) => {
             const p = projectOr404(ctx, input.projectId);
             // The same boundary as the agent's file tools: realpath, no escape from the root.

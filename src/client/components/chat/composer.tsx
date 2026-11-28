@@ -214,6 +214,7 @@ export function Composer({
     cost,
     autoFocus,
     placeholder = 'Ask anything. @ files, / commands',
+    initialText = '',
     banner,
     safety,
     onSafety,
@@ -228,11 +229,13 @@ export function Composer({
     cost?: string;
     autoFocus?: boolean;
     placeholder?: string;
+    /** Text the composer starts with (a rewound message to edit and resend). */
+    initialText?: string;
     banner?: React.ReactNode;
     safety?: SafetyState;
     onSafety?: (s: SafetyState) => void;
 }) {
-    const [text, setText] = React.useState('');
+    const [text, setText] = React.useState(initialText);
     const ta = React.useRef<HTMLTextAreaElement>(null);
     // Auto-grow up to the max height (scrolls after that).
     React.useLayoutEffect(() => {

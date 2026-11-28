@@ -11,6 +11,8 @@ import { BrowserManager } from './agent/browser.ts';
 import { McpManager } from './agent/mcp.ts';
 import { WriteGate } from './agent/write-gate.ts';
 import { PtyManager } from './pty.ts';
+import { Ledger } from './ledger.ts';
+import { FileWatchers } from './diffs.ts';
 import { WebSocketServer } from 'ws';
 import { CSRF_COOKIE, RUN_COOKIE, cookie, safeEqual } from './security.ts';
 import { newKeys, type Keys } from './security.ts';
@@ -72,6 +74,8 @@ export async function startForge(o: ForgeOptions): Promise<ForgeServer> {
         mcp: null as unknown as McpManager,
         writes: null as unknown as WriteGate,
         ptys: null as unknown as PtyManager,
+        ledger: new Ledger(o.core.home),
+        watch: null as unknown as FileWatchers,
         origin: () => `http://127.0.0.1:${bound}`,
     };
     ctx.dev = new DevManager(ctx);
@@ -79,6 +83,7 @@ export async function startForge(o: ForgeOptions): Promise<ForgeServer> {
     ctx.mcp = new McpManager(ctx);
     ctx.writes = new WriteGate(ctx);
     ctx.ptys = new PtyManager(ctx);
+    ctx.watch = new FileWatchers(ctx);
     let projectId: string | undefined;
     if (o.open) projectId = ctx.store.openProject(o.open).id;
 
@@ -134,6 +139,7 @@ export async function startForge(o: ForgeOptions): Promise<ForgeServer> {
             for (const a of ctx.runs.values()) a.abort();
             ctx.writes.closeAll();
             ctx.ptys.closeAll();
+            ctx.watch.closeAll();
             wss.close();
             await ctx.mcp.closeAll();
             await ctx.browsers.closeAll();

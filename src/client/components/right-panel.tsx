@@ -3,6 +3,7 @@ import {
     AppWindowIcon,
     CircleAlertIcon,
     FileDiffIcon,
+    FileCodeIcon,
     FolderTreeIcon,
     MousePointerClickIcon,
     SquareTerminalIcon,
@@ -15,6 +16,8 @@ import { Empty } from './empty';
 import { FilesTab } from './files-tab';
 import { AgentTab } from './agent-tab';
 import { TerminalPanel } from './terminal-panel';
+import { DiffTab } from './diff-tab';
+import { FileTab } from './file-tab';
 import { Preview, type DevInfo } from './preview';
 
 /**
@@ -27,6 +30,7 @@ const TABS: { id: PanelTab; label: string; icon: LucideIcon }[] = [
     { id: 'agent', label: 'Agent', icon: MousePointerClickIcon },
     { id: 'diff', label: 'Diff', icon: FileDiffIcon },
     { id: 'files', label: 'Files', icon: FolderTreeIcon },
+    { id: 'file', label: 'File', icon: FileCodeIcon },
     { id: 'terminal', label: 'Terminal', icon: SquareTerminalIcon },
     { id: 'problems', label: 'Problems', icon: CircleAlertIcon },
     { id: 'plan', label: 'Push plan', icon: UploadIcon },
@@ -94,6 +98,10 @@ export function RightPanel({ projectId, dev, onRestart }: { projectId: string; d
                     <AgentTab projectId={projectId} />
                 ) : ui.panelTab === 'terminal' ? (
                     <TerminalPanel projectId={projectId} />
+                ) : ui.panelTab === 'diff' ? (
+                    <DiffTab projectId={projectId} />
+                ) : ui.panelTab === 'file' ? (
+                    <FileTab projectId={projectId} />
                 ) : ui.panelTab === 'files' ? (
                     <FilesTab projectId={projectId} />
                 ) : later ? (

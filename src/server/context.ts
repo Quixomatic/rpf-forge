@@ -4,6 +4,8 @@ import type { BrowserManager } from './agent/browser.ts';
 import type { McpManager } from './agent/mcp.ts';
 import type { WriteGate } from './agent/write-gate.ts';
 import type { PtyManager } from './pty.ts';
+import type { Ledger } from './ledger.ts';
+import type { FileWatchers } from './diffs.ts';
 import type { EventBus } from './events.ts';
 import type { SettingsStore } from './settings.ts';
 import type { Store } from './store.ts';
@@ -30,6 +32,10 @@ export interface ForgeContext {
     writes: WriteGate;
     /** Terminal sessions (the user's shells, mirrors of the agent's commands). */
     ptys: PtyManager;
+    /** The edit ledger (undo, diffs). */
+    ledger: Ledger;
+    /** File watchers per open project. */
+    watch: FileWatchers;
     /** Forge's own origin (http://127.0.0.1:<port>), known once listening; dev servers allow it to frame them. */
     origin(): string;
 }

@@ -305,6 +305,95 @@ try {
         readFileSync(join(PROJ, 'components', 'main.tsx'), 'utf8').startsWith('export const a = 1; // forge\n')
     );
 
+    // F3: the ledger behind the edit run: diff scopes, undo, outside edits, accept / revert, rewind.
+    {
+        const mainFile = join(PROJ, 'components', 'main.tsx');
+        let rec = await trpc('chats.get', { projectId: pid, chatId: c2.id });
+        const editPart = rec.messages[1].parts.find((p: any) => p.type === 'tool-edit_file');
+        const editId = editPart?.output?.editId;
+        ok('edit result carries its editId', typeof editId === 'string');
+        const ed = await trpc('edits.diff', { projectId: pid, editId });
+        ok(
+            'edit diff has before and after',
+            ed.old.startsWith('export const a = 1;\n') && ed.new.startsWith('export const a = 1; // forge')
+        );
+        let files = await trpc('diffs.files', { projectId: pid, chatId: c2.id, scope: 'session' });
+        ok(
+            'session scope lists the edited file (agent)',
+            files.length === 1 &&
+                files[0].path === 'components/main.tsx' &&
+                files[0].origin === 'agent' &&
+                files[0].added === 1
+        );
+        const turn = await trpc('diffs.files', { projectId: pid, chatId: c2.id, scope: 'turn' });
+        ok('turn scope lists it too', turn.length === 1);
+        const u = await trpc('edits.undo', { projectId: pid, chatId: c2.id, editId }, true);
+        ok(
+            'undo restores the file',
+            u.ok && readFileSync(mainFile, 'utf8') === 'export const a = 1;\nexport const b = 2;\n'
+        );
+        files = await trpc('diffs.files', { projectId: pid, chatId: c2.id, scope: 'session' });
+        ok('after undo the session is clean', files.length === 0);
+        const undoneIds = await trpc('edits.undone', { projectId: pid });
+        ok('undone list has the edit', undoneIds.includes(editId));
+        // Redo through the ledger (undo the undo), then an outside edit shows as such.
+        const all = readFileSync(join(HOME, 'projects', pid, 'ledger.jsonl'), 'utf8')
+            .trim()
+            .split('\n')
+            .map((l) => JSON.parse(l));
+        const undoRec = all.filter((r: any) => r.kind === 'undo').at(-1);
+        await trpc('edits.undo', { projectId: pid, chatId: c2.id, editId: undoRec.editId }, true);
+        writeFileSync(mainFile, readFileSync(mainFile, 'utf8') + '// by hand\n');
+        files = await trpc('diffs.files', { projectId: pid, chatId: c2.id, scope: 'session' });
+        ok('a change made outside Forge is marked outside', files[0]?.origin === 'outside');
+        await trpc('diffs.accept', { projectId: pid, chatId: c2.id, path: 'components/main.tsx' }, true);
+        files = await trpc('diffs.files', { projectId: pid, chatId: c2.id, scope: 'session' });
+        ok('accept moves the session base (clean)', files.length === 0);
+        writeFileSync(mainFile, 'changed again\n');
+        await trpc('diffs.revert', { projectId: pid, chatId: c2.id, path: 'components/main.tsx' }, true);
+        ok('revert goes back to the accepted base', readFileSync(mainFile, 'utf8').endsWith('// by hand\n'));
+        // A human save from a file tab, guarded by the base hash.
+        const fr = await trpc('files.read', { projectId: pid, path: 'components/main.tsx' });
+        await trpc(
+            'files.write',
+            { projectId: pid, path: 'components/main.tsx', content: fr.content + '// tab\n', baseHash: fr.hash },
+            true
+        );
+        const stale = await fetch(`${srv.url}/api/trpc/files.write`, {
+            method: 'POST',
+            headers: H,
+            body: JSON.stringify({ projectId: pid, path: 'components/main.tsx', content: 'x', baseHash: fr.hash }),
+        });
+        ok(
+            'file tab: save works, a stale save is refused',
+            readFileSync(mainFile, 'utf8').endsWith('// tab\n') && stale.status === 409
+        );
+        const ro = await trpc('files.read', { projectId: pid, path: 'README.md' });
+        ok('file tab: reads text with a hash', ro.hash.length === 64 && !ro.binary);
+        // Rewind: a fresh edit chat, rewound to before its first message.
+        writeFileSync(mainFile, 'export const a = 1;\n');
+        const cr = await trpc('chats.create', { projectId: pid }, true);
+        await chat({
+            projectId: pid,
+            chatId: cr.id,
+            message: { id: 'ur1', role: 'user', parts: [{ type: 'text', text: 'edit components/main.tsx' }] },
+        });
+        ok('rewind setup: edited', readFileSync(mainFile, 'utf8').includes('// forge'));
+        const rw = await trpc('chats.rewind', { projectId: pid, chatId: cr.id, messageId: 'ur1' }, true);
+        ok(
+            'rewind undoes the turn and forks',
+            readFileSync(mainFile, 'utf8') === 'export const a = 1;\n' &&
+                rw.undone === 1 &&
+                rw.text === 'edit components/main.tsx'
+        );
+        const fork = await trpc('chats.get', { projectId: pid, chatId: rw.chatId });
+        rec = await trpc('chats.get', { projectId: pid, chatId: cr.id });
+        ok(
+            'the fork starts before the message; the original keeps its turns',
+            fork.messages.length === 0 && rec.messages.length === 2 && rec.rewoundTo === rw.chatId
+        );
+    }
+
     // Approval: delete asks, deny keeps the file, approve deletes
     const c3 = await trpc('chats.create', { projectId: pid }, true);
     const d1 = await chat({

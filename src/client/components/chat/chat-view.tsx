@@ -23,6 +23,9 @@ import { ChatContext, describe, toolName, type ToolPart } from './work-rows';
 
 /** First messages typed on a project's draft screen, handed to the chat view that opens next. */
 const drafts = new Map<string, { text: string; model: ModelChoice | null }>();
+/** Text to put back in a chat's composer when it opens (a rewound message). */
+const prefills = new Map<string, string>();
+
 export const queueDraft = (chatId: string, text: string, model: ModelChoice | null) =>
     drafts.set(chatId, { text, model });
 
@@ -85,6 +88,14 @@ function ChatInner({
     modelRef.current = model;
     const setModelMut = useMutation(trpc.chats.setModel.mutationOptions());
     const stopMut = useMutation(trpc.chats.stop.mutationOptions());
+    const rewindMut = useMutation(trpc.chats.rewind.mutationOptions());
+    const undoTurnMut = useMutation(trpc.edits.undoTurn.mutationOptions());
+    const navigate = useNavigate();
+    const [prefill] = React.useState(() => {
+        const t = prefills.get(chatId) || '';
+        prefills.delete(chatId);
+        return t;
+    });
     const [safety, setSafety] = React.useState<SafetyState | undefined>(initialSafety);
     const safetyMut = useMutation(trpc.chats.setSafety.mutationOptions());
     const [runStarted, setRunStarted] = React.useState(Date.now());
@@ -172,6 +183,21 @@ function ChatInner({
             <ChatContext.Provider
                 value={{
                     projectId,
+                    chatId,
+                    onRewind: async (messageId) => {
+                        setError(undefined);
+                        try {
+                            const r = await rewindMut.mutateAsync({ projectId, chatId, messageId });
+                            prefills.set(r.chatId, r.text);
+                            navigate({ to: '/p/$projectId/c/$chatId', params: { projectId, chatId: r.chatId } });
+                        } catch (e) {
+                            setError((e as Error).message);
+                        }
+                    },
+                    onUndoTurn: async (turnId) => {
+                        const r = await undoTurnMut.mutateAsync({ projectId, chatId, turnId });
+                        if (!r.ok && 'conflictPath' in r) setError(`Undo stopped at ${r.conflictPath}: ${r.message}`);
+                    },
                     // The answer to an `ask` question becomes the tool's output; then the turn continues.
                     onAnswer: (toolCallId, answer) => {
                         setError(undefined);
@@ -208,6 +234,7 @@ function ChatInner({
                         c.stop();
                         stopMut.mutate({ chatId });
                     }}
+                    initialText={prefill}
                     safety={safety}
                     onSafety={(s) => {
                         setSafety(s);

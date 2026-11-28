@@ -5,7 +5,7 @@ import { useSyncExternalStore } from 'react';
  * terminal drawer, the theme. A tiny external store instead of a state library: a handful of keys, read everywhere.
  */
 
-export type PanelTab = 'preview' | 'agent' | 'diff' | 'files' | 'terminal' | 'problems' | 'plan';
+export type PanelTab = 'preview' | 'agent' | 'diff' | 'files' | 'file' | 'terminal' | 'problems' | 'plan';
 export type Theme = 'system' | 'light' | 'dark';
 
 export interface UiState {
@@ -19,6 +19,12 @@ export interface UiState {
     drawerHeight: number;
     /** The terminal session shown in the drawer and the Terminal tab. */
     activeTerminal: string;
+    /** The Diff tab's scope, layout and selected file. */
+    diffScope: 'turn' | 'session' | 'head';
+    diffSplit: boolean;
+    diffPath: string;
+    /** The file open in the File tab. */
+    openFile: string;
     theme: Theme;
     /** The sidebar's view: chats by recency (cards) or grouped under their projects. */
     sidebarView: 'recent' | 'projects';
@@ -33,6 +39,10 @@ const DEFAULTS: UiState = {
     drawerOpen: false,
     drawerHeight: 280,
     activeTerminal: '',
+    diffScope: 'session',
+    diffSplit: false,
+    diffPath: '',
+    openFile: '',
     theme: 'system',
     sidebarView: 'projects',
 };

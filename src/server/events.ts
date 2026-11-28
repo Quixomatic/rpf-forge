@@ -12,6 +12,7 @@ export type ForgeEvent =
     | { type: 'projects' }
     | { type: 'settings' }
     | { type: 'terminals'; projectId: string }
+    | { type: 'files'; projectId: string }
     | { type: 'agent'; projectId: string; running: boolean; headless?: boolean }
     | {
           type: 'browserWrite';

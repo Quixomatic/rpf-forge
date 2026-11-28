@@ -25,10 +25,15 @@ import {
     ScanSearchIcon,
     UploadIcon,
     TerminalIcon,
+    RotateCcwIcon,
     type LucideIcon,
 } from 'lucide-react';
 import { cn, clock } from '@/lib/utils';
 import { setUi } from '@/lib/ui-state';
+import { useMutation, useQuery } from '@tanstack/react-query';
+import { useTRPC } from '@/lib/trpc';
+
+const DiffView = React.lazy(() => import('../diff-view'));
 
 /**
  * Work rows (design §3.5): one line per tool call (icon, label, trailing timestamp, a chevron when expandable), no
@@ -301,8 +306,76 @@ function Shots({ ids }: { ids: string[] }) {
 /** The chat a row belongs to (blob URLs) and how to answer the agent's questions. */
 export const ChatContext = React.createContext<{
     projectId: string;
+    chatId: string;
     onAnswer: (toolCallId: string, answer: string) => void;
-}>({ projectId: '', onAnswer: () => {} });
+    /** Rewind to before a user message (undo its turn and later ones, fork the chat). */
+    onRewind: (messageId: string) => void;
+    /** Undo every edit of a turn (the turn's user message id). */
+    onUndoTurn: (turnId: string) => void;
+}>({ projectId: '', chatId: '', onAnswer: () => {}, onRewind: () => {}, onUndoTurn: () => {} });
+
+/** Tools whose rows are file edits (diff stat, View diff, Undo). */
+const EDIT_TOOLS = new Set(['edit_file', 'write_file', 'delete_path']);
+
+/**
+ * An edit row's actions and inline diff: "View diff" (the Diff tab at this file), Undo (through the ledger; a
+ * conflicting undo says so instead of writing), and when the row is expanded, the edit's own diff.
+ */
+function useEdit(part: ToolPart) {
+    const { projectId, chatId } = React.useContext(ChatContext);
+    const trpc = useTRPC();
+    const editId: string | undefined = part.output?.editId;
+    const undone = useQuery({ ...trpc.edits.undone.queryOptions({ projectId }), enabled: !!editId && !!projectId });
+    const undo = useMutation(trpc.edits.undo.mutationOptions());
+    const [msg, setMsg] = React.useState('');
+    if (!editId || !EDIT_TOOLS.has(toolName(part))) return null;
+    const isUndone = !!undone.data?.includes(editId);
+    const actions = (
+        <span className="flex shrink-0 items-center gap-2 text-xs opacity-0 transition-opacity group-hover/timeline-row:opacity-100 group-focus-within/timeline-row:opacity-100">
+            <button
+                className="text-muted-foreground hover:text-foreground hover:underline"
+                onClick={(e) => {
+                    e.stopPropagation();
+                    setUi({ panelOpen: true, panelTab: 'diff', diffScope: 'session', diffPath: part.output?.path });
+                }}
+            >
+                View diff
+            </button>
+            {!isUndone && (
+                <button
+                    className="inline-flex items-center gap-1 text-muted-foreground hover:text-foreground"
+                    title="Undo this edit"
+                    onClick={async (e) => {
+                        e.stopPropagation();
+                        const r = await undo.mutateAsync({ projectId, chatId, editId });
+                        setMsg(r.ok ? '' : r.message || 'Undo failed');
+                    }}
+                >
+                    <RotateCcwIcon className="size-3" /> Undo
+                </button>
+            )}
+        </span>
+    );
+    return { editId, isUndone, actions, msg };
+}
+
+/** The diff of one edit, from the ledger (expanded edit rows). */
+function EditDiff({ editId }: { editId: string }) {
+    const { projectId } = React.useContext(ChatContext);
+    const trpc = useTRPC();
+    const d = useQuery(trpc.edits.diff.queryOptions({ projectId, editId }));
+    if (!d.data) return null;
+    return (
+        <div
+            onClick={(e) => e.stopPropagation()}
+            className="ms-7 mt-0.5 mb-1.5 max-h-96 cursor-auto overflow-auto rounded-lg border"
+        >
+            <React.Suspense fallback={<div className="h-10" />}>
+                <DiffView path={d.data.path} oldText={d.data.old} newText={d.data.new} />
+            </React.Suspense>
+        </div>
+    );
+}
 
 /** The agent's question (`ask`): the question, its choices, a free answer; read-only once answered. */
 export function AskCard({ part }: { part: ToolPart }) {
@@ -419,8 +492,10 @@ function RowLine({
     open,
     expandable,
     onToggle,
+    actions,
     children,
 }: RowView & {
+    actions?: React.ReactNode;
     at?: string;
     live?: boolean;
     error?: boolean;
@@ -477,6 +552,7 @@ function RowLine({
                         </span>
                     </div>
                 </div>
+                {actions}
                 <RowTime at={at} />
                 {error && <XIcon aria-hidden className="size-3 shrink-0 text-tool-error-icon/40" />}
                 {expandable && (
@@ -530,9 +606,12 @@ export function ToolRow({
     // "Always allow this session" is offered only for ordinary commands, never for instance-reaching ones.
     const canAlways = toolName(part) === 'shell' && /^command:/.test(part.approval?.requestReason || '');
     const live = part.state === 'input-streaming' || part.state === 'input-available';
+    const ed = useEdit(part);
     return (
         <RowLine
             {...view}
+            meta={ed?.isUndone ? 'undone' : ed?.msg || view.meta}
+            actions={ed?.actions}
             at={at}
             live={live}
             error={failed(part)}
@@ -577,7 +656,8 @@ export function ToolRow({
             {Array.isArray(part.output?.screenshots) && part.output.screenshots.length > 0 && (
                 <Shots ids={part.output.screenshots} />
             )}
-            {open && toolName(part) !== 'shell' && <Details part={part} />}
+            {open && ed && !ed.isUndone && <EditDiff editId={ed.editId} />}
+            {open && toolName(part) !== 'shell' && !ed && <Details part={part} />}
         </RowLine>
     );
 }

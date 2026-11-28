@@ -1,0 +1,176 @@
+import { execFileSync } from 'node:child_process';
+import { existsSync, readFileSync, statSync, watch, type FSWatcher } from 'node:fs';
+import { join } from 'node:path';
+import type { ForgeContext } from './context.ts';
+import { sha, type EditRecord } from './ledger.ts';
+import { lineStat } from './agent/file-tools.ts';
+import { gitInfo } from './project-info.ts';
+
+/**
+ * The Diff tab's scopes (design §6): what changed in a chat's latest turn, in the chat's session (since its first edit,
+ * or since the user last accepted a file), or against git HEAD. Agent edits come from the ledger; a file whose content
+ * differs from the ledger's last version of it was changed outside Forge (the user, their editor, a tool) and is shown
+ * as such, never reverted automatically.
+ */
+
+export type DiffScope = 'turn' | 'session' | 'head';
+
+export interface ChangedFile {
+    path: string;
+    status: 'modified' | 'added' | 'deleted';
+    added: number;
+    removed: number;
+    /** agent: last written by Forge; outside: changed since Forge's last write; git: from git status (head scope). */
+    origin: 'agent' | 'outside' | 'git';
+}
+
+/** Reads a project file as text (null when absent, a folder, or larger than 2 MB). */
+function readCurrent(root: string, rel: string): string | null {
+    const abs = join(root, rel);
+    if (!existsSync(abs)) return null;
+    const st = statSync(abs);
+    if (!st.isFile() || st.size > 2 * 1024 * 1024) return null;
+    return readFileSync(abs, 'utf8');
+}
+
+/** The file as git HEAD has it (null when untracked or no repository). */
+function gitHead(root: string, rel: string): string | null {
+    try {
+        return execFileSync('git', ['show', `HEAD:${rel}`], {
+            cwd: root,
+            encoding: 'utf8',
+            windowsHide: true,
+            maxBuffer: 8 * 1024 * 1024,
+            stdio: ['ignore', 'pipe', 'ignore'],
+        });
+    } catch {
+        return null;
+    }
+}
+
+/**
+ * The base version of each file for a scope (path → base text, null for "didn't exist").
+ * @param recs the chat's ledger records (oldest first)
+ */
+function bases(
+    ctx: ForgeContext,
+    projectId: string,
+    recs: EditRecord[],
+    scope: DiffScope,
+    turnId?: string
+): Map<string, string | null> {
+    const out = new Map<string, string | null>();
+    const turn = scope === 'turn' ? turnId || [...recs].reverse().find((r) => r.turnId)?.turnId : undefined;
+    for (const r of recs) {
+        if (scope === 'turn' && r.turnId !== turn) continue;
+        // Accepting a file moves its session base to that moment.
+        if (r.kind === 'accept') {
+            if (scope === 'session') out.set(r.path, ctx.ledger.getText(projectId, r.after));
+            continue;
+        }
+        if (!out.has(r.path)) out.set(r.path, ctx.ledger.getText(projectId, r.before));
+    }
+    return out;
+}
+
+/** Last version Forge wrote of each path (to tell outside edits apart). */
+function lastWritten(projectId: string, all: EditRecord[]): Map<string, string | null> {
+    const m = new Map<string, string | null>();
+    for (const r of all) if (r.kind !== 'accept') m.set(r.path, r.after);
+    return m;
+}
+
+/**
+ * The changed files of a scope.
+ * @param chatId the chat (turn and session scopes)
+ */
+export async function changedFiles(
+    ctx: ForgeContext,
+    projectId: string,
+    chatId: string,
+    scope: DiffScope,
+    turnId?: string
+): Promise<ChangedFile[]> {
+    const project = ctx.store.project(projectId);
+    if (!project) return [];
+    const root = project.path;
+    const all = ctx.ledger.all(projectId);
+    const written = lastWritten(projectId, all);
+    const files: ChangedFile[] = [];
+    const push = (path: string, base: string | null, cur: string | null, origin: ChangedFile['origin']) => {
+        if (base === cur) return;
+        const st = lineStat(base, cur);
+        files.push({ path, status: base === null ? 'added' : cur === null ? 'deleted' : 'modified', ...st, origin });
+    };
+    if (scope === 'head') {
+        const git = await gitInfo(root);
+        for (const path of Object.keys(git.changes)) push(path, gitHead(root, path), readCurrent(root, path), 'git');
+    } else {
+        const recs = all.filter((r) => r.chatId === chatId);
+        for (const [path, base] of bases(ctx, projectId, recs, scope, turnId)) {
+            const cur = readCurrent(root, path);
+            const curHash = cur === null ? null : sha(cur);
+            push(path, base, cur, written.get(path) === curHash ? 'agent' : 'outside');
+        }
+    }
+    return files.sort((a, b) => a.path.localeCompare(b.path));
+}
+
+/** Base and current text of one file in a scope (for the diff view). */
+export function fileDiff(
+    ctx: ForgeContext,
+    projectId: string,
+    chatId: string,
+    scope: DiffScope,
+    path: string,
+    turnId?: string
+) {
+    const project = ctx.store.project(projectId);
+    if (!project) throw new Error('Unknown project');
+    const cur = readCurrent(project.path, path);
+    if (scope === 'head') return { path, old: gitHead(project.path, path) ?? '', new: cur ?? '' };
+    const recs = ctx.ledger.all(projectId).filter((r) => r.chatId === chatId);
+    const base = bases(ctx, projectId, recs, scope, turnId).get(path);
+    return { path, old: base ?? '', new: cur ?? '' };
+}
+
+/**
+ * Watches project folders for changes (the agent's, the user's, an editor's) and tells the UI, debounced, so the
+ * Diff tab, the file tree and open file tabs refresh. `.git/`, `.forge/` and `node_modules/` are ignored.
+ */
+export class FileWatchers {
+    private watchers = new Map<string, FSWatcher>();
+    private timers = new Map<string, NodeJS.Timeout>();
+    constructor(private readonly ctx: ForgeContext) {}
+
+    ensure(projectId: string): void {
+        if (this.watchers.has(projectId)) return;
+        const p = this.ctx.store.project(projectId);
+        if (!p || p.missing) return;
+        try {
+            const w = watch(p.path, { recursive: true }, (_ev, file) => {
+                const f = String(file || '').replace(/\\/g, '/');
+                if (/(^|\/)(\.git|\.forge|node_modules)(\/|$)/.test(f)) return;
+                clearTimeout(this.timers.get(projectId));
+                this.timers.set(
+                    projectId,
+                    setTimeout(() => this.ctx.bus.emit({ type: 'files', projectId }), 300)
+                );
+            });
+            w.on('error', () => this.stop(projectId));
+            this.watchers.set(projectId, w);
+        } catch {
+            // Recursive watching unsupported here: the UI refreshes on its own events instead.
+        }
+    }
+
+    stop(projectId: string): void {
+        this.watchers.get(projectId)?.close();
+        this.watchers.delete(projectId);
+        clearTimeout(this.timers.get(projectId));
+    }
+
+    closeAll(): void {
+        for (const id of [...this.watchers.keys()]) this.stop(id);
+    }
+}

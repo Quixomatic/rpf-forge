@@ -147,8 +147,12 @@ export async function runChat(ctx: ForgeContext, body: ChatRequest): Promise<Res
     const facts = ctx.core.workspaceFacts(project.path);
     const safety = chat.safety || { remoteWrites: false, browserWrites: false };
     const mcp = await ctx.mcp.tools(project.id, safety, chat.id);
+    // Every file write of this turn goes into the edit ledger (undo, diffs), keyed by the turn's user message.
+    const turnId = [...chat.messages].reverse().find((m) => m.role === 'user')?.id || '';
+    const onWrite = (rel: string, before: string | null, after: string | null) =>
+        ctx.ledger.record(project.id, { chatId: chat.id, turnId, path: rel, kind: 'agent' }, before, after).editId;
     const tools: ToolSet = {
-        ...fileTools(project.path),
+        ...fileTools(project.path, onWrite),
         ...mcp.tools,
         ask: askTool,
         shell: shellTool(ctx, project.id),

@@ -1,0 +1,193 @@
+import * as React from 'react';
+import { useMutation, useQuery } from '@tanstack/react-query';
+import { useParams } from '@tanstack/react-router';
+import { FileDiffIcon, HandIcon, SquarePenIcon } from 'lucide-react';
+import { useTRPC } from '@/lib/trpc';
+import { setUi, useUi } from '@/lib/ui-state';
+import { cn } from '@/lib/utils';
+import { DiffStat } from './chat/work-rows';
+import { Empty } from './empty';
+import { Spinner } from './ui/activity';
+import { Button } from './ui/button';
+import { Tip } from './ui/primitives';
+
+const DiffView = React.lazy(() => import('./diff-view'));
+
+/**
+ * The Diff tab (design §6): a scope switcher (this turn · session · git HEAD), unified / split, the changed files (agent
+ * edits ✎, outside edits ✋, new / deleted) with Accept and Revert in the session scope, and the selected file's diff.
+ * Diffs are read-only; Edit opens the file in a file tab.
+ */
+export function DiffTab({ projectId }: { projectId: string }) {
+    const trpc = useTRPC();
+    const ui = useUi();
+    const { chatId = '' } = useParams({ strict: false }) as { chatId?: string };
+    const scope = ui.diffScope;
+    const files = useQuery(trpc.diffs.files.queryOptions({ projectId, chatId, scope }));
+    const list = files.data || [];
+    const selected = list.find((f) => f.path === ui.diffPath) || list[0];
+    const diff = useQuery({
+        ...trpc.diffs.file.queryOptions({ projectId, chatId, scope, path: selected?.path || '' }),
+        enabled: !!selected,
+    });
+    const accept = useMutation(trpc.diffs.accept.mutationOptions());
+    const revert = useMutation(trpc.diffs.revert.mutationOptions());
+    const scopes: { id: typeof scope; label: string }[] = [
+        { id: 'turn', label: 'This turn' },
+        { id: 'session', label: 'Session' },
+        { id: 'head', label: 'vs git HEAD' },
+    ];
+    return (
+        <div className="flex h-full flex-col">
+            <div className="flex h-9 shrink-0 items-center gap-1 border-b px-2">
+                <div className="inline-flex rounded-md bg-accent p-0.5">
+                    {scopes.map((s) => (
+                        <button
+                            key={s.id}
+                            onClick={() => setUi({ diffScope: s.id })}
+                            className={cn(
+                                'h-5 rounded px-2 text-2xs',
+                                scope === s.id
+                                    ? 'bg-background font-medium text-foreground shadow-xs/5'
+                                    : 'text-muted-foreground hover:text-foreground'
+                            )}
+                        >
+                            {s.label}
+                        </button>
+                    ))}
+                </div>
+                <span className="ms-auto" />
+                <div className="inline-flex rounded-md bg-accent p-0.5">
+                    {(['unified', 'split'] as const).map((v) => (
+                        <button
+                            key={v}
+                            onClick={() => setUi({ diffSplit: v === 'split' })}
+                            className={cn(
+                                'h-5 rounded px-2 text-2xs capitalize',
+                                ui.diffSplit === (v === 'split')
+                                    ? 'bg-background font-medium text-foreground shadow-xs/5'
+                                    : 'text-muted-foreground hover:text-foreground'
+                            )}
+                        >
+                            {v}
+                        </button>
+                    ))}
+                </div>
+            </div>
+            {files.isLoading ? (
+                <div className="flex flex-1 items-center justify-center">
+                    <Spinner size="sm" muted />
+                </div>
+            ) : !list.length ? (
+                <Empty icon={FileDiffIcon} title="No changes">
+                    {scope === 'head'
+                        ? 'Nothing differs from git HEAD (or this folder isn’t a git repository).'
+                        : chatId
+                          ? 'The agent’s edits in this chat show here, with undo.'
+                          : 'Open a chat to see its changes.'}
+                </Empty>
+            ) : (
+                <>
+                    <div className="max-h-[40%] shrink-0 overflow-y-auto border-b py-1">
+                        {list.map((f) => (
+                            <div
+                                key={f.path}
+                                onClick={() => setUi({ diffPath: f.path })}
+                                className={cn(
+                                    'group mx-1 flex h-7 cursor-pointer items-center gap-2 rounded-md px-2 text-[13px]',
+                                    f.path === selected?.path ? 'bg-accent' : 'hover:bg-accent/60'
+                                )}
+                            >
+                                <Tip
+                                    label={
+                                        f.origin === 'outside'
+                                            ? 'Changed outside Forge'
+                                            : f.origin === 'git'
+                                              ? 'git status'
+                                              : 'Edited by the agent'
+                                    }
+                                >
+                                    <span className="flex size-4 items-center justify-center text-icon-muted">
+                                        {f.origin === 'outside' ? (
+                                            <HandIcon className="size-3.5" />
+                                        ) : (
+                                            <SquarePenIcon className="size-3.5" />
+                                        )}
+                                    </span>
+                                </Tip>
+                                <span
+                                    className={cn(
+                                        'min-w-0 flex-1 truncate font-mono text-xs',
+                                        f.status === 'deleted' && 'line-through opacity-70'
+                                    )}
+                                >
+                                    {f.path}
+                                </span>
+                                {f.status !== 'modified' && (
+                                    <span className="text-2xs text-muted-foreground">{f.status}</span>
+                                )}
+                                <DiffStat added={f.added} removed={f.removed} />
+                                {scope === 'session' && chatId && (
+                                    <span className="hidden items-center gap-1 group-hover:flex">
+                                        <Button
+                                            size="xs"
+                                            variant="ghost-muted"
+                                            onClick={(e) => {
+                                                e.stopPropagation();
+                                                revert.mutate({ projectId, chatId, path: f.path });
+                                            }}
+                                        >
+                                            Revert
+                                        </Button>
+                                        <Button
+                                            size="xs"
+                                            variant="outline"
+                                            onClick={(e) => {
+                                                e.stopPropagation();
+                                                accept.mutate({ projectId, chatId, path: f.path });
+                                            }}
+                                        >
+                                            Accept
+                                        </Button>
+                                    </span>
+                                )}
+                            </div>
+                        ))}
+                    </div>
+                    <div className="min-h-0 flex-1 overflow-auto">
+                        {selected && (
+                            <div className="flex h-8 items-center gap-2 border-b px-3 text-xs">
+                                <span className="min-w-0 flex-1 truncate font-mono">{selected.path}</span>
+                                {selected.status !== 'deleted' && (
+                                    <Button
+                                        size="xs"
+                                        variant="ghost"
+                                        onClick={() => setUi({ panelTab: 'file', openFile: selected.path })}
+                                    >
+                                        Edit
+                                    </Button>
+                                )}
+                            </div>
+                        )}
+                        {diff.data ? (
+                            <React.Suspense
+                                fallback={
+                                    <div className="flex h-20 items-center justify-center">
+                                        <Spinner size="sm" muted />
+                                    </div>
+                                }
+                            >
+                                <DiffView
+                                    path={diff.data.path}
+                                    oldText={diff.data.old}
+                                    newText={diff.data.new}
+                                    split={ui.diffSplit}
+                                />
+                            </React.Suspense>
+                        ) : null}
+                    </div>
+                </>
+            )}
+        </div>
+    );
+}

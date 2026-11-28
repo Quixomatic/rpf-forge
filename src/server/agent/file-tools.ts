@@ -6,11 +6,12 @@ import { MAX_WRITE_BYTES, SKIP_DIRS, SandboxError, resolveInRoot, writeRefusal }
 
 /**
  * Forge's own file tools (design §5.1), scoped to the project folder. Reads run freely; writes run and report a line
- * diff stat (the edit ledger and undo arrive in F3 and hook in through `onWrite`); deletes need an approval.
+ * diff stat and are recorded in the edit ledger through `onWrite` (their `editId` is in the result, for Undo); deletes
+ * need an approval.
  */
 
 /** Called after every successful write with the before/after contents (null = absent), for the ledger (F3). */
-export type WriteHook = (rel: string, before: string | null, after: string | null) => void;
+export type WriteHook = (rel: string, before: string | null, after: string | null) => string | void;
 
 const MAX_READ_LINES = 2000;
 const MAX_RESULTS = 200;
@@ -116,8 +117,8 @@ export function fileTools(root: string, onWrite: WriteHook = () => {}): ToolSet 
         const before = existsSync(abs) ? readFileSync(abs, 'utf8') : null;
         mkdirSync(dirname(abs), { recursive: true });
         writeFileSync(abs, content);
-        onWrite(rel, before, content);
-        return { rel, before };
+        const editId = onWrite(rel, before, content) || undefined;
+        return { rel, before, editId };
     };
 
     return {
@@ -218,8 +219,8 @@ export function fileTools(root: string, onWrite: WriteHook = () => {}): ToolSet 
             description: 'Create or overwrite a text file in the project with the full content given.',
             inputSchema: z.object({ path: z.string(), content: z.string() }),
             execute: async ({ path, content }) => {
-                const { rel, before } = write(path, content);
-                return { path: rel, created: before === null, ...lineStat(before, content) };
+                const { rel, before, editId } = write(path, content);
+                return { path: rel, created: before === null, editId, ...lineStat(before, content) };
             },
         }),
         edit_file: tool({
@@ -243,8 +244,8 @@ export function fileTools(root: string, onWrite: WriteHook = () => {}): ToolSet 
                         };
                     next = next.replace(e.oldText, () => e.newText);
                 }
-                write(path, next);
-                return { path: rel, edits: edits.length, ...lineStat(before, next) };
+                const { editId } = write(path, next);
+                return { path: rel, edits: edits.length, editId, ...lineStat(before, next) };
             },
         }),
         rename_path: tool({
@@ -277,8 +278,8 @@ export function fileTools(root: string, onWrite: WriteHook = () => {}): ToolSet 
                 const isDir = statSync(abs).isDirectory();
                 const before = isDir ? null : readFileSync(abs, 'utf8');
                 rmSync(abs, { recursive: true });
-                if (!isDir) onWrite(rel, before, null);
-                return { path: rel, deleted: true, folder: isDir, ...(isDir ? {} : lineStat(before, null)) };
+                const editId = isDir ? undefined : onWrite(rel, before, null) || undefined;
+                return { path: rel, deleted: true, folder: isDir, editId, ...(isDir ? {} : lineStat(before, null)) };
             },
         }),
     };

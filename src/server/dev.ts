@@ -99,6 +99,8 @@ export class DevManager {
         }
         const project = this.ctx.store.project(projectId);
         if (!project) throw new Error('Unknown project');
+        // A project on screen also gets its file watcher (diffs, tree and file tabs refresh on changes).
+        this.ctx.watch.ensure(projectId);
         const e: Entry = { state: 'starting', log: [], lastSeen: Date.now(), startedAt: new Date().toISOString() };
         this.entries.set(projectId, e);
         const emit = () =>

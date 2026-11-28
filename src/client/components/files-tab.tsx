@@ -3,6 +3,7 @@ import { useQuery } from '@tanstack/react-query';
 import { ChevronRightIcon, FileIcon, FolderIcon, FolderOpenIcon } from 'lucide-react';
 import { useTRPC } from '@/lib/trpc';
 import { cn } from '@/lib/utils';
+import { setUi } from '@/lib/ui-state';
 import { Spinner } from './ui/activity';
 
 /**
@@ -57,7 +58,9 @@ function Node({
         <>
             <button
                 type="button"
-                onClick={() => entry.type === 'dir' && setOpen(!open)}
+                onClick={() =>
+                    entry.type === 'dir' ? setOpen(!open) : setUi({ panelTab: 'file', openFile: entry.path })
+                }
                 title={entry.path}
                 className="group flex h-6 w-full items-center gap-1.5 rounded-md pe-2 text-left text-[13px] hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring/70 focus-visible:outline-none focus-visible:ring-inset"
                 style={{ paddingInlineStart: 6 + depth * 12 }}
