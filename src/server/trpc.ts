@@ -143,6 +143,10 @@ export const router = t.router({
         portals: proc
             .input(z.object({ profile: z.string() }))
             .query(({ ctx, input }) => created(() => ctx.create.api().portals(input.profile))),
+        /** The Component start's picker: an application's components. */
+        components: proc
+            .input(z.object({ profile: z.string(), appId: z.string() }))
+            .query(({ ctx, input }) => created(() => ctx.create.api().components(input.profile, input.appId))),
         portal: proc
             .input(z.object({ profile: z.string(), ref: z.string() }))
             .query(({ ctx, input }) => created(() => ctx.create.api().portal(input.profile, input.ref))),
@@ -231,6 +235,35 @@ export const router = t.router({
             .mutation(({ ctx, input }) =>
                 created(async () => {
                     const job = ctx.create.startPull(input.profile, { ...input, folder: userFolder(input.folder) });
+                    return { jobId: job.id };
+                })
+            ),
+        /** The Component start: a component workspace into an empty folder (a new update set is the only write). */
+        startComponents: proc
+            .input(
+                z.object({
+                    profile: z.string(),
+                    app: z.string(),
+                    components: z.array(z.string().regex(/^[a-z][a-z0-9_-]{0,39}\/[a-z][a-z0-9-]{0,79}$/)).max(200),
+                    newComponent: z
+                        .object({
+                            id: z.string().regex(/^[a-z][a-z0-9_-]{0,39}\/[a-z][a-z0-9-]{0,79}$/),
+                            kind: z.enum(['widget', 'primitive', 'block', 'layout', 'utility']),
+                        })
+                        .nullable()
+                        .optional(),
+                    folder: z.string(),
+                    updateSet: z.union([z.string(), z.object({ create: z.string().min(1).max(80) })]),
+                    extras: Extras,
+                })
+            )
+            .mutation(({ ctx, input }) =>
+                created(async () => {
+                    const job = ctx.create.startComponents(input.profile, {
+                        ...input,
+                        newComponent: input.newComponent || null,
+                        folder: userFolder(input.folder),
+                    });
                     return { jobId: job.id };
                 })
             ),

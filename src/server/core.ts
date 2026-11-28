@@ -159,6 +159,24 @@ export interface CreateApi {
         o: { portal: string; folder: string; updateSet: string; extras: CreateExtras; retry?: boolean },
         step: (line: string) => void
     ): Promise<Record<string, any>>;
+    /** The active components of an application (the Component start's picker): uniqueId, name, kind. */
+    components(profile: string, appId: string): Promise<any[]>;
+    /**
+     * The Component start: a component workspace in an empty folder, with the
+     * picked components pulled and an optional new one scaffolded; `updateSet` is a set's sys_id or `{ create }`.
+     */
+    componentWorkspace(
+        profile: string,
+        o: {
+            app: string;
+            components: string[];
+            newComponent?: { id: string; kind: string } | null;
+            folder: string;
+            updateSet: string | { create: string };
+            extras: CreateExtras;
+        },
+        step: (line: string) => void
+    ): Promise<Record<string, any>>;
 }
 
 /** What Settings › About and updates knows about rpf's own version. */

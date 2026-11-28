@@ -51,6 +51,21 @@ function alive(pid: number): boolean {
  * exit; a stale file is detected by its pid).
  * @param dir the workspace folder
  */
+/**
+ * True for a component-only workspace: its manifest says `kind: "component"`. Forge
+ * goes by the manifest only (a folder that merely has components/ isn't one), so a half-made portal folder still
+ * reports "no portal.mjs".
+ * @param dir the project folder
+ */
+export function isComponentWorkspace(dir: string): boolean {
+    try {
+        const m = JSON.parse(readFileSync(join(dir, 'forge.workspace.json'), 'utf8'));
+        return !!m && m.kind === 'component';
+    } catch {
+        return false;
+    }
+}
+
 export function externalSession(dir: string): { url: string; enterUrl: string; pid: number } | null {
     const f = join(dir, '.forge', 'dev', 'session.json');
     if (!existsSync(f)) return null;
@@ -110,11 +125,12 @@ export class DevManager {
             if (e.log.length > LOG_LINES) e.log.shift();
         };
 
-        if (!existsSync(join(project.path, 'portal.mjs'))) {
+        // A component workspace has no portal.mjs: its dev server opens the component stage instead.
+        if (!existsSync(join(project.path, 'portal.mjs')) && !isComponentWorkspace(project.path)) {
             Object.assign(e, {
                 state: 'failed',
                 code: 'no_portal',
-                error: 'This folder has no portal.mjs, so there is no portal to preview',
+                error: 'This folder has no portal.mjs (and no components), so there is nothing to preview',
             });
             emit();
             return this.status(projectId);

@@ -200,6 +200,78 @@ try {
     const again = await call('wizard.retryPull', { jobId: fj.id }, true);
     ok('retry pull: nothing left to retry', !!again.error);
 
+    // Component start (.plans/component-workspaces.md §6): the app's components, then a component workspace.
+    const cpre = await trpc('wizard.preflight', { profile: 'dev' });
+    ok('component: preflight reports the feature', cpre.componentWorkspaces === true);
+    const comps = await trpc('wizard.components', { profile: 'dev', appId: 'a1' });
+    ok(
+        'component: the app components, normalized',
+        Array.isArray(comps) && comps.length === 2 && comps[0].uniqueId === 'x_acme_crm/order-card' && !!comps[0].kind
+    );
+    const cf = join(PORTALS, 'crm-components');
+    const cj = await settle(
+        (
+            await trpc(
+                'wizard.startComponents',
+                {
+                    profile: 'dev',
+                    app: 'a1',
+                    components: ['x_acme_crm/order-card'],
+                    newComponent: { id: 'x_acme_crm/new-card', kind: 'widget' },
+                    folder: cf,
+                    updateSet: { create: 'CRM components' },
+                    extras,
+                },
+                true
+            )
+        ).jobId
+    );
+    const cman = existsSync(join(cf, 'forge.workspace.json'))
+        ? JSON.parse(readFileSync(join(cf, 'forge.workspace.json'), 'utf8'))
+        : null;
+    const cinst: any = cman ? Object.values(cman.instances)[0] : null;
+    ok(
+        'component: done and registered as a project',
+        cj.state === 'done' &&
+            !!cj.projectId &&
+            cman &&
+            cman.kind === 'component' &&
+            !existsSync(join(cf, 'portal.mjs')),
+        JSON.stringify(cj)
+    );
+    ok(
+        'component: the new set and both components',
+        !!cinst &&
+            cinst.updateSet.name === 'CRM components' &&
+            cinst.components.join() === 'x_acme_crm/new-card,x_acme_crm/order-card'
+    );
+    const bad = await call(
+        'wizard.startComponents',
+        { profile: 'dev', app: 'a1', components: ['Not An Id'], folder: join(PORTALS, 'x'), updateSet: 's1', extras },
+        true
+    );
+    ok('component: a malformed id is refused', !!bad.error);
+    const again2 = await settle(
+        (
+            await trpc(
+                'wizard.startComponents',
+                {
+                    profile: 'dev',
+                    app: 'a1',
+                    components: ['x_acme_crm/order-card'],
+                    folder: cf,
+                    updateSet: 's1',
+                    extras,
+                },
+                true
+            )
+        ).jobId
+    );
+    ok(
+        'component: a non-empty folder fails the job',
+        again2.state === 'failed' && /not empty/.test(again2.error || '')
+    );
+
     // Without the create API (an rpf build that lacks it), the wizard says so.
     ok('context: available', (await trpc('wizard.context')).available);
 } catch (e) {

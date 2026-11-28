@@ -270,6 +270,7 @@ export function mockCreateEngine(o: { stepMs?: number } = {}): CreateApi {
                 capabilities: { author: true, design: true, publish: false },
                 warning: '',
                 canCreateSets: true,
+                componentWorkspaces: true,
                 apps: APPS,
             };
         },
@@ -502,6 +503,98 @@ export function mockCreateEngine(o: { stepMs?: number } = {}): CreateApi {
             const files = writeWorkspace(opt.folder, slug, portal ? portal.name : slug, app, set, opt.extras);
             for (const f of files) step(`wrote ${f}`);
             return { folder: opt.folder, pull: { mode: 'fresh', written: 12 }, files };
+        },
+        // The components of an app (Table API rows on the instance): a few per mock app.
+        components: async (_p, appId) => {
+            const app = APPS.find((x) => x.id === appId);
+            if (!app) return [];
+            const ns = app.scope;
+            return [
+                { uniqueId: `${ns}/order-card`, name: 'Order card', kind: 'widget' },
+                { uniqueId: `${ns}/status-pill`, name: 'Status pill', kind: 'primitive' },
+            ];
+        },
+        componentWorkspace: async (profile, opt, step) => {
+            gate(profile);
+            if (!isEmpty(opt.folder))
+                throw Object.assign(new Error(`${opt.folder} is not empty: pick an empty or new folder`), {
+                    code: 'folder_not_empty',
+                });
+            const app = APPS.find((x) => x.id === opt.app || x.scope === opt.app);
+            if (!app || app.reactPortal)
+                throw Object.assign(
+                    new Error('Component workspaces need a scoped application other than React Portal'),
+                    {
+                        code: 'workspace_refused',
+                    }
+                );
+            let set: { id: string; name: string };
+            if (typeof opt.updateSet === 'object') {
+                step(`Creating the update set "${opt.updateSet.create}"`);
+                await delay(stepMs);
+                set = { id: 'set-new', name: opt.updateSet.create };
+            } else
+                set = (SETS[app.id] || []).find((s) => s.id === opt.updateSet) || {
+                    id: String(opt.updateSet),
+                    name: String(opt.updateSet),
+                };
+            step(`Pulling ${opt.components.join(', ') || 'no components'} into ${opt.folder}`);
+            await delay(stepMs);
+            const uids = opt.components.concat(opt.newComponent ? [opt.newComponent.id] : []);
+            mkdirSync(opt.folder, { recursive: true });
+            writeFileSync(
+                join(opt.folder, 'forge.workspace.json'),
+                JSON.stringify(
+                    {
+                        format: 1,
+                        kind: 'component',
+                        ignore: [],
+                        images: [],
+                        instances: {
+                            'mock.service-now.com': {
+                                url: 'https://mock.service-now.com',
+                                app: { scope: app.scope, id: app.id, name: app.name },
+                                updateSet: set,
+                                portal: { slug: '', id: '' },
+                                components: uids.slice().sort(),
+                                reactPortal: '1.73.0',
+                                syncedAt: new Date().toISOString(),
+                                syncedBy: 'forge (mock)',
+                                user: 'dana.reyes',
+                                schemaHash: 'mock',
+                                records: {},
+                                images: {},
+                                dependencies: {},
+                            },
+                        },
+                    },
+                    null,
+                    4
+                ) + '\n'
+            );
+            const files = ['forge.workspace.json'];
+            for (const uid of uids) {
+                const [ns = '', key = ''] = uid.split('/');
+                const dir = join(opt.folder, 'components', '@' + ns, key);
+                mkdirSync(dir, { recursive: true });
+                writeFileSync(
+                    join(dir, 'component.json'),
+                    JSON.stringify({ name: key, kind: 'widget' }, null, 4) + '\n'
+                );
+                writeFileSync(
+                    join(dir, 'main.tsx'),
+                    `export default function C() {\n    return <div>${key}</div>;\n}\n`
+                );
+                files.push(`components/@${ns}/${key}/`);
+            }
+            for (const f of files) step(`wrote ${f}`);
+            return {
+                kind: 'component',
+                folder: opt.folder,
+                app: { id: app.id, scope: app.scope },
+                updateSet: set,
+                files,
+            };
         },
     };
 }

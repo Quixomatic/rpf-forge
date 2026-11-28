@@ -14,7 +14,7 @@ import { withStableShapes } from './create-shapes.ts';
 /** One wizard run. */
 export interface CreateJob {
     id: string;
-    kind: 'create' | 'pull';
+    kind: 'create' | 'pull' | 'component';
     state: 'running' | 'done' | 'failed' | 'pull_failed';
     log: string[];
     folder: string;
@@ -114,6 +114,36 @@ export class CreateManager {
                     this.log(job, `The pull failed: ${r.pullError}. The draft portal exists; retry the pull.`);
                     this.finish(job, 'pull_failed');
                 } else this.finish(job, 'done');
+            } catch (e) {
+                job.error = codedMessage(e);
+                this.log(job, job.error);
+                this.finish(job, 'failed');
+            }
+        })();
+        return job;
+    }
+
+    /**
+     * The Component start: a component workspace (app, update set or a new one, picked components, an optional new
+     * one) in an empty folder, as a job like the others.
+     * @returns the job (it continues in the background)
+     */
+    startComponents(profile: string, o: Parameters<CreateApi['componentWorkspace']>[1]): CreateJob {
+        const api = this.api();
+        const job: CreateJob = {
+            id: randomUUID(),
+            kind: 'component',
+            state: 'running',
+            log: [],
+            folder: o.folder,
+            profile,
+            extras: o.extras,
+        };
+        this.jobs.set(job.id, job);
+        void (async () => {
+            try {
+                job.result = await api.componentWorkspace(profile, o, (l) => this.log(job, l));
+                this.finish(job, 'done');
             } catch (e) {
                 job.error = codedMessage(e);
                 this.log(job, job.error);

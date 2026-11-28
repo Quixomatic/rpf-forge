@@ -8,6 +8,7 @@ import {
     XIcon,
     DownloadIcon,
     InfoIcon,
+    PuzzleIcon,
     SearchIcon,
     SparklesIcon,
     TriangleAlertIcon,
@@ -32,6 +33,10 @@ import { Dialog as D } from '@base-ui/react/dialog';
  * set; read-only on the instance until the first push). **Review** always shows the instance's dry-run plan and its
  * hash, and "Create and open" runs exactly that plan. A progress log then replaces the step body; a failed pull after
  * a good create keeps the dialog open with "Retry pull" (the draft exists).
+ *
+ * **Component** makes a component-only workspace: the application and update set
+ * (or a new one), then components of that app to pull and / or a new one to scaffold. No portal and no plan: the only
+ * instance write is a new update set; the project's preview is the component stage.
  */
 
 /**
@@ -70,8 +75,23 @@ interface WizardSet {
     remembered: boolean;
 }
 
-type Start = 'new' | 'pull' | 'copy';
-type StepId = 'start' | 'instance' | 'app' | 'portal' | 'look' | 'folder' | 'review';
+type Start = 'new' | 'pull' | 'copy' | 'component';
+type StepId = 'start' | 'instance' | 'app' | 'portal' | 'components' | 'look' | 'folder' | 'review';
+
+/** Component kinds, as `rpf new component --kind` takes them. */
+const KINDS = ['widget', 'primitive', 'block', 'layout', 'utility'] as const;
+/** A component id (`<namespace>/<key>`), the shared id rules. */
+const COMPONENT_ID = /^[a-z][a-z0-9_-]{0,39}\/[a-z][a-z0-9-]{0,79}$/;
+
+/** The default folder of a component workspace: the app scope without its vendor prefix, plus -components. */
+function componentFolder(scope: string): string {
+    const base =
+        scope
+            .replace(/^x_[a-z0-9]+_/, '')
+            .replace(/[^a-z0-9-]+/g, '-')
+            .replace(/^-+|-+$/g, '') || 'app';
+    return `${base}-components`;
+}
 
 interface Draft {
     start: Start;
@@ -100,6 +120,11 @@ interface Draft {
     folder: string;
     folderTouched: boolean;
     extras: { prettierrc: boolean; gitignore: boolean; readme: boolean; skills: boolean; git: boolean };
+    /** Component start: existing components of the app to pull. */
+    components: string[];
+    /** Component start: a new component to scaffold ('' = none) and its kind. */
+    newId: string;
+    newKind: (typeof KINDS)[number];
 }
 
 const EMPTY: Draft = {
@@ -128,10 +153,14 @@ const EMPTY: Draft = {
     folder: '',
     folderTouched: false,
     extras: { prettierrc: true, gitignore: true, readme: true, skills: true, git: true },
+    components: [],
+    newId: '',
+    newKind: 'widget',
 };
 
 const STEP_LABEL: Record<StepId, string> = {
     start: 'Start from',
+    components: 'Components',
     instance: 'Instance',
     app: 'App and update set',
     portal: 'Portal',
@@ -142,6 +171,7 @@ const STEP_LABEL: Record<StepId, string> = {
 
 /** The steps a start goes through (Pull and Copy skip the look; the portal step means different things). */
 function stepsFor(start: Start): StepId[] {
+    if (start === 'component') return ['start', 'instance', 'app', 'components', 'folder', 'review'];
     return start === 'new'
         ? ['start', 'instance', 'app', 'portal', 'look', 'folder', 'review']
         : ['start', 'instance', 'app', 'portal', 'folder', 'review'];
@@ -243,6 +273,7 @@ function Wizard({ preset }: { preset?: Start }) {
     const planMut = useMutation(trpc.wizard.plan.mutationOptions());
     const runMut = useMutation(trpc.wizard.run.mutationOptions());
     const pullMut = useMutation(trpc.wizard.pull.mutationOptions());
+    const compMut = useMutation(trpc.wizard.startComponents.mutationOptions());
     const retryMut = useMutation(trpc.wizard.retryPull.mutationOptions());
     // One requestId per dialog: a retried "Create" after a dropped connection replays instead of creating twice.
     const requestId = React.useMemo(() => crypto.randomUUID(), []);
@@ -300,8 +331,18 @@ function Wizard({ preset }: { preset?: Start }) {
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [sets.data]);
 
+    const appRow = pre.data?.apps.find((a: any) => a.scope === d.app);
+    const componentsQ = useQuery({
+        ...trpc.wizard.components.queryOptions({ profile: d.profile, appId: appRow?.id || '' }),
+        enabled: enabled && d.start === 'component' && !!appRow && !appRow.reactPortal,
+    }) as unknown as {
+        data?: { uniqueId: string; name: string; kind: string }[];
+        isLoading: boolean;
+        error: { message: string } | null;
+    };
+
     // The slug follows the name until the user edits it; the folder follows the slug until edited.
-    const slug = d.start === 'pull' ? d.portal : d.slug;
+    const slug = d.start === 'pull' ? d.portal : d.start === 'component' ? componentFolder(d.app) : d.slug;
     const folderQ = useQuery({
         ...trpc.wizard.folder.queryOptions(
             d.folderTouched && d.folder ? { path: d.folder } : { slug: slug || 'portal' }
@@ -360,6 +401,12 @@ function Wizard({ preset }: { preset?: Start }) {
                     return 'The slug needs 2-40 lowercase letters, digits or dashes';
                 if (slugQ.data && !slugQ.data.available) return 'That slug is taken';
                 return '';
+            case 'components':
+                if (!pre.data?.componentWorkspaces) return 'This instance has no component workspaces yet';
+                if (appRow?.reactPortal) return "React Portal's own app can't hold a component workspace";
+                if (d.newId && !COMPONENT_ID.test(d.newId)) return 'The new component needs <namespace>/<key>';
+                if (d.newId && d.components.includes(d.newId)) return 'That component already exists';
+                return d.components.length || d.newId ? '' : 'Pick a component or name a new one';
             case 'folder':
                 return !d.folder
                     ? 'Pick a folder'
@@ -375,7 +422,7 @@ function Wizard({ preset }: { preset?: Start }) {
     const next = () => {
         const n = steps[idx + 1];
         if (!n) return;
-        if (n === 'review' && d.start !== 'pull')
+        if (n === 'review' && d.start !== 'pull' && d.start !== 'component')
             planMut.mutate({ profile: d.profile, answers: answersOf(d), folder: d.folder, extras: d.extras });
         setAt(n);
     };
@@ -383,6 +430,22 @@ function Wizard({ preset }: { preset?: Start }) {
 
     /** "Create and open" (New, Copy) or "Pull and open" (Pull). */
     const go = async () => {
+        if (d.start === 'component') {
+            const r = await compMut.mutateAsync({
+                profile: d.profile,
+                app: appRow?.id || d.app,
+                components: d.components,
+                newComponent: d.newId ? { id: d.newId, kind: d.newKind } : null,
+                folder: d.folder,
+                updateSet:
+                    d.setMode === 'new'
+                        ? { create: d.setName.trim() || `${appRow?.name || d.app} components (rpf)` }
+                        : d.setId,
+                extras: d.extras,
+            });
+            setJobId(r.jobId);
+            return;
+        }
         if (d.start === 'pull') {
             const r = await pullMut.mutateAsync({
                 profile: d.profile,
@@ -495,7 +558,11 @@ function Wizard({ preset }: { preset?: Start }) {
                             <AppStep
                                 d={d}
                                 set={set}
-                                apps={pre.data?.apps || []}
+                                apps={
+                                    d.start === 'component'
+                                        ? (pre.data?.apps || []).filter((a: any) => !a.reactPortal)
+                                        : pre.data?.apps || []
+                                }
                                 sets={sets.data || []}
                                 loadingSets={sets.isLoading}
                                 canCreateSets={d.start !== 'pull' && !!pre.data?.canCreateSets}
@@ -509,10 +576,21 @@ function Wizard({ preset }: { preset?: Start }) {
                                 slugCheck={slugQ.data}
                                 slugChecking={slugQ.isFetching}
                             />
+                        ) : at === 'components' ? (
+                            <ComponentsStep
+                                d={d}
+                                set={set}
+                                available={!!pre.data?.componentWorkspaces}
+                                rows={componentsQ.data || []}
+                                loading={componentsQ.isLoading}
+                                error={componentsQ.error?.message}
+                            />
                         ) : at === 'look' ? (
                             <LookStep d={d} set={set} profile={d.profile} />
                         ) : at === 'folder' ? (
                             <FolderStep d={d} set={set} free={folderQ.data} />
+                        ) : d.start === 'component' ? (
+                            <ComponentReview d={d} sets={(sets.data || []) as WizardSet[]} />
                         ) : (
                             <ReviewStep
                                 d={d}
@@ -547,14 +625,17 @@ function Wizard({ preset }: { preset?: Start }) {
                             {at === 'review' ? (
                                 <Button
                                     disabled={
-                                        (d.start !== 'pull' && !planMut.data?.plan?.hash) ||
+                                        (d.start !== 'pull' && d.start !== 'component' && !planMut.data?.plan?.hash) ||
                                         planMut.isPending ||
                                         runMut.isPending ||
-                                        pullMut.isPending
+                                        pullMut.isPending ||
+                                        compMut.isPending
                                     }
                                     onClick={go}
                                 >
-                                    {d.start === 'pull' ? 'Pull and open' : 'Create and open'}
+                                    {d.start === 'pull' || d.start === 'component'
+                                        ? 'Pull and open'
+                                        : 'Create and open'}
                                 </Button>
                             ) : (
                                 at !== 'start' && (
@@ -618,11 +699,17 @@ function StartStep({ value, onPick }: { value: Start; onPick: (s: Start) => void
             title: 'Copy a portal',
             body: 'A new draft copied from any portal, then pulled. Pages are optional.',
         },
+        {
+            id: 'component',
+            icon: PuzzleIcon,
+            title: 'Components',
+            body: "Build widgets of your app without a portal, shown on a stage with any portal's theme.",
+        },
     ];
     return (
         <>
             <StepTitle title="How do you want to start?" />
-            <div className="grid gap-3 md:grid-cols-3">
+            <div className="grid gap-3 md:grid-cols-2 lg:grid-cols-4">
                 {cards.map((c) => (
                     <button
                         key={c.id}
@@ -1233,6 +1320,113 @@ function ThemePreview({
 }
 
 /** Step 6: the local folder (empty or new) and the extras. */
+/** Component start: the app's components to pull, and an optional new one to scaffold. */
+function ComponentsStep({
+    d,
+    set,
+    available,
+    rows,
+    loading,
+    error,
+}: {
+    d: Draft;
+    set: (p: Partial<Draft>) => void;
+    available: boolean;
+    rows: { uniqueId: string; name: string; kind: string }[];
+    loading: boolean;
+    error?: string;
+}) {
+    if (!available)
+        return (
+            <Notice icon={InfoIcon} title="No component workspaces on this instance yet">
+                Component workspaces need React Portal 1.73.0 or newer on the instance.
+            </Notice>
+        );
+    const toggle = (uid: string, on: boolean) =>
+        set({ components: on ? d.components.concat(uid).sort() : d.components.filter((x) => x !== uid) });
+    return (
+        <>
+            <StepTitle title="Components">
+                Pull existing components of {d.app || 'the application'}, start a new one, or both. More can be added
+                later (rpf pull --component, rpf new component).
+            </StepTitle>
+            <div className="grid gap-1.5">
+                <span className="text-xs font-medium">Existing components</span>
+                {loading ? (
+                    <span className="text-xs text-muted-foreground">Reading the application's components…</span>
+                ) : error ? (
+                    <span className="text-xs text-destructive-foreground">{error}</span>
+                ) : !rows.length ? (
+                    <span className="text-xs text-muted-foreground">This application has no components yet.</span>
+                ) : (
+                    <div className="grid max-h-56 gap-1 overflow-y-auto rounded-lg border bg-card/40 p-2">
+                        {rows.map((r) => (
+                            <label key={r.uniqueId} className="flex items-center gap-2 text-sm">
+                                <Checkbox
+                                    checked={d.components.includes(r.uniqueId)}
+                                    onCheckedChange={(v) => toggle(r.uniqueId, !!v)}
+                                />
+                                {r.name}
+                                <span className="font-mono text-xs text-muted-foreground">{r.uniqueId}</span>
+                                <Badge>{r.kind}</Badge>
+                            </label>
+                        ))}
+                    </div>
+                )}
+            </div>
+            <div className="mt-5 grid gap-3 md:grid-cols-[1fr_12rem]">
+                <Field
+                    label="New component (optional)"
+                    description="<namespace>/<key>, e.g. the app scope as namespace"
+                >
+                    <Input
+                        mono
+                        value={d.newId}
+                        placeholder={`${d.app || 'x_acme_app'}/my-widget`}
+                        onChange={(e) => set({ newId: e.target.value.trim() })}
+                        aria-label="New component id"
+                    />
+                </Field>
+                <Field label="Kind">
+                    <Select
+                        value={d.newKind}
+                        onChange={(v) => set({ newKind: v as Draft['newKind'] })}
+                        options={KINDS.map((k) => ({ value: k, label: k }))}
+                        aria-label="Kind"
+                    />
+                </Field>
+            </div>
+        </>
+    );
+}
+
+/** Component start: what "Pull and open" does (no dry run: the only instance write is a new update set). */
+function ComponentReview({ d, sets }: { d: Draft; sets: WizardSet[] }) {
+    const setName =
+        d.setMode === 'new'
+            ? d.setName.trim() || `${d.app} components (rpf)`
+            : sets.find((s) => s.id === d.setId)?.name;
+    const items: string[] = [];
+    if (d.setMode === 'new') items.push(`Create the update set "${setName}" in ${d.app}`);
+    items.push(`A component workspace for ${d.app} in ${d.folder}; pushes write into "${setName}"`);
+    if (d.components.length) items.push(`Pull ${d.components.join(', ')}`);
+    if (d.newId) items.push(`Scaffold ${d.newId} (${d.newKind}); rpf push creates it on the instance`);
+    items.push("The preview shows the component stage: options, URL params, any portal's theme, light / dark, widths");
+    return (
+        <>
+            <StepTitle title="Review">Nothing else is written to the instance until you push.</StepTitle>
+            <ul className="grid gap-1.5 text-sm">
+                {items.map((t) => (
+                    <li key={t} className="flex gap-2">
+                        <CheckIcon className="mt-0.5 size-4 shrink-0 text-icon-muted" />
+                        {t}
+                    </li>
+                ))}
+            </ul>
+        </>
+    );
+}
+
 function FolderStep({
     d,
     set,

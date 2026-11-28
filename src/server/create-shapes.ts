@@ -135,6 +135,8 @@ export function normalizePreflight(v: unknown): Rec {
         warning: text(p.warning),
         capabilities: Object.fromEntries(Object.entries(caps).map(([k, on]) => [k, !!on])),
         canCreateSets: !!p.canCreateSets,
+        // Component workspaces need React Portal 1.73.0+ (Forge feature `component-workspaces`).
+        componentWorkspaces: !!p.componentWorkspaces,
         apps: normalizeApps(p.apps),
     };
 }
@@ -201,6 +203,19 @@ const wrapped = new WeakMap<CreateApi, CreateApi>();
  * reach the client only as the job's log lines and `studioUrl`.
  * @param api the engine (forge-create or mock-create)
  */
+/** An application's components (the Component start's picker): uniqueId, name, kind, sorted by uniqueId. */
+export function normalizeComponents(v: unknown): Rec[] {
+    return list(v)
+        .map((c) => ({
+            ...c,
+            uniqueId: text(c.uniqueId) || text(c.unique_id),
+            name: text(c.name) || text(c.uniqueId) || text(c.unique_id),
+            kind: text(c.kind) || 'widget',
+        }))
+        .filter((c) => !!c.uniqueId)
+        .sort((a, b) => (a.uniqueId < b.uniqueId ? -1 : a.uniqueId > b.uniqueId ? 1 : 0));
+}
+
 export function withStableShapes(api: CreateApi): CreateApi {
     const hit = wrapped.get(api);
     if (hit) return hit;
@@ -214,6 +229,7 @@ export function withStableShapes(api: CreateApi): CreateApi {
         layouts: async (profile) => normalizeLayouts(await api.layouts(profile)),
         slugAvailable: async (profile, slug) => normalizeSlug(await api.slugAvailable(profile, slug)),
         plan: async (profile, answers, o) => normalizePlan(await api.plan(profile, answers, o)),
+        components: async (profile, appId) => normalizeComponents(await api.components(profile, appId)),
     };
     wrapped.set(api, out);
     return out;
