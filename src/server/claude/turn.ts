@@ -12,6 +12,7 @@ import { recordUsage } from '../usage.ts';
 import { CLAUDE_TOOLS, DISALLOWED_TOOLS, RPF_SERVER, WRITE_TOOLS, makeGate, uiTool } from './gate.ts';
 import { rpfEnv } from '../agent/mcp.ts';
 import { compileEffort } from './model-catalog.ts';
+import { expandSkillsForClaude, listSkills } from '../skills.ts';
 import type { ChatSession } from './provider.ts';
 import { contextTokens, outcomeOf, readRateLimit, turnTokens, type UsageLimit } from './usage.ts';
 
@@ -418,7 +419,22 @@ export function runClaudeTurn(
                 messageMetadata: { model: selection, createdAt: startedAt, runner: 'claude' },
             });
             const effort = compileEffort(selection.model, selection.effort);
-            cs.session.offer(effort.promptPrefix + promptText);
+            // `$skill` mentions from the composer: installed skills go to Claude Code's own loader as `/name`.
+            const prompt = expandSkillsForClaude(
+                promptText,
+                listSkills(project.path, ctx.core.skillsDir?.(), conn.homePath || undefined)
+            );
+            // The effort prefix ("Ultrathink:") goes first; a skill command keeps its own block so it still starts one.
+            const skillCommand = !Array.isArray(prompt) && prompt !== promptText && prompt.startsWith('/');
+            cs.session.offer(
+                !effort.promptPrefix
+                    ? prompt
+                    : skillCommand
+                      ? [effort.promptPrefix.trim(), prompt as string]
+                      : Array.isArray(prompt)
+                        ? [effort.promptPrefix + prompt[0], ...prompt.slice(1)]
+                        : effort.promptPrefix + prompt
+            );
 
             /** Open stream blocks of the current message: index → { id, kind }. */
             let blocks = new Map<number, { id: string; kind: 'text' | 'reasoning' }>();
@@ -542,6 +558,11 @@ export function runClaudeTurn(
                             stepOpen = false;
                         }
                         continue;
+                    }
+                    if (m.type === 'system' && m.subtype === 'init') {
+                        // Claude Code's own slash commands for the composer's `/` menu on Claude chats.
+                        const list = (m as any).slash_commands;
+                        if (Array.isArray(list)) provider.slashCommands = list.filter((c) => typeof c === 'string');
                     }
                     if (m.type === 'system' && m.subtype === 'compact_boundary') {
                         const meta = (m as any).compact_metadata || {};

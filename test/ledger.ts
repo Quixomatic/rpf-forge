@@ -71,6 +71,36 @@ const deleted = write(null);
 r = undoEdit(L, pid, root, deleted, 'c1');
 ok('undo of a delete brings the file back', r.ok && read() === 'keep\n');
 
+// 6. File-tab autosaves: a burst to one file folds into one human record; undo reverses the whole burst
+{
+    const g = join(root, 'b.txt');
+    writeFileSync(g, 'v0\n');
+    const save = (text: string) => {
+        const before = readFileSync(g, 'utf8');
+        writeFileSync(g, text);
+        return L.recordHuman(pid, 'b.txt', before, text);
+    };
+    const count = L.all(pid).length;
+    const s1 = save('v1\n');
+    const s2 = save('v2\n');
+    const s3 = save('v3\n');
+    ok(
+        'autosave burst folds into one record',
+        L.all(pid).length === count + 1 && s1.editId === s2.editId && s2.editId === s3.editId
+    );
+    r = undoEdit(L, pid, root, L.all(pid).at(-1)!, '');
+    ok('undo of the burst restores the text before it', r.ok && readFileSync(g, 'utf8') === 'v0\n');
+    const n = L.all(pid).length;
+    save('v4\n');
+    ok('a save after another record starts a new one', L.all(pid).length === n + 1);
+    // A save that doesn't continue the last record (the file changed in between) starts a new record too.
+    writeFileSync(g, 'outside\n');
+    save('v5\n');
+    ok('a save after an outside change starts a new record', L.all(pid).length === n + 2);
+    const old = L.recordHuman(pid, 'b.txt', 'v5\n', 'v6\n', 0);
+    ok('an old record (past the window) is not extended', L.all(pid).length === n + 3 && old.before !== null);
+}
+
 rmSync(TMP, { recursive: true, force: true });
 console.log(failed ? `\n${failed} failed` : '\nall passed');
 process.exit(failed ? 1 : 0);

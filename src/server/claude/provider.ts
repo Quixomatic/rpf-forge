@@ -120,6 +120,8 @@ function binaryVersion(bin: string): Promise<string> {
 }
 
 export class ClaudeProvider {
+    /** Claude Code's slash commands as its last session start listed them (the composer's `/` menu, Claude chats). */
+    slashCommands: string[] = [];
     private runnerOverride: QueryRunner | null = null;
     private cached: ClaudeStatus | null = null;
     private probing: Promise<ClaudeStatus> | null = null;

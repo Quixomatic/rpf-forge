@@ -6,6 +6,8 @@ import { useSyncExternalStore } from 'react';
  */
 
 export type PanelTab = 'preview' | 'agent' | 'diff' | 'files' | 'file' | 'terminal' | 'problems' | 'plan';
+/** A right panel tab: one of the fixed tabs, or an open file's own tab (`file:<root-relative path>`). */
+export type PanelTabId = PanelTab | `file:${string}`;
 export type Theme = 'system' | 'light' | 'dark';
 
 export interface UiState {
@@ -13,7 +15,7 @@ export interface UiState {
     sidebarWidth: number;
     panelOpen: boolean;
     panelWidth: number;
-    panelTab: PanelTab;
+    panelTab: PanelTabId;
     /** Right panel tabs the user closed (the + menu opens them again; opening one from elsewhere does too). */
     closedTabs: PanelTab[];
     drawerOpen: boolean;
@@ -25,8 +27,12 @@ export interface UiState {
     diffScope: 'turn' | 'session' | 'head' | 'instance';
     diffSplit: boolean;
     diffPath: string;
-    /** The file open in the File tab. */
+    /** The last file opened (kept for older saved layouts; the tabs are `openFiles`). */
     openFile: string;
+    /** Files open in their own right panel tabs, in tab order (root-relative paths). */
+    openFiles: string[];
+    /** The line to reveal in a file tab, set by whoever opened it (not saved). */
+    fileReveal: { path: string; line: number | null; id: number } | null;
     /** The push dialog is open (it re-plans every time it opens). */
     pushOpen: boolean;
     /** The new-project wizard: closed (''), or open at its start step with a start preselected. */
@@ -50,6 +56,8 @@ const DEFAULTS: UiState = {
     diffSplit: false,
     diffPath: '',
     openFile: '',
+    openFiles: [],
+    fileReveal: null,
     pushOpen: false,
     newProject: '',
     theme: 'system',
@@ -61,9 +69,15 @@ const KEY = 'forge.ui';
 function load(): UiState {
     try {
         const v = JSON.parse(localStorage.getItem(KEY) || '{}');
+        // Layouts saved before file tabs had one generic File tab: it becomes that file's own tab.
+        if (v.panelTab === 'file') {
+            v.openFiles = v.openFile ? [v.openFile] : [];
+            v.panelTab = v.openFile ? `file:${v.openFile}` : 'files';
+        }
         return {
             ...DEFAULTS,
             ...v,
+            fileReveal: null,
             pushOpen: false,
             newProject: '',
             theme: (localStorage.getItem('forge.theme') as Theme) || DEFAULTS.theme,
@@ -123,3 +137,33 @@ export function useIsDark(): boolean {
 matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => {
     if (state.theme === 'system') applyTheme('system');
 });
+
+let revealSequence = 0;
+
+/**
+ * Opens a file in its own right panel tab, the reference app's model: one tab per file, appended after the open tabs;
+ * opening a file that already has a tab focuses that tab (and reveals the line). The standalone Files tab gives way to
+ * the file tab, whose explorer column shows the same tree beside the file.
+ * @param path the root-relative path (forward slashes)
+ * @param line a line to scroll to and mark, or null
+ */
+export function openFileTab(path: string, line: number | null = null): void {
+    const clean = path.replace(/\\/g, '/').replace(/\/+$/, '');
+    if (!clean) return;
+    const open = state.openFiles.includes(clean) ? state.openFiles : [...state.openFiles, clean];
+    const closed = state.closedTabs.includes('files') ? state.closedTabs : [...state.closedTabs, 'files' as PanelTab];
+    revealSequence += 1;
+    setUi({
+        openFiles: open,
+        openFile: clean,
+        panelTab: `file:${clean}`,
+        panelOpen: true,
+        closedTabs: closed,
+        fileReveal: { path: clean, line, id: revealSequence },
+    });
+}
+
+/** The path of a file tab id, or null for a fixed tab. */
+export function fileOfTab(tab: PanelTabId): string | null {
+    return tab.startsWith('file:') ? tab.slice(5) : null;
+}

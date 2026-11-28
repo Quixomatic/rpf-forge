@@ -21,6 +21,43 @@ export interface Frame {
     url: string;
 }
 
+/**
+ * Where the agent's pointer went in its page (the Agent tab draws its cursor there). Coordinates are CSS pixels of
+ * the viewport, the same space as a frame's width / height; `sequence` grows with every event so the client can
+ * restart the fade and the click ripple.
+ */
+export interface Pointer {
+    x: number;
+    y: number;
+    phase: 'move' | 'click';
+    sequence: number;
+}
+
+/** A live-view message: a new frame, or where the agent's pointer went. */
+export type LiveEvent = Frame | { pointer: Pointer };
+
+/** The page binding the pointer script reports through (present only while Forge's screencast session is attached). */
+const POINTER_BINDING = '__forgeAgentPointer';
+
+/**
+ * Runs in the agent's page: reports pointer moves and presses to Forge. rpf's dev tools drive the page with real
+ * DevTools input (Input.dispatchMouseEvent), so these DOM events carry the coordinates the agent aimed at. Listeners
+ * sit in the capture phase on window so the page can't stop them; the binding is looked up per event because it
+ * disappears when Forge detaches.
+ */
+const POINTER_SCRIPT = `(() => {
+    if (window.__forgeAgentPointerOn) return;
+    Object.defineProperty(window, '__forgeAgentPointerOn', { value: true });
+    const send = (phase, e) => {
+        const b = window['${POINTER_BINDING}'];
+        if (typeof b === 'function') {
+            try { b(JSON.stringify({ x: e.clientX, y: e.clientY, phase })); } catch (_) {}
+        }
+    };
+    window.addEventListener('mousemove', (e) => send('move', e), { capture: true, passive: true });
+    window.addEventListener('mousedown', (e) => send('click', e), { capture: true, passive: true });
+})();`;
+
 interface Running {
     proc: ChildProcess;
     endpoint: string;
@@ -91,6 +128,7 @@ class Cdp {
 class Screencast {
     readonly frames = new EventEmitter();
     last: Frame | null = null;
+    private sequence = 0;
     private cdp: Cdp | null = null;
     private session = '';
     private url = '';
@@ -109,6 +147,22 @@ class Screencast {
             void cdp.send('Page.screencastFrameAck', { sessionId: p.sessionId }, sessionId).catch(() => {});
             this.last = { data: p.data, width: p.metadata.deviceWidth, height: p.metadata.deviceHeight, url: this.url };
             this.frames.emit('frame', this.last);
+        });
+        cdp.events.on('Runtime.bindingCalled', (p: any, sessionId: string) => {
+            if (sessionId !== this.session || p.name !== POINTER_BINDING) return;
+            try {
+                const m = JSON.parse(p.payload);
+                if (typeof m.x !== 'number' || typeof m.y !== 'number') return;
+                const pointer: Pointer = {
+                    x: m.x,
+                    y: m.y,
+                    phase: m.phase === 'click' ? 'click' : 'move',
+                    sequence: ++this.sequence,
+                };
+                this.frames.emit('pointer', pointer);
+            } catch {
+                // a malformed payload: ignore it
+            }
         });
         cdp.events.on('Target.targetCreated', (p: any) => {
             if (p.targetInfo.type === 'page') void this.follow(p.targetInfo.targetId, p.targetInfo.url);
@@ -130,6 +184,13 @@ class Screencast {
         this.session = sessionId;
         this.url = url;
         await this.cdp.send('Page.enable', {}, sessionId).catch(() => {});
+        // The agent cursor: a binding plus a script on every document (and the current one) reporting its input.
+        await this.cdp.send('Runtime.enable', {}, sessionId).catch(() => {});
+        await this.cdp.send('Runtime.addBinding', { name: POINTER_BINDING }, sessionId).catch(() => {});
+        await this.cdp
+            .send('Page.addScriptToEvaluateOnNewDocument', { source: POINTER_SCRIPT }, sessionId)
+            .catch(() => {});
+        await this.cdp.send('Runtime.evaluate', { expression: POINTER_SCRIPT }, sessionId).catch(() => {});
         await this.cdp
             .send(
                 'Page.startScreencast',
@@ -219,10 +280,13 @@ export class BrowserManager {
     }
 
     /**
-     * Live frames of the project's browser (starts the screencast on first subscriber). Yields the last frame first.
+     * Live frames of the project's browser (starts the screencast on first subscriber), with the agent's pointer
+     * events in between. Yields the last frame first.
+     * @param projectId the project whose browser to watch
      * @param signal the subscription's abort signal
+     * @returns frames and `{ pointer }` events; only the newest frame when the client falls behind
      */
-    async *frames(projectId: string, signal?: AbortSignal): AsyncGenerator<Frame> {
+    async *frames(projectId: string, signal?: AbortSignal): AsyncGenerator<LiveEvent> {
         const r = this.running.get(projectId);
         if (!r) return;
         const run = await r;
@@ -231,24 +295,38 @@ export class BrowserManager {
             await run.cast.start();
         }
         const cast = run.cast;
-        const queue: Frame[] = cast.last ? [cast.last] : [];
+        let frame: Frame | null = cast.last;
+        const pointers: Pointer[] = [];
         let wake: (() => void) | null = null;
         const on = (f: Frame) => {
             // Keep only the newest frame: a slow client skips frames instead of falling behind.
-            queue.length = 0;
-            queue.push(f);
+            frame = f;
+            wake?.();
+        };
+        const onPointer = (p: Pointer) => {
+            // Pointer events are tiny and few (the agent moves once before each click); keep a short tail.
+            pointers.push(p);
+            if (pointers.length > 8) pointers.shift();
             wake?.();
         };
         cast.frames.on('frame', on);
+        cast.frames.on('pointer', onPointer);
         signal?.addEventListener('abort', () => wake?.());
         try {
             while (!signal?.aborted) {
-                while (queue.length) yield queue.shift()!;
+                while (frame || pointers.length) {
+                    if (frame) {
+                        const f: Frame = frame;
+                        frame = null;
+                        yield f;
+                    } else yield { pointer: pointers.shift()! };
+                }
                 await new Promise<void>((res) => (wake = res));
                 wake = null;
             }
         } finally {
             cast.frames.off('frame', on);
+            cast.frames.off('pointer', onPointer);
         }
     }
 

@@ -7,13 +7,36 @@ import {
     ChevronDownIcon,
     EllipsisIcon,
     LockIcon,
+    MessageCircleIcon,
     Minimize2Icon,
     PaperclipIcon,
     ShieldAlertIcon,
     ShieldIcon,
+    XIcon,
 } from 'lucide-react';
+import { useNavigate, useParams } from '@tanstack/react-router';
 import { useTRPC } from '@/lib/trpc';
 import { cn } from '@/lib/utils';
+import { useOpenSettings } from '@/lib/settings-nav';
+import { setUi } from '@/lib/ui-state';
+import { detectTrigger, replaceRange, sameTrigger, serializeFileLink, type Trigger } from '@/lib/composer-triggers';
+import { PromptEditor, rememberFolder, type PromptEditorHandle } from './prompt-editor';
+import {
+    ComposerMenu,
+    optionId,
+    useComposerMenuItems,
+    useComposerSkills,
+    type MenuItem as SuggestionItem,
+} from './composer-menu';
+import {
+    commentRangeLabel,
+    removeReviewComment,
+    setComposerInserter,
+    takeReviewComments,
+    useReviewComments,
+    withReviewComments,
+    type ReviewComment,
+} from '@/lib/review-comments';
 import { Button } from '../ui/button';
 import { ProviderIcon } from '../provider-icons';
 import { MenuContent, MenuItem, MenuLabel, MenuRoot, MenuSeparator, MenuTrigger, Tip } from '../ui/primitives';
@@ -75,8 +98,19 @@ const effortWord = (efforts: EffortOption[], id?: string) => efforts.find((e) =>
  * its reasoning level; the popup lists connections and their models, and, for models with reasoning levels, a
  * Reasoning column on the right (w-48, muted) with the model's default marked. Unready connections point to
  * Settings.
+ * @param open / onOpenChange optional control of the popup (the composer's /model opens it)
  */
-export function ModelPicker({ value, onChange }: { value: ModelChoice | null; onChange: (m: ModelChoice) => void }) {
+export function ModelPicker({
+    value,
+    onChange,
+    open,
+    onOpenChange,
+}: {
+    value: ModelChoice | null;
+    onChange: (m: ModelChoice) => void;
+    open?: boolean;
+    onOpenChange?: (open: boolean) => void;
+}) {
     const trpc = useTRPC();
     const groups = useQuery(trpc.models.queryOptions());
     const group = groups.data?.find((g) => g.connectionId === value?.connectionId);
@@ -93,7 +127,7 @@ export function ModelPicker({ value, onChange }: { value: ModelChoice | null; on
             </SettingsLink>
         );
     return (
-        <MenuRoot>
+        <MenuRoot {...(open !== undefined ? { open, onOpenChange: (o: boolean) => onOpenChange?.(o) } : {})}>
             <MenuTrigger className={cn(chip, 'max-w-48 sm:max-w-56')}>
                 {group ? (
                     <ProviderGlyph kind={group.kind} name={group.name} accent={group.accentColor} badge={group.badge} />
@@ -322,25 +356,130 @@ export function Composer({
     onSafety?: (s: SafetyState) => void;
 }) {
     const [text, setText] = React.useState(initialText);
-    const ta = React.useRef<HTMLTextAreaElement>(null);
-    // Auto-grow up to the max height (scrolls after that).
-    React.useLayoutEffect(() => {
-        const el = ta.current;
-        if (!el) return;
-        el.style.height = '0px';
-        el.style.height = Math.min(el.scrollHeight, 208) + 'px';
-    }, [text]);
+    const editor = React.useRef<PromptEditorHandle>(null);
+    // File comments made in the File tab wait here as chips and go out with the next message.
+    const { projectId } = useParams({ strict: false }) as { projectId?: string };
+    const comments = useReviewComments(projectId);
+    // "Add to chat" in the Files tree appends a mention to whichever composer is on screen.
+    React.useEffect(
+        () =>
+            setComposerInserter((t) => {
+                setText((cur) => (cur && !/\s$/.test(cur) ? `${cur} ${t}` : cur + t));
+                editor.current?.focus();
+                return true;
+            }),
+        []
+    );
+    const trpc = useTRPC();
+    const nav = useNavigate();
+    const openSettings = useOpenSettings();
+    const groups = useQuery(trpc.models.queryOptions());
+    const claude = groups.data?.find((g) => g.connectionId === model?.connectionId)?.kind === 'claude-subscription';
+    const skills = useComposerSkills(projectId);
+    // Descriptions by name: the chips draw only names that exist and show the description as their tooltip.
+    const skillMap = React.useMemo(
+        () => new Map((skills.data || []).map((s) => [s.name, s.description] as const)),
+        [skills.data]
+    );
+    const triggers = useTriggerState();
+    const [highlighted, setHighlighted] = React.useState<{ id: string | null; key: string | null }>({
+        id: null,
+        key: null,
+    });
+    const [modelOpen, setModelOpen] = React.useState(false);
+    const listId = React.useId();
+    const menu = useComposerMenuItems({
+        trigger: triggers.trigger,
+        projectId,
+        claude,
+        canCompact: !!onCompact && !!context,
+        canPush: !!projectId,
+        skills: skills.data,
+        skillsLoading: skills.isPending,
+    });
+    // The highlight sticks to its row while the same search shows it, else falls back to the first row.
+    const searchKey = triggers.trigger ? `${triggers.trigger.kind}:${triggers.trigger.query}` : null;
+    const activeId =
+        menu.items.length === 0
+            ? null
+            : highlighted.key === searchKey && highlighted.id && menu.items.some((i) => i.id === highlighted.id)
+              ? highlighted.id
+              : menu.items[0]!.id;
+    const menuOpen = !!triggers.trigger && !pending;
+
+    /** Swaps the trigger's text for an item (or nothing), then closes the menu. */
+    const replaceTrigger = (replacement: string) => {
+        const t = triggers.trigger;
+        if (!t) return;
+        const next = replaceRange(text, t.rangeStart, t.rangeEnd, replacement);
+        triggers.reset(null);
+        editor.current?.setText(next.text, next.cursor);
+    };
+
+    /** Picks a menu item (the reference app's selection rules). */
+    const select = (item: SuggestionItem) => {
+        if (item.type === 'path') {
+            if (item.kind === 'directory') rememberFolder(item.path);
+            return replaceTrigger(`${serializeFileLink(item.path)} `);
+        }
+        if (item.type === 'skill') return replaceTrigger(`$${item.skill.name} `);
+        if (item.type === 'provider-command') return replaceTrigger(`/${item.name} `);
+        if (item.command === 'compact') return replaceTrigger('/compact ');
+        // Forge's own actions run at once and leave the field without the command.
+        replaceTrigger('');
+        if (item.command === 'model') setModelOpen(true);
+        else if (item.command === 'clear' && projectId) nav({ to: '/p/$projectId', params: { projectId } });
+        else if (item.command === 'push') setUi({ pushOpen: true });
+        else if (item.command === 'usage') openSettings('usage');
+    };
+
     const send = () => {
         const t = text.trim();
-        if (!t || running) return;
+        if ((!t && !comments.length) || running) return;
         // /compact is ours: it compacts the history instead of going to the model.
         if (/^\/compact$/i.test(t) && onCompact) {
             onCompact();
             setText('');
+            triggers.reset(null);
             return;
         }
-        onSend(t);
+        onSend(projectId ? withReviewComments(t, takeReviewComments(projectId)) : t);
         setText('');
+        triggers.reset(null);
+    };
+
+    /** Menu keys first (move, pick, dismiss), then Enter sends. */
+    const onKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+        if (e.nativeEvent.isComposing) return;
+        if (menuOpen && menu.items.length > 0) {
+            const i = Math.max(
+                0,
+                menu.items.findIndex((x) => x.id === activeId)
+            );
+            if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+                e.preventDefault();
+                const n = menu.items.length;
+                const next = menu.items[(i + (e.key === 'ArrowDown' ? 1 : n - 1)) % n]!;
+                setHighlighted({ id: next.id, key: searchKey });
+                return;
+            }
+            if ((e.key === 'Enter' && !e.shiftKey) || e.key === 'Tab') {
+                e.preventDefault();
+                select(menu.items[i]!);
+                return;
+            }
+        }
+        if (menuOpen && e.key === 'Escape') {
+            // Esc closes only the menu (the reference app's dismissed trigger stays closed until the word changes).
+            e.preventDefault();
+            e.stopPropagation();
+            triggers.dismiss(triggers.trigger);
+            return;
+        }
+        if (e.key === 'Enter' && !e.shiftKey) {
+            e.preventDefault();
+            send();
+        }
     };
     return (
         <div className="mx-auto w-full max-w-[var(--chat-max)]">
@@ -349,140 +488,253 @@ export function Composer({
                     {banner}
                 </div>
             )}
-            <div className="composer-surface relative isolate rounded-2xl shadow-[var(--shadow-composer)]">
-                <div className="px-4 pt-3.5 pb-2">
-                    <textarea
-                        ref={ta}
-                        autoFocus={autoFocus}
-                        value={text}
-                        rows={2}
-                        onChange={(e) => setText(e.target.value)}
-                        onKeyDown={(e) => {
-                            if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
-                                e.preventDefault();
-                                send();
-                            }
-                        }}
-                        placeholder={pending ? 'Answer the approval first, or type to send after it' : placeholder}
-                        className="block max-h-52 min-h-[2lh] w-full resize-none bg-transparent text-sm leading-relaxed text-foreground outline-none placeholder:text-muted-foreground"
+            <div className="relative">
+                {menuOpen && (
+                    <ComposerMenu
+                        listId={listId}
+                        items={menu.items}
+                        triggerKind={triggers.trigger?.kind ?? null}
+                        isLoading={menu.isLoading}
+                        emptyText={menu.emptyText}
+                        activeId={activeId}
+                        onHighlight={(id) => setHighlighted({ id, key: searchKey })}
+                        onSelect={select}
                     />
-                </div>
-                {pending ? (
-                    <div className="flex items-center gap-2 px-3 pb-2.5">
-                        <ShieldIcon className="size-3.5 text-warning-foreground" />
-                        <span className="min-w-0 flex-1 truncate text-xs">
-                            <span className="text-warning-foreground">Waiting for approval</span>
-                            <span className="text-muted-foreground"> · {pending.summary}</span>
-                        </span>
-                        {/* The reference app's order: Decline and Approve, then the other answers under More. */}
-                        <Button size="xs" variant="outline" onClick={() => onAnswer?.(false)}>
-                            Decline
-                        </Button>
-                        <Button size="xs" onClick={() => onAnswer?.(true)}>
-                            Approve
-                        </Button>
-                        <MenuRoot>
-                            <MenuTrigger
-                                render={
-                                    <Button
-                                        size="icon-xs"
-                                        variant="outline"
-                                        aria-label="More approval options"
-                                        title="More approval options"
-                                    />
-                                }
-                            >
-                                <EllipsisIcon />
-                            </MenuTrigger>
-                            <MenuContent side="top" align="end">
-                                {pending.always && (
-                                    <MenuItem onClick={() => onAnswer?.(true, true)}>
-                                        Always allow this session
-                                    </MenuItem>
-                                )}
-                                <MenuItem onClick={() => onStop?.()}>Cancel (stop the turn)</MenuItem>
-                            </MenuContent>
-                        </MenuRoot>
+                )}
+                <div className="composer-surface relative isolate z-10 rounded-2xl shadow-[var(--shadow-composer)]">
+                    {comments.length > 0 && projectId && (
+                        <div className="flex flex-wrap gap-x-3 gap-y-1 px-4 pt-3">
+                            {comments.map((c) => (
+                                <CommentChip
+                                    key={c.id}
+                                    comment={c}
+                                    onRemove={() => removeReviewComment(projectId, c.id)}
+                                />
+                            ))}
+                        </div>
+                    )}
+                    <div className="px-4 pt-3.5 pb-2">
+                        <PromptEditor
+                            ref={editor}
+                            autoFocus={autoFocus}
+                            value={text}
+                            skills={skillMap}
+                            onChange={(t, at) => {
+                                setText(t);
+                                triggers.edited(detectTrigger(t, at));
+                            }}
+                            onCaret={(at) => triggers.caretMoved(detectTrigger(text, at))}
+                            onBlur={() => triggers.reset(null)}
+                            onKeyDown={onKeyDown}
+                            menuOpen={menuOpen}
+                            ariaControls={listId}
+                            ariaActiveDescendant={menuOpen && activeId ? optionId(listId, activeId) : undefined}
+                            placeholder={pending ? 'Answer the approval first, or type to send after it' : placeholder}
+                            className="block max-h-52 min-h-[2lh] w-full overflow-y-auto bg-transparent text-sm leading-relaxed break-words whitespace-pre-wrap text-foreground outline-none data-[empty]:before:pointer-events-none data-[empty]:before:text-muted-foreground data-[empty]:before:content-[attr(data-placeholder)]"
+                        />
                     </div>
-                ) : (
-                    <div className="flex items-center gap-0.5 px-2 pb-2">
-                        <Tip label="Attach files (coming soon)">
-                            <Button variant="ghost" size="icon-sm" disabled>
-                                <PaperclipIcon />
+                    {pending ? (
+                        <div className="flex items-center gap-2 px-3 pb-2.5">
+                            <ShieldIcon className="size-3.5 text-warning-foreground" />
+                            <span className="min-w-0 flex-1 truncate text-xs">
+                                <span className="text-warning-foreground">Waiting for approval</span>
+                                <span className="text-muted-foreground"> · {pending.summary}</span>
+                            </span>
+                            {/* The reference app's order: Decline and Approve, then the other answers under More. */}
+                            <Button size="xs" variant="outline" onClick={() => onAnswer?.(false)}>
+                                Decline
                             </Button>
-                        </Tip>
-                        {context && (
-                            <Tip
-                                label={
-                                    compacting
-                                        ? 'Compacting the history…'
-                                        : `Compact ${context} tokens of history now (or type /compact). The newest four turns stay.`
-                                }
-                            >
-                                <button
-                                    type="button"
-                                    onClick={onCompact}
-                                    disabled={!onCompact || compacting || running}
-                                    aria-label={`Compact ${context} tokens of history`}
-                                    className="flex h-7 shrink-0 cursor-pointer items-center gap-1.5 rounded-[var(--control-radius)] px-2 text-sm text-foreground/80 tabular-nums transition-colors hover:bg-accent disabled:cursor-default disabled:hover:bg-transparent sm:h-6 sm:text-xs [&_svg]:size-3.5 [&_svg]:text-muted-foreground"
+                            <Button size="xs" onClick={() => onAnswer?.(true)}>
+                                Approve
+                            </Button>
+                            <MenuRoot>
+                                <MenuTrigger
+                                    render={
+                                        <Button
+                                            size="icon-xs"
+                                            variant="outline"
+                                            aria-label="More approval options"
+                                            title="More approval options"
+                                        />
+                                    }
                                 >
-                                    <Minimize2Icon className={cn(compacting && 'animate-pulse')} />
-                                    <span className="text-muted-foreground">{context}</span>
-                                </button>
+                                    <EllipsisIcon />
+                                </MenuTrigger>
+                                <MenuContent side="top" align="end">
+                                    {pending.always && (
+                                        <MenuItem onClick={() => onAnswer?.(true, true)}>
+                                            Always allow this session
+                                        </MenuItem>
+                                    )}
+                                    <MenuItem onClick={() => onStop?.()}>Cancel (stop the turn)</MenuItem>
+                                </MenuContent>
+                            </MenuRoot>
+                        </div>
+                    ) : (
+                        <div className="flex items-center gap-0.5 px-2 pb-2">
+                            <Tip label="Attach files (coming soon)">
+                                <Button variant="ghost" size="icon-sm" disabled>
+                                    <PaperclipIcon />
+                                </Button>
                             </Tip>
-                        )}
-                        {/* The controls sit right, next to send (the reference layout). */}
-                        <span className="ml-auto" />
-                        {cost && (
-                            <Tip label={costTip || 'This chat so far'}>
-                                <span className="flex h-7 shrink-0 items-center px-1.5 text-xs text-muted-foreground tabular-nums sm:h-6">
-                                    {cost}
-                                </span>
-                            </Tip>
-                        )}
-                        <SafetyChip value={safety} onChange={onSafety} />
-                        <ModelPicker value={model} onChange={onModel} />
-                        <span className="w-1" />
-                        {running ? (
-                            <Tip label="Interrupt">
-                                <button
-                                    onClick={onStop}
-                                    aria-label="Stop generation"
-                                    className="flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-full bg-destructive/90 text-white shadow-xs shadow-destructive/24 inset-shadow-[0_1px_rgb(255_255_255/16%)] transition-colors duration-150 hover:bg-destructive active:shadow-none active:inset-shadow-[0_1px_rgb(0_0_0/8%)]"
+                            {context && (
+                                <Tip
+                                    label={
+                                        compacting
+                                            ? 'Compacting the history…'
+                                            : `Compact ${context} tokens of history now (or type /compact). The newest four turns stay.`
+                                    }
                                 >
-                                    <svg
-                                        width="12"
-                                        height="12"
-                                        viewBox="0 0 12 12"
-                                        fill="currentColor"
-                                        aria-hidden="true"
+                                    <button
+                                        type="button"
+                                        onClick={onCompact}
+                                        disabled={!onCompact || compacting || running}
+                                        aria-label={`Compact ${context} tokens of history`}
+                                        className="flex h-7 shrink-0 cursor-pointer items-center gap-1.5 rounded-[var(--control-radius)] px-2 text-sm text-foreground/80 tabular-nums transition-colors hover:bg-accent disabled:cursor-default disabled:hover:bg-transparent sm:h-6 sm:text-xs [&_svg]:size-3.5 [&_svg]:text-muted-foreground"
                                     >
-                                        <rect x="2" y="2" width="8" height="8" rx="1.5" />
+                                        <Minimize2Icon className={cn(compacting && 'animate-pulse')} />
+                                        <span className="text-muted-foreground">{context}</span>
+                                    </button>
+                                </Tip>
+                            )}
+                            {/* The controls sit right, next to send (the reference layout). */}
+                            <span className="ml-auto" />
+                            {cost && (
+                                <Tip label={costTip || 'This chat so far'}>
+                                    <span className="flex h-7 shrink-0 items-center px-1.5 text-xs text-muted-foreground tabular-nums sm:h-6">
+                                        {cost}
+                                    </span>
+                                </Tip>
+                            )}
+                            <SafetyChip value={safety} onChange={onSafety} />
+                            <ModelPicker
+                                value={model}
+                                onChange={onModel}
+                                open={modelOpen}
+                                onOpenChange={setModelOpen}
+                            />
+                            <span className="w-1" />
+                            {running ? (
+                                <Tip label="Interrupt">
+                                    <button
+                                        onClick={onStop}
+                                        aria-label="Stop generation"
+                                        className="flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-full bg-destructive/90 text-white shadow-xs shadow-destructive/24 inset-shadow-[0_1px_rgb(255_255_255/16%)] transition-colors duration-150 hover:bg-destructive active:shadow-none active:inset-shadow-[0_1px_rgb(0_0_0/8%)]"
+                                    >
+                                        <svg
+                                            width="12"
+                                            height="12"
+                                            viewBox="0 0 12 12"
+                                            fill="currentColor"
+                                            aria-hidden="true"
+                                        >
+                                            <rect x="2" y="2" width="8" height="8" rx="1.5" />
+                                        </svg>
+                                    </button>
+                                </Tip>
+                            ) : (
+                                <button
+                                    onClick={send}
+                                    disabled={(!text.trim() && !comments.length) || !model}
+                                    aria-label="Send"
+                                    title="Send (Enter)"
+                                    className="relative isolate flex size-9 items-center justify-center overflow-hidden rounded-full bg-primary text-primary-foreground shadow-xs transition-all duration-150 enabled:cursor-pointer enabled:shadow-primary/24 enabled:inset-shadow-[0_1px_rgb(255_255_255/16%)] hover:scale-105 hover:bg-[color-mix(in_srgb,var(--primary)_90%,var(--background))] active:shadow-none active:inset-shadow-[0_1px_rgb(0_0_0/8%)] disabled:pointer-events-none disabled:bg-foreground/12 disabled:text-muted-foreground disabled:shadow-none sm:size-8"
+                                >
+                                    <svg width="14" height="14" viewBox="0 0 14 14" fill="none" aria-hidden="true">
+                                        <path
+                                            d="M7 11.5V2.5M7 2.5L3 6.5M7 2.5L11 6.5"
+                                            stroke="currentColor"
+                                            strokeWidth="1.8"
+                                            strokeLinecap="round"
+                                            strokeLinejoin="round"
+                                        />
                                     </svg>
                                 </button>
-                            </Tip>
-                        ) : (
-                            <button
-                                onClick={send}
-                                disabled={!text.trim() || !model}
-                                aria-label="Send"
-                                title="Send (Enter)"
-                                className="relative isolate flex size-9 items-center justify-center overflow-hidden rounded-full bg-primary text-primary-foreground shadow-xs transition-all duration-150 enabled:cursor-pointer enabled:shadow-primary/24 enabled:inset-shadow-[0_1px_rgb(255_255_255/16%)] hover:scale-105 hover:bg-[color-mix(in_srgb,var(--primary)_90%,var(--background))] active:shadow-none active:inset-shadow-[0_1px_rgb(0_0_0/8%)] disabled:pointer-events-none disabled:bg-foreground/12 disabled:text-muted-foreground disabled:shadow-none sm:size-8"
-                            >
-                                <svg width="14" height="14" viewBox="0 0 14 14" fill="none" aria-hidden="true">
-                                    <path
-                                        d="M7 11.5V2.5M7 2.5L3 6.5M7 2.5L11 6.5"
-                                        stroke="currentColor"
-                                        strokeWidth="1.8"
-                                        strokeLinecap="round"
-                                        strokeLinejoin="round"
-                                    />
-                                </svg>
-                            </button>
-                        )}
-                    </div>
-                )}
+                            )}
+                        </div>
+                    )}
+                </div>
             </div>
         </div>
+    );
+}
+
+/**
+ * The open trigger with the reference app's rules: an edit opens the menu for the word at the caret unless Esc
+ * dismissed that same trigger; a caret move without an edit only keeps or closes the open one.
+ * @returns the trigger and the transitions
+ */
+function useTriggerState() {
+    const [trigger, setTrigger] = React.useState<Trigger | null>(null);
+    // Key handlers and the selection listener read these before React commits.
+    const current = React.useRef<Trigger | null>(null);
+    const dismissed = React.useRef<Trigger | null>(null);
+    const set = (t: Trigger | null) => {
+        current.current = t;
+        setTrigger(t);
+    };
+    return {
+        trigger,
+        /** After a text edit, with the trigger at the caret. */
+        edited(t: Trigger | null) {
+            if (sameTrigger(dismissed.current, t)) return set(null);
+            dismissed.current = null;
+            set(t);
+        },
+        /** After the caret moved, with the trigger at the caret. */
+        caretMoved(t: Trigger | null) {
+            if (!sameTrigger(dismissed.current, t)) dismissed.current = null;
+            set(sameTrigger(current.current, t) ? t : null);
+        },
+        /** Esc: closed, and stays closed for this trigger. */
+        dismiss(t: Trigger | null) {
+            dismissed.current = t;
+            set(null);
+        },
+        /** Closed or replaced outright (a pick, a send). */
+        reset(t: Trigger | null) {
+            dismissed.current = null;
+            set(t);
+        },
+    };
+}
+
+/**
+ * A file comment waiting in the composer: the review-comment chip (violet accent, the comment icon, "file.tsx L3 to
+ * L5"), with the comment and its lines in a tooltip, and a remove button on hover.
+ * @param comment the comment
+ * @param onRemove drops it from the next message
+ */
+function CommentChip({ comment, onRemove }: { comment: ReviewComment; onRemove: () => void }) {
+    const name = comment.filePath.slice(comment.filePath.lastIndexOf('/') + 1);
+    const label = `${name} ${commentRangeLabel(comment.startLine, comment.endLine)}`;
+    return (
+        <span className="group/chip inline-flex max-w-full items-center gap-[0.2em] text-sm font-medium text-[oklch(0.62_0.16_292)]">
+            <Tip
+                side="top"
+                label={
+                    <span className="block max-w-72 space-y-1.5 py-0.5">
+                        <span className="block truncate font-medium text-foreground">{comment.filePath}</span>
+                        <span className="block text-muted-foreground">
+                            {commentRangeLabel(comment.startLine, comment.endLine)}
+                        </span>
+                        <span className="block whitespace-pre-wrap text-foreground">{comment.text}</span>
+                    </span>
+                }
+            >
+                <span className="inline-flex min-w-0 items-center gap-[0.2em]" aria-label={`Review comment, ${label}`}>
+                    <MessageCircleIcon className="size-[1em] shrink-0" />
+                    <span className="truncate">{label}</span>
+                </span>
+            </Tip>
+            <button
+                type="button"
+                aria-label={`Remove ${label}`}
+                onClick={onRemove}
+                className="flex size-4 cursor-pointer items-center justify-center rounded-sm text-muted-foreground opacity-0 group-hover/chip:opacity-100 hover:bg-accent hover:text-foreground focus-visible:opacity-100"
+            >
+                <XIcon className="size-3" />
+            </button>
+        </span>
     );
 }

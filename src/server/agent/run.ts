@@ -37,6 +37,7 @@ import {
 import { compactChat, contextWindow, needsCompaction } from './compact.ts';
 import { runClaudeTurn } from '../claude/turn.ts';
 import { reissueExpiredApprovals } from '../approvals.ts';
+import { expandSkillsInline, listSkills } from '../skills.ts';
 
 /**
  * One agent run (design §4): the chat's history from disk plus the new message, `streamText` with the project's
@@ -394,6 +395,38 @@ export interface ModelRequest {
  * @param conn the connection the run uses
  * @param selection the chat's model
  */
+/**
+ * The user messages with their `$skill` mentions followed by the skills' instructions (BYOK models have no skill
+ * loader; the reference app's providers all load skills natively). The stored chat keeps the text as typed.
+ * @param messages the visible history
+ * @param projectPath the project folder (its .claude/skills)
+ * @param bundledDir rpf's bundled skills folder
+ * @returns new message objects where a mention was expanded, the same ones elsewhere
+ */
+function withSkillsInline(
+    messages: ForgeUIMessage[],
+    projectPath: string,
+    bundledDir: string | undefined
+): ForgeUIMessage[] {
+    // Cheap check first: listing skills reads folders, and most prompts mention none.
+    const anyMention = messages.some(
+        (m) => m.role === 'user' && m.parts.some((p: any) => p.type === 'text' && /\p{Sc}[a-zA-Z]/u.test(p.text))
+    );
+    if (!anyMention) return messages;
+    const skills = listSkills(projectPath, bundledDir);
+    if (!skills.length) return messages;
+    return messages.map((m) =>
+        m.role !== 'user'
+            ? m
+            : {
+                  ...m,
+                  parts: m.parts.map((p: any) =>
+                      p.type === 'text' ? { ...p, text: expandSkillsInline(p.text, skills) } : p
+                  ),
+              }
+    );
+}
+
 export async function modelRequest(
     ctx: ForgeContext,
     project: { id: string; path: string },
@@ -481,7 +514,10 @@ export async function modelRequest(
                       providerOptions: { anthropic: { cacheControl: { type: 'ephemeral' } } },
                   }
                 : systemText,
-        messages: await convertToModelMessages(chat.messages.slice(visibleFrom(chat)), { tools }),
+        messages: await convertToModelMessages(
+            withSkillsInline(chat.messages.slice(visibleFrom(chat)), project.path, ctx.core.skillsDir?.()),
+            { tools }
+        ),
         prepareStep: ({ messages }) => {
             updateCleared(messages, cleared);
             let shaped = stripOldReasoning(applyCleared(messages, cleared, store));

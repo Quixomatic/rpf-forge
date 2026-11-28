@@ -3,7 +3,10 @@ import type { UIMessage } from 'ai';
 import { ArrowRightIcon, ChevronDownIcon, ChevronRightIcon, Minimize2Icon, RotateCcwIcon } from 'lucide-react';
 import { ActivityShimmerOverlay } from '../ui/activity';
 import { cn, clock, duration } from '@/lib/utils';
+import { useParams } from '@tanstack/react-router';
 import { Markdown } from './markdown';
+import { PromptText } from './prompt-editor';
+import { useComposerSkills } from './composer-menu';
 import { foldPlan } from './fold';
 import { AssistantMessageMeta, UserMessageMeta } from './message-meta';
 import { Minimap, forwardWheel } from './minimap';
@@ -86,10 +89,17 @@ export function blocks(m: ForgeMessage, streaming: boolean): Block[] {
 function UserMessage({ m, busy }: { m: ForgeMessage; busy: boolean }) {
     const { onRewind } = React.useContext(ChatContext);
     const text = m.parts.map((p: any) => (p.type === 'text' ? p.text : '')).join('\n');
+    // File links and `$skill` names show as the composer's chips.
+    const { projectId } = useParams({ strict: false }) as { projectId?: string };
+    const skills = useComposerSkills(projectId);
+    const skillMap = React.useMemo(
+        () => new Map((skills.data || []).map((s) => [s.name, s.description] as const)),
+        [skills.data]
+    );
     return (
         <div className="group flex flex-col items-end gap-1 pb-4" data-timeline-message={m.id}>
-            <div className="max-w-[80%] rounded-2xl bg-message p-3 text-sm leading-relaxed whitespace-pre-wrap text-message-foreground ring-1 ring-[var(--bubble-ring)] ring-inset">
-                {text}
+            <div className="max-w-[80%] rounded-2xl bg-message p-3 text-sm leading-relaxed break-words whitespace-pre-wrap text-message-foreground ring-1 ring-[var(--bubble-ring)] ring-inset">
+                <PromptText text={text} skills={skillMap} />
             </div>
             <UserMessageMeta at={m.metadata?.createdAt} text={text} busy={busy} onRevert={() => onRewind(m.id)} />
         </div>

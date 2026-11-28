@@ -19,6 +19,7 @@ import { readNotices } from './notices.ts';
 import { codedMessage, userFolder } from './create.ts';
 import { runRpfJson } from './rpf-cli.ts';
 import { settleOpenToolCalls } from './agent/run.ts';
+import { listSkills } from './skills.ts';
 
 /** A Claude turn's approval or question whose waiting turn is gone (it ended, or Forge restarted). */
 export const SDK_ANSWER_EXPIRED =
@@ -1242,6 +1243,19 @@ export const router = t.router({
         refresh: proc.mutation(({ ctx }) => ctx.claude.status(true)),
         /** Clears the plan-limit banner (Try again after the reset; a blocked turn sets it again). */
         clearLimit: proc.mutation(({ ctx }) => ctx.claude.setLimit(null)),
+    }),
+
+    /** The composer's trigger menus: `$` skills and Claude Code's own `/` commands (files come from files.search). */
+    composer: t.router({
+        /** Skills for a project: its .claude/skills, the user's ~/.claude/skills, then rpf's bundled ones. */
+        skills: proc.input(z.object({ projectId: z.string().optional() })).query(({ ctx, input }) => {
+            const p = input.projectId ? ctx.store.project(input.projectId) : undefined;
+            return listSkills(p && !p.missing ? p.path : undefined, ctx.core.skillsDir?.()).map(
+                ({ name, description, source, installed }) => ({ name, description, source, installed })
+            );
+        }),
+        /** Claude Code's slash commands as its last session listed them (empty until a Claude chat has run). */
+        claudeCommands: proc.query(({ ctx }) => ctx.claude.slashCommands),
     }),
 
     /** Models the picker offers: every enabled connection's models, with whether it can run now. */

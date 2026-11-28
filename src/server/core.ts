@@ -109,6 +109,8 @@ export interface ForgeCore {
     mcpCommand(): McpCommand;
     /** The bundled `react-portal` skill text (forge-core/guides), one source with the CLI skills and MCP resources. */
     agentGuide(): string;
+    /** rpf's bundled skills folder (the composer's `$` menu); undefined when this install has none. */
+    skillsDir?(): string | undefined;
 }
 
 /** The local extras the wizard offers (rpf init's "Also write"). */

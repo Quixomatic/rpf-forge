@@ -295,6 +295,10 @@ export class Store {
  */
 export function titleFrom(text: string): string {
     const line = String(text || '')
+        // A file the composer inserted as `[Card.tsx](src/Card.tsx)` reads as its name, as its chip does.
+        .replace(/\[((?:\\.|[^[\]\\])*)\]\([^)\s]+\)/g, (_m, label: string) =>
+            label.replace(/\\(.)/g, '$1').replace(/&#91;/g, '[').replace(/&#93;/g, ']')
+        )
         .split('\n')
         .map((s) => s.trim())
         .find(Boolean);

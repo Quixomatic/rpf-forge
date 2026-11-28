@@ -447,6 +447,48 @@ try {
             { headers: H }
         );
         ok('files.tree refuses ..', esc.status >= 400);
+        // The Files tree's search: best match first (name prefix), folders included, hidden folders skipped.
+        mkdirSync(join(PROJ, 'node_modules', 'readme-pkg'), { recursive: true });
+        writeFileSync(join(PROJ, 'node_modules', 'readme-pkg', 'README.md'), 'x');
+        const found = await trpc('files.search', { projectId: pid, query: 'readme' });
+        ok(
+            'files.search: finds README.md first, skips node_modules',
+            found.entries[0]?.path === 'README.md' &&
+                found.entries[0]?.kind === 'file' &&
+                !found.entries.some((e: any) => e.path.startsWith('node_modules')),
+            JSON.stringify(found.entries.slice(0, 3))
+        );
+        const none = await trpc('files.search', { projectId: pid, query: '' });
+        ok('files.search: an empty query finds nothing', none.entries.length === 0 && none.truncated === false);
+        // Raw bytes for image previews and downloads: cookie-gated GET (no CSRF header), inside the project only.
+        writeFileSync(join(PROJ, 'pic.svg'), '<svg xmlns="http://www.w3.org/2000/svg"/>');
+        const img = await fetch(`${srv.url}/api/files/${encodeURIComponent(pid)}/raw?path=pic.svg`, {
+            headers: { cookie },
+        });
+        ok(
+            'raw file: an image previews inline, sandboxed',
+            img.status === 200 &&
+                img.headers.get('content-type') === 'image/svg+xml' &&
+                (img.headers.get('content-security-policy') || '').includes('sandbox') &&
+                !img.headers.get('content-disposition')
+        );
+        const dl = await fetch(`${srv.url}/api/files/${encodeURIComponent(pid)}/raw?path=README.md`, {
+            headers: { cookie },
+        });
+        ok(
+            'raw file: anything else is an attachment',
+            dl.status === 200 &&
+                dl.headers.get('content-type') === 'application/octet-stream' &&
+                (dl.headers.get('content-disposition') || '').startsWith('attachment')
+        );
+        const out = await fetch(`${srv.url}/api/files/${encodeURIComponent(pid)}/raw?path=../secret.txt`, {
+            headers: { cookie },
+        });
+        const anon = await fetch(`${srv.url}/api/files/${encodeURIComponent(pid)}/raw?path=README.md`);
+        ok(
+            'raw file: refuses paths outside the project and requests without the cookie',
+            out.status === 400 && anon.status === 401
+        );
         const st = await trpc('dev.ensure', { projectId: pid }, true);
         ok('dev: no portal.mjs → failed no_portal', st.state === 'failed' && st.code === 'no_portal');
         writeFileSync(join(PROJ, 'portal.mjs'), 'export default {};\n');

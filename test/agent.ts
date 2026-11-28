@@ -173,9 +173,37 @@ try {
             if (done) break;
             if (value) got += new TextDecoder().decode(value);
         }
+        const framed = /"data":"[A-Za-z0-9+/]{100}/.test(got);
+        // The agent cursor: real DevTools input (what rpf's dev_click sends) reaches the live view as pointer events.
+        got = '';
+        const mouse = (id: number, type: string) =>
+            ws.send(
+                JSON.stringify({
+                    id,
+                    method: 'Input.dispatchMouseEvent',
+                    params: { type, x: 120, y: 80, button: 'left', clickCount: 1 },
+                })
+            );
+        mouse(2, 'mouseMoved');
+        mouse(3, 'mousePressed');
+        mouse(4, 'mouseReleased');
+        const until2 = Date.now() + 5_000;
+        while (Date.now() < until2 && !/"phase":"click"/.test(got)) {
+            const { value, done } = await Promise.race([
+                reader.read(),
+                new Promise<any>((r) => setTimeout(() => r({ value: undefined, done: false }), 500)),
+            ]);
+            if (done) break;
+            if (value) got += new TextDecoder().decode(value);
+        }
         ac.abort();
         ws.close();
-        ok('screencast frames stream to the client', /"data":"[A-Za-z0-9+/]{100}/.test(got), got.slice(0, 160));
+        ok('screencast frames stream to the client', framed);
+        ok(
+            'agent pointer moves and clicks stream with the page coordinates',
+            /"pointer":\{"x":120,"y":80,"phase":"move"/.test(got) && /"x":120,"y":80,"phase":"click"/.test(got),
+            got.replace(/"data":"[^"]*"/g, '"data":…').slice(0, 300)
+        );
     }
 } finally {
     await srv.close();

@@ -3,7 +3,7 @@ import { useMutation, useQuery } from '@tanstack/react-query';
 import { useParams } from '@tanstack/react-router';
 import { FileDiffIcon, HandIcon, SquarePenIcon } from 'lucide-react';
 import { useTRPC } from '@/lib/trpc';
-import { setUi, useUi } from '@/lib/ui-state';
+import { openFileTab, setUi, useUi } from '@/lib/ui-state';
 import { cn } from '@/lib/utils';
 import { useDiffPrefs } from '@/lib/diff-prefs';
 import { DiffStat } from './chat/work-rows';
@@ -166,11 +166,7 @@ export function DiffTab({ projectId }: { projectId: string }) {
                             <div className="flex h-8 items-center gap-2 border-b px-3 text-xs">
                                 <span className="min-w-0 flex-1 truncate font-mono">{selected.path}</span>
                                 {selected.status !== 'deleted' && (
-                                    <Button
-                                        size="xs"
-                                        variant="ghost"
-                                        onClick={() => setUi({ panelTab: 'file', openFile: selected.path })}
-                                    >
+                                    <Button size="xs" variant="ghost" onClick={() => openFileTab(selected.path)}>
                                         Edit
                                     </Button>
                                 )}

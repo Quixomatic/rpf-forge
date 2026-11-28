@@ -3,7 +3,6 @@ import {
     AppWindowIcon,
     CircleAlertIcon,
     FileDiffIcon,
-    FileCodeIcon,
     FolderTreeIcon,
     MousePointerClickIcon,
     PlusIcon,
@@ -12,14 +11,15 @@ import {
     UploadIcon,
     type LucideIcon,
 } from 'lucide-react';
-import { setUi, useUi, type PanelTab } from '@/lib/ui-state';
+import { fileOfTab, setUi, useUi, type PanelTab, type PanelTabId } from '@/lib/ui-state';
+import { flushFileSave, isFileSavePending, useFileSaves } from '@/lib/file-saves';
+import { FileTypeIcon } from '@/lib/file-icons';
 import { cn } from '@/lib/utils';
 import { Empty } from './empty';
-import { FilesTab } from './files-tab';
 import { AgentTab } from './agent-tab';
 import { TerminalPanel } from './terminal-panel';
 import { DiffTab } from './diff-tab';
-import { FileTab } from './file-tab';
+import { PointMenu, type PointMenuItem } from './files/surface';
 import { PlanTab } from './plan-tab';
 import { Preview, type DevInfo } from './preview';
 import { Button } from './ui/button';
@@ -35,7 +35,6 @@ const TABS: { id: PanelTab; label: string; icon: LucideIcon }[] = [
     { id: 'agent', label: 'Agent', icon: MousePointerClickIcon },
     { id: 'diff', label: 'Diff', icon: FileDiffIcon },
     { id: 'files', label: 'Files', icon: FolderTreeIcon },
-    { id: 'file', label: 'File', icon: FileCodeIcon },
     { id: 'terminal', label: 'Terminal', icon: SquareTerminalIcon },
     { id: 'problems', label: 'Problems', icon: CircleAlertIcon },
     { id: 'plan', label: 'Push plan', icon: UploadIcon },
@@ -72,47 +71,107 @@ const LATER: Partial<Record<PanelTab, { icon: LucideIcon; title: string; text: s
 };
 
 /**
- * Closes a right panel tab. The active one hands over to its neighbor (the next tab, else the previous); closing the
- * last open tab closes the panel instead, as the reference app's panel does when its last surface goes.
- * @param id the tab to close
- * @param open the tabs open now, in order
+ * Closes right panel tabs. When the active one goes, its neighbor takes over (the next tab, else the previous); closing
+ * every open tab closes the panel instead, as the reference app's panel does when its last surface goes. A file tab's
+ * pending write is flushed as it closes.
+ * @param ids the tabs to close
+ * @param open the tabs open now, in order (fixed tabs, then file tabs)
  * @param active the active tab
- * @param closed the tabs closed before
+ * @param closed the fixed tabs closed before
+ * @param files the open file tabs' paths
+ * @param projectId the project (to flush file saves)
  */
-function closeTab(id: PanelTab, open: PanelTab[], active: PanelTab, closed: PanelTab[]) {
-    const rest = open.filter((t) => t !== id);
-    if (!rest.length) return setUi({ panelOpen: false });
-    const i = open.indexOf(id);
-    setUi({
-        closedTabs: [...closed, id],
-        ...(id === active ? { panelTab: rest[Math.min(i, rest.length - 1)]! } : {}),
-    });
+function closeTabs(
+    ids: PanelTabId[],
+    open: PanelTabId[],
+    active: PanelTabId,
+    closed: PanelTab[],
+    files: string[],
+    projectId: string
+) {
+    const gone = new Set(ids);
+    for (const id of ids) {
+        const f = fileOfTab(id);
+        if (f) flushFileSave(projectId, f);
+    }
+    const rest = open.filter((t) => !gone.has(t));
+    const fixed = ids.filter((t) => !fileOfTab(t)) as PanelTab[];
+    const nextFiles = files.filter((f) => !gone.has(`file:${f}`));
+    if (!rest.length) return setUi({ panelOpen: false, openFiles: nextFiles, closedTabs: [...closed, ...fixed] });
+    let next = active;
+    if (gone.has(active)) {
+        // The first surviving tab at or after the active one's place, else the last one before it.
+        const i = open.indexOf(active);
+        next =
+            open.slice(i).find((t) => !gone.has(t)) ??
+            open
+                .slice(0, i)
+                .reverse()
+                .find((t) => !gone.has(t))!;
+    }
+    setUi({ closedTabs: [...closed, ...fixed], openFiles: nextFiles, panelTab: next });
 }
+
+// The file surface (editor, highlighter, tree) loads with the first Files or file tab, not with the app.
+const FilePanel = React.lazy(() => import('./files/file-panel').then((m) => ({ default: m.FilePanel })));
+
+/** A file tab's title: the file name (the reference app shows just the name; the path is its tooltip). */
+const fileTitle = (path: string) => path.slice(path.lastIndexOf('/') + 1);
 
 export function RightPanel({ projectId, dev, onRestart }: { projectId: string; dev?: DevInfo; onRestart: () => void }) {
     const ui = useUi();
-    const later = LATER[ui.panelTab];
+    const later = LATER[ui.panelTab as PanelTab];
+    const files = ui.openFiles || [];
+    useFileSaves();
+    const [menu, setMenu] = React.useState<{ at: { x: number; y: number }; id: PanelTabId } | null>(null);
     const closed = ui.closedTabs || [];
     // A closed tab opened from elsewhere (View diff, a file, the plan card) comes back.
     React.useEffect(() => {
-        if (closed.includes(ui.panelTab)) setUi({ closedTabs: closed.filter((t) => t !== ui.panelTab) });
+        if (closed.includes(ui.panelTab as PanelTab)) setUi({ closedTabs: closed.filter((t) => t !== ui.panelTab) });
     }, [ui.panelTab, closed]);
     const open = TABS.filter((t) => !closed.includes(t.id) || t.id === ui.panelTab);
     const reopen = TABS.filter((t) => !open.includes(t));
-    const close = (id: PanelTab) =>
-        closeTab(
-            id,
-            open.map((x) => x.id),
-            ui.panelTab,
-            closed
-        );
+    // Every open tab in strip order: the fixed tabs, then one per open file.
+    const order: PanelTabId[] = [...open.map((t) => t.id), ...files.map((f) => `file:${f}` as const)];
+    const closeMany = (ids: PanelTabId[]) => closeTabs(ids, order, ui.panelTab, closed, files, projectId);
+    const close = (id: PanelTabId) => closeMany([id]);
+    const tabs: { id: PanelTabId; label: string; icon: React.ReactNode; title?: string; pending?: boolean }[] = [
+        ...open.map((t) => ({ id: t.id as PanelTabId, label: t.label, icon: <t.icon className="size-3" /> })),
+        ...files.map((f) => ({
+            id: `file:${f}` as PanelTabId,
+            label: fileTitle(f),
+            title: f,
+            icon: <FileTypeIcon path={f} className="size-3" />,
+            pending: isFileSavePending(projectId, f),
+        })),
+    ];
+    const menuIndex = menu ? order.indexOf(menu.id) : -1;
+    const menuItems: PointMenuItem[] = menu
+        ? [
+              ...(fileOfTab(menu.id) ? [{ id: 'copy-path', label: 'Copy path' }] : []),
+              { id: 'close', label: 'Close' },
+              { id: 'close-others', label: 'Close others', disabled: order.length <= 1 },
+              { id: 'close-to-right', label: 'Close to the right', disabled: menuIndex >= order.length - 1 },
+              { id: 'close-all', label: 'Close all', disabled: order.length === 0 },
+          ]
+        : [];
+    const pickMenu = (action: string) => {
+        if (!menu) return;
+        const id = menu.id;
+        setMenu(null);
+        if (action === 'copy-path') void navigator.clipboard.writeText(fileOfTab(id) || '');
+        else if (action === 'close') close(id);
+        else if (action === 'close-others') closeMany(order.filter((t) => t !== id));
+        else if (action === 'close-to-right') closeMany(order.slice(order.indexOf(id) + 1));
+        else if (action === 'close-all') closeMany(order);
+    };
     return (
         <section
             className="relative flex h-full shrink-0 flex-col border-l bg-background"
             style={{ width: ui.panelWidth }}
         >
             <div className="flex h-[var(--topbar-h)] shrink-0 items-center gap-1 overflow-x-auto pl-2 [scrollbar-width:none]">
-                {open.map((t) => (
+                {tabs.map((t) => (
                     // The reference app's tab: the icon slot turns into a close X while the tab is hovered; a middle
                     // click closes it too.
                     <div
@@ -123,6 +182,11 @@ export function RightPanel({ projectId, dev, onRestart }: { projectId: string; d
                         onAuxClick={(e) => {
                             if (e.button === 1) close(t.id);
                         }}
+                        onContextMenu={(e) => {
+                            e.preventDefault();
+                            setMenu({ at: { x: e.clientX, y: e.clientY }, id: t.id });
+                        }}
+                        title={t.title}
                         className={cn(
                             'group/tab flex h-6 max-w-36 shrink-0 cursor-pointer items-center gap-0.5 rounded-md pr-2 pl-1.5 text-xs',
                             ui.panelTab === t.id
@@ -136,7 +200,16 @@ export function RightPanel({ projectId, dev, onRestart }: { projectId: string; d
                             onClick={() => close(t.id)}
                             className="group/close relative flex size-4 shrink-0 cursor-pointer items-center justify-center rounded-sm hover:bg-muted"
                         >
-                            <t.icon className="size-3 group-hover/tab:hidden group-focus-visible/close:hidden" />
+                            <span className="flex group-hover/tab:hidden group-focus-visible/close:hidden">
+                                {t.icon}
+                            </span>
+                            {/* A file with a write still pending shows a dot on its icon. */}
+                            {t.pending && (
+                                <span
+                                    className="absolute -right-0.5 -bottom-0.5 size-1.5 rounded-full bg-current group-hover/tab:hidden"
+                                    aria-hidden
+                                />
+                            )}
                             <XIcon className="hidden size-3 group-hover/tab:block group-focus-visible/close:block" />
                         </button>
                         <button
@@ -184,18 +257,23 @@ export function RightPanel({ projectId, dev, onRestart }: { projectId: string; d
                     <TerminalPanel projectId={projectId} />
                 ) : ui.panelTab === 'diff' ? (
                     <DiffTab projectId={projectId} />
-                ) : ui.panelTab === 'file' ? (
-                    <FileTab projectId={projectId} />
+                ) : fileOfTab(ui.panelTab) ? (
+                    <React.Suspense fallback={null}>
+                        <FilePanel key={ui.panelTab} projectId={projectId} path={fileOfTab(ui.panelTab)} />
+                    </React.Suspense>
                 ) : ui.panelTab === 'plan' ? (
                     <PlanTab projectId={projectId} />
                 ) : ui.panelTab === 'files' ? (
-                    <FilesTab projectId={projectId} />
+                    <React.Suspense fallback={null}>
+                        <FilePanel projectId={projectId} path={null} />
+                    </React.Suspense>
                 ) : later ? (
                     <Empty icon={later.icon} title={later.title}>
                         {later.text}
                     </Empty>
                 ) : null}
             </div>
+            <PointMenu at={menu?.at ?? null} items={menuItems} onPick={pickMenu} onClose={() => setMenu(null)} />
             <PanelResize />
         </section>
     );

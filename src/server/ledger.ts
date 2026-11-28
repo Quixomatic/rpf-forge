@@ -147,7 +147,11 @@ export class Ledger {
             const fresh = last && Date.now() - Date.parse(last.at) < windowMs;
             const beforeHash = before === null ? null : sha(before);
             if (last && fresh && last.kind === 'human' && last.path === path && last.after === beforeHash) {
-                const rec: EditRecord = { ...last, after: this.putText(projectId, after), at: new Date().toISOString() };
+                const rec: EditRecord = {
+                    ...last,
+                    after: this.putText(projectId, after),
+                    at: new Date().toISOString(),
+                };
                 // Only the final line changes; earlier records keep their bytes.
                 writeFileSync(f, body.slice(0, cut + 1) + JSON.stringify(rec) + '\n');
                 return rec;

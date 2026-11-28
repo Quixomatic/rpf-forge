@@ -7,6 +7,7 @@ import { RunError, runChat, type ChatRequest } from './agent/run.ts';
 import { CSRF_COOKIE, RUN_COOKIE, guard, safeEqual, type Keys } from './security.ts';
 import { router } from './trpc.ts';
 import { readBlob } from './agent/mcp.ts';
+import { resolveInRoot } from './agent/sandbox.ts';
 
 /**
  * The Hono app (design §1b): the guard, the enter link, the AI SDK chat endpoint, tRPC, and the prebuilt client.
@@ -46,6 +47,19 @@ const FAVICON_TYPES: Record<string, string> = {
     '.svg': 'image/svg+xml',
     '.ico': 'image/x-icon',
     '.png': 'image/png',
+};
+
+/** Content types for the File tab's image previews (anything else is served as a download). */
+const PREVIEW_TYPES: Record<string, string> = {
+    '.png': 'image/png',
+    '.jpg': 'image/jpeg',
+    '.jpeg': 'image/jpeg',
+    '.gif': 'image/gif',
+    '.webp': 'image/webp',
+    '.avif': 'image/avif',
+    '.bmp': 'image/bmp',
+    '.ico': 'image/x-icon',
+    '.svg': 'image/svg+xml',
 };
 
 /**
@@ -117,6 +131,33 @@ export function createApp(ctx: ForgeContext, keys: Keys, appDir: string, port: (
             }
         }
         return c.text('not found', 404);
+    });
+
+    // A project file's bytes for the File tab: image previews (<img> can't send the CSRF header, so this is a GET
+    // under the run cookie, like the blobs) and the tree's Download. The path passes the same realpath boundary as the
+    // agent's tools; anything that isn't a previewable image is sent as an attachment, never rendered as a page.
+    app.get('/api/files/:projectId/raw', (c) => {
+        const project = ctx.store.project(c.req.param('projectId'));
+        if (!project || project.missing) return c.text('not found', 404);
+        let abs: string;
+        try {
+            abs = resolveInRoot(project.path, c.req.query('path') || '').abs;
+        } catch {
+            return c.text('outside the project', 400);
+        }
+        if (!existsSync(abs) || !statSync(abs).isFile()) return c.text('not found', 404);
+        if (statSync(abs).size > 64 * 1024 * 1024) return c.text('too large', 413);
+        const name = abs.split(/[\\/]/).pop() || 'file';
+        const type = PREVIEW_TYPES[extname(abs).toLowerCase()];
+        const download = c.req.query('download') === '1' || !type;
+        return c.body(new Uint8Array(readFileSync(abs)), 200, {
+            'Content-Type': download ? 'application/octet-stream' : type,
+            'Cache-Control': 'no-store',
+            'X-Content-Type-Options': 'nosniff',
+            // SVGs can carry script: an <img> never runs it, and a direct visit gets a sandbox.
+            'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'; sandbox",
+            ...(download ? { 'Content-Disposition': `attachment; filename*=UTF-8''${encodeURIComponent(name)}` } : {}),
+        });
     });
 
     app.all('/api/trpc/*', (c) =>

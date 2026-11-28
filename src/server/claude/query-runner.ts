@@ -24,8 +24,11 @@ import type {
 
 /** A running query session: messages out, prompts in (streaming input mode), interruptible. */
 export interface QuerySession extends AsyncIterable<SDKMessage> {
-    /** Offers the next user prompt to the session. */
-    offer(text: string): void;
+    /**
+     * Offers the next user prompt to the session: one text, or the text blocks of one message (a skill command must
+     * start its own block for Claude Code to expand it).
+     */
+    offer(text: string | string[]): void;
     /** Interrupts the current turn (the session stays usable). */
     interrupt(): Promise<void>;
     /** Ends the session (closes the prompt stream and the process). */
@@ -48,11 +51,15 @@ class PromptQueue implements AsyncIterable<SDKUserMessage> {
     private waiting: ((r: IteratorResult<SDKUserMessage>) => void) | null = null;
     private done = false;
 
-    /** Adds one user message (resolves a waiting reader at once). */
-    push(text: string): void {
+    /**
+     * Adds one user message (resolves a waiting reader at once).
+     * @param text the prompt, or its text blocks
+     */
+    push(text: string | string[]): void {
+        const content = Array.isArray(text) ? text.map((t) => ({ type: 'text', text: t })) : text;
         const m = {
             type: 'user',
-            message: { role: 'user', content: text },
+            message: { role: 'user', content },
             parent_tool_use_id: null,
             // Forge's prompts come from the person at the keyboard (the SDK's trust gates read this).
             origin: { kind: 'human' },
@@ -140,7 +147,7 @@ export type TranscriptFrame =
 /** What Forge must send at this point of a transcript. */
 export type OutboundFrame =
     | { type: 'query.open'; options: Record<string, unknown> }
-    | { type: 'prompt.offer'; message: { type: 'user'; message: { role: 'user'; content: string } } }
+    | { type: 'prompt.offer'; message: { type: 'user'; message: { role: 'user'; content: string | string[] } } }
     | {
           type: 'permission.response';
           /**
@@ -213,7 +220,7 @@ export function replayRunner(file: string, opts: { delayMs?: number } = {}): Que
         kind: `replay:${file}`,
         open(options) {
             const frames = readTranscript(file);
-            const prompts: string[] = [];
+            const prompts: (string | string[])[] = [];
             let promptWaiter: (() => void) | null = null;
             let interrupted = false;
             let interruptWaiter: (() => void) | null = null;
@@ -263,10 +270,13 @@ export function replayRunner(file: string, opts: { delayMs?: number } = {}): Que
                                 while (!prompts.length && !closed) await new Promise<void>((r) => (promptWaiter = r));
                                 if (closed) return;
                                 const got = prompts.shift()!;
-                                const want = o.message.message.content;
-                                // A transcript prompt of "*" accepts any text (fixtures shared by several tests).
-                                if (want !== '*' && got !== want)
-                                    throw new ReplayMismatch(`${where}: expected the prompt "${want}", got "${got}"`);
+                                const want: string | string[] = o.message.message.content;
+                                // A transcript prompt of "*" accepts any text (fixtures shared by several tests); text
+                                // blocks are listed as an array of their texts.
+                                if (want !== '*' && JSON.stringify(got) !== JSON.stringify(want))
+                                    throw new ReplayMismatch(
+                                        `${where}: expected the prompt ${JSON.stringify(want)}, got ${JSON.stringify(got)}`
+                                    );
                                 continue;
                             }
                             if (o.type === 'query.interrupt') {

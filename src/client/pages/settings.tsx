@@ -121,7 +121,8 @@ export function SettingsPage({ section, onSection }: { section: string; onSectio
                                                     aria-current={s.id === cur.id ? 'page' : undefined}
                                                     className={cn(
                                                         'flex h-8 w-full items-center gap-2 rounded-[var(--control-radius)] px-2.5 text-left text-sm outline-none hover:bg-sidebar-row-hover focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset',
-                                                        s.id === cur.id && 'bg-sidebar-row-active font-medium'
+                                                        s.id === cur.id &&
+                                                            'bg-sidebar-row-selected font-medium text-sidebar-foreground'
                                                     )}
                                                 >
                                                     <s.icon className="size-4 shrink-0 text-sidebar-icon" />

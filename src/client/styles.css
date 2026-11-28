@@ -47,8 +47,9 @@
     --sidebar-border: oklch(0.92 0.004 286.32);
     --sidebar-row-hover: oklch(99.2% 0 0);
     --sidebar-row-active: oklch(1 0 0);
+    --sidebar-row-selected: oklch(1 0 0);
     --sidebar-control: oklch(0.967 0.001 286.375);
-    --sidebar-icon: color-mix(in oklab, var(--sidebar-muted-foreground) 85%, var(--sidebar));
+    --sidebar-icon: color-mix(in srgb, var(--sidebar-muted-foreground) 85%, var(--sidebar));
 
     --shadow-composer: 0 1px 2px rgb(0 0 0 / 5%);
     --composer-outline: rgb(0 0 0 / 8%);
@@ -57,35 +58,39 @@
     --scroll-thumb-hover: rgb(191 191 191);
 }
 
+/* Dark: the reference app's global dark tokens. Raised surfaces (card, popover, message) are mixed in sRGB, as the
+   reference mixes them: an oklab mix of the same stops comes out a visible step lighter on black. */
 .dark {
     --background: #000;
     --foreground: oklch(0.97 0 0);
-    --card: color-mix(in oklab, oklch(0.145 0 0) 97%, white);
-    --popover: color-mix(in oklab, oklch(0.145 0 0) 97%, white);
+    --card: color-mix(in srgb, oklch(0.145 0 0) 97%, white);
+    --popover: color-mix(in srgb, oklch(0.145 0 0) 97%, white);
     --primary: oklch(0.571 0.21 264);
     --secondary: rgb(255 255 255 / 3%);
     --muted: rgb(255 255 255 / 3%);
     --muted-foreground: oklch(0.708 0 0);
-    --secondary-label: #8f8f8f;
+    --secondary-label: var(--muted-foreground);
     --icon-muted: oklch(0.708 0 0);
     --accent: rgb(255 255 255 / 4%);
     --border: rgb(255 255 255 / 8%);
     --input: rgb(255 255 255 / 11%);
-    --message: color-mix(in oklab, oklch(0.145 0 0) 92%, white);
-    --destructive: color-mix(in oklab, oklch(0.637 0.237 25.331) 90%, white);
+    --message: color-mix(in srgb, oklch(0.145 0 0) 92%, white);
+    --destructive: color-mix(in srgb, oklch(0.637 0.237 25.331) 90%, white);
     --destructive-foreground: oklch(0.704 0.191 22.216);
     --success-foreground: oklch(0.765 0.177 163.223);
     --warning-foreground: oklch(0.828 0.189 84.429);
     --info-foreground: oklch(0.707 0.165 254.624);
     --tool-error-icon: #fca5a5;
 
-    --sidebar: #000;
-    --sidebar-foreground: #f1f3f7;
-    --sidebar-muted-foreground: #a3a3a3;
-    --sidebar-border: rgb(255 255 255 / 8%);
-    --sidebar-row-hover: color-mix(in oklab, #f1f3f7 8%, transparent);
-    --sidebar-row-active: color-mix(in oklab, #f1f3f7 11%, transparent);
-    --sidebar-control: #191a1d;
+    /* Sidebar surfaces outside the app sidebar (the Settings nav): the raised card tone, accent rows. */
+    --sidebar: var(--card);
+    --sidebar-foreground: var(--foreground);
+    --sidebar-muted-foreground: var(--muted-foreground);
+    --sidebar-border: var(--border);
+    --sidebar-row-hover: var(--accent);
+    --sidebar-row-active: var(--accent);
+    --sidebar-row-selected: var(--muted);
+    --sidebar-control: var(--muted);
 
     --shadow-composer: none;
     --composer-outline: rgb(255 255 255 / 5%);
@@ -94,7 +99,32 @@
     --scroll-thumb-hover: rgb(255 255 255 / 45%);
 }
 
+/* The app sidebar keeps its own quiet hierarchy (the reference app's [data-app-sidebar] scope): in dark, true black
+   with white-tinted rows and a dimmer metadata label. Light needs no override (the global light tokens are its). */
+.dark [data-app-sidebar] {
+    --background: #000;
+    --foreground: #f1f3f7;
+    --card: #000;
+    --accent: #191a1d;
+    --muted: #0a0a0a;
+    --muted-foreground: #a3a3a3;
+    --border: rgb(255 255 255 / 8%);
+    --input: rgb(255 255 255 / 18%);
+    --sidebar: #000;
+    --sidebar-foreground: #f1f3f7;
+    --sidebar-muted-foreground: #a3a3a3;
+    --sidebar-border: rgb(255 255 255 / 8%);
+    --sidebar-control: #0a0a0a;
+    --sidebar-row-hover: color-mix(in srgb, white 8%, transparent);
+    --sidebar-row-active: color-mix(in srgb, white 11%, transparent);
+    --sidebar-row-selected: color-mix(in srgb, white 7%, transparent);
+    --secondary-label: #8f8f8f;
+    /* Re-derived here: a var() in a custom property resolves where it is declared, not in this scope. */
+    --sidebar-icon: color-mix(in srgb, var(--sidebar-muted-foreground) 85%, var(--sidebar));
+}
+
 @theme inline {
+    --animate-status-ping: status-ping 2s infinite;
     --font-sans: -apple-system, BlinkMacSystemFont, 'Inter Variable', 'Segoe UI', system-ui, sans-serif;
     --font-mono: ui-monospace, 'SF Mono', SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace;
     --text-2xs: 11px;
@@ -143,6 +173,7 @@
     --color-sidebar-border: var(--sidebar-border);
     --color-sidebar-row-hover: var(--sidebar-row-hover);
     --color-sidebar-row-active: var(--sidebar-row-active);
+    --color-sidebar-row-selected: var(--sidebar-row-selected);
     --color-sidebar-control: var(--sidebar-control);
     --color-sidebar-icon: var(--sidebar-icon);
 }
@@ -189,13 +220,17 @@
 
 /* Popups: a frosted surface with a hairline border. */
 .glass {
-    background: color-mix(in oklab, var(--popover) 80%, transparent);
+    /* The reference app's dropdown glass: 18% solid popover over the 80% glass (about 84% opaque), a 10% contrast
+       hairline (black in light, white in dark). */
+    background: color-mix(in srgb, var(--popover) 18%, color-mix(in srgb, var(--popover) 80%, transparent));
     backdrop-filter: blur(12px) saturate(1.14);
-    border: 1px solid color-mix(in oklab, var(--foreground) 10%, transparent);
+    border: 1px solid rgb(0 0 0 / 10%);
     box-shadow: 0 16px 40px -18px rgb(0 0 0 / 55%);
 }
 .dark .glass {
     backdrop-filter: blur(16px) saturate(1.08);
+    border-color: rgb(255 255 255 / 10%);
+    box-shadow: 0 18px 44px -18px rgb(0 0 0 / 80%);
 }
 
 /* A highlight sweeping across live labels ("Thinking", "Working for 0:12"): a 4.5rem foreground band over the
@@ -214,6 +249,19 @@
         background-clip: text;
         -webkit-background-clip: text;
         animation: live-tool-shine 2.2s steps(30) infinite;
+    }
+}
+/* The agent cursor's click ripple: a burst first, then invisible for the rest of the cycle. */
+@keyframes status-ping {
+    0% {
+        opacity: 0.9;
+        scale: 0.75;
+        animation-timing-function: steps(8);
+    }
+    40%,
+    100% {
+        opacity: 0;
+        scale: 2;
     }
 }
 @keyframes live-tool-shine {
@@ -340,6 +388,27 @@
 }
 .dark .composer-surface::after {
     box-shadow: inset 0 1px 1px rgb(255 255 255 / 3%);
+}
+/* The composer's suggestion drawer (the reference app's attached banner surface): the composer's glass and outline,
+   rising from behind it with its bottom tucked under the composer's top edge. */
+.composer-menu-surface {
+    isolation: isolate;
+}
+.composer-menu-surface::before {
+    content: '';
+    position: absolute;
+    inset: 0;
+    z-index: -1;
+    border-radius: inherit;
+    border: 1px solid var(--composer-outline);
+    background: color-mix(in srgb, var(--card) 80%, transparent);
+    backdrop-filter: blur(12px) saturate(1.14);
+    box-shadow: var(--shadow-composer);
+    pointer-events: none;
+}
+.dark .composer-menu-surface::before {
+    backdrop-filter: blur(16px) saturate(1.08);
+    box-shadow: none;
 }
 
 /* The app modal's backdrop (Settings): the page tinted and softly blurred. */

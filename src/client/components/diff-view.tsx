@@ -1,34 +1,7 @@
 import { MultiFileDiff } from '@pierre/diffs/react';
 import { useIsDark } from '@/lib/ui-state';
 import { useDiffPrefs } from '@/lib/diff-prefs';
-
-/** The highlighting language for a path, limited to the languages the build ships. */
-function langFor(path: string): string {
-    const ext = (path.split('.').pop() || '').toLowerCase();
-    const map: Record<string, string> = {
-        ts: 'typescript',
-        mts: 'typescript',
-        cts: 'typescript',
-        tsx: 'tsx',
-        js: 'javascript',
-        mjs: 'javascript',
-        cjs: 'javascript',
-        jsx: 'jsx',
-        json: 'json',
-        jsonc: 'jsonc',
-        css: 'css',
-        html: 'html',
-        htm: 'html',
-        md: 'markdown',
-        yml: 'yaml',
-        yaml: 'yaml',
-        sh: 'shellscript',
-        ps1: 'shellscript',
-        diff: 'diff',
-        patch: 'diff',
-    };
-    return map[ext] || 'text';
-}
+import { codeThemeName, PREFERRED_HIGHLIGHTER } from '@/lib/syntax-highlighting';
 
 /**
  * One file's diff rendered by `@pierre/diffs` (decision 13, the library the reference app's diff panel uses), unified
@@ -50,26 +23,25 @@ export default function DiffView({
 }) {
     const dark = useIsDark();
     const prefs = useDiffPrefs();
-    // Only a few languages ship (vite.config.ts DIFF_LANGS); other files diff as plain text.
-    const lang = langFor(path);
     return (
         <MultiFileDiff
             oldFile={{
                 name: path,
                 contents: oldText,
-                lang,
                 cacheKey: `old:${path}:${oldText.length}:${prefs.ignoreWhitespace ? 1 : 0}`,
             }}
             newFile={{
                 name: path,
                 contents: newText,
-                lang,
                 cacheKey: `new:${path}:${newText.length}:${prefs.ignoreWhitespace ? 1 : 0}`,
             }}
             disableWorkerPool
             options={{
                 diffStyle: split ? 'split' : 'unified',
                 themeType: dark ? 'dark' : 'light',
+                // The shared highlighter setup (lib/syntax-highlighting.ts): one engine per page, Forge's themes.
+                theme: codeThemeName(dark),
+                preferredHighlighter: PREFERRED_HIGHLIGHTER,
                 overflow: 'wrap',
                 disableFileHeader: !header,
                 diffIndicators: 'bars',
