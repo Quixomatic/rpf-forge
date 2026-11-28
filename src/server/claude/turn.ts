@@ -104,6 +104,46 @@ function toolOutput(name: string, input: Record<string, unknown>, text: string, 
  * @param conn the Claude connection
  * @param selection the chat's model choice (model id, effort)
  */
+/**
+ * A promise, or the fallback after `ms` (setup steps that may never answer, such as an MCP child that hangs).
+ * @param p the work
+ * @param fallback what to use when it takes too long
+ */
+async function withTimeout<T>(p: Promise<T>, ms: number, fallback: T): Promise<T> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+        return await Promise.race([p, new Promise<T>((r) => (timer = setTimeout(() => r(fallback), ms)))]);
+    } finally {
+        clearTimeout(timer);
+    }
+}
+
+/** Returned by firstOrTimeout when nothing arrived in time. */
+const TIMED_OUT = Symbol('timed out');
+
+/** How long a turn waits for Claude Code's first message (FORGE_CLAUDE_FIRST_EVENT_MS overrides it for tests). */
+export function firstEventMs(): number {
+    const v = Number(process.env.FORGE_CLAUDE_FIRST_EVENT_MS);
+    return v > 0 ? v : 120_000;
+}
+
+/**
+ * The first message of a turn, or TIMED_OUT after `ms` (an abort ends the wait at once, as a timeout).
+ * @param next the iterator's pending next()
+ */
+async function firstOrTimeout<T>(next: Promise<T>, ms: number, signal: AbortSignal): Promise<T | typeof TIMED_OUT> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const stop = new Promise<typeof TIMED_OUT>((resolve) => {
+        timer = setTimeout(() => resolve(TIMED_OUT), ms);
+        signal.addEventListener('abort', () => resolve(TIMED_OUT), { once: true });
+    });
+    try {
+        return await Promise.race([next, stop]);
+    } finally {
+        clearTimeout(timer);
+    }
+}
+
 export function runClaudeTurn(
     ctx: ForgeContext,
     project: ProjectEntry,
@@ -148,13 +188,17 @@ export function runClaudeTurn(
         if (open && open.safetyKey === safetyKey) return open;
         if (open) provider.closeSession(chat.id);
         // rpf's tools as Forge classifies them (the same CLI entry Claude Code starts below lists the same tools).
-        const defs = await ctx.mcp.definitions(project.id);
+        const defs = await withTimeout(ctx.mcp.definitions(project.id), 20_000, null);
         const info = new Map((defs || []).map((d) => [d.name, d]));
         // rpf tools that don't apply in this chat are left out of Claude's list rather than refused after the call.
         const hidden = (defs || [])
             .filter((d) => d.effect === 'never' || (d.effect === 'remote-write' && !safety.remoteWrites))
             .map((d) => `mcp__${RPF_SERVER}__${d.name}`);
-        const browser = await ctx.browsers.endpoint(project.id).catch(() => '');
+        const browser = await withTimeout(
+            ctx.browsers.endpoint(project.id).catch(() => ''),
+            25_000,
+            ''
+        );
         const resume = (chat as any).sdkSessionId as string | undefined;
         const sessionId = resume || randomUUID();
         const cs: ChatSession = {
@@ -384,9 +428,21 @@ export function runClaudeTurn(
             let lastContext = 0;
             let result: SDKResultMessage | null = null;
             let stepOpen = false;
+            let first = true;
+            let silent = false;
             try {
                 for (;;) {
-                    const next = await cs.messages.next();
+                    // Until Claude Code's first message, a timeout guards the turn (the reference app fails a turn
+                    // that produces nothing): a resume whose session never answers must not hold the chat forever.
+                    const next = first
+                        ? await firstOrTimeout(cs.messages.next(), firstEventMs(), abort.signal)
+                        : await cs.messages.next();
+                    if (next === TIMED_OUT) {
+                        // A Stop ends the wait too: that's the user's stop, not a silent session.
+                        silent = !abort.signal.aborted;
+                        break;
+                    }
+                    first = false;
                     if (next.done) break;
                     const m = next.value as SDKMessage & Record<string, any>;
                     if (m.session_id && m.session_id !== (chat as any).sdkSessionId) {
@@ -535,6 +591,32 @@ export function runClaudeTurn(
                 if (provider.sessions.get(chat.id) === cs) provider.touch(cs);
             }
             if (stepOpen) writer.write({ type: 'finish-step' });
+            if (silent) {
+                // Close the session; a resumed one also drops its id, so the next turn starts a fresh Claude session
+                // instead of hanging on the same resume (the reference app's "send again to continue in a new
+                // session").
+                const resumed = !!(chat as any).sdkSessionId;
+                provider.closeSession(chat.id);
+                if (resumed) {
+                    const c = ctx.store.chat(project.id, chat.id);
+                    if (c) {
+                        delete (c as any).sdkSessionId;
+                        ctx.store.saveChat(project.id, c);
+                    }
+                    delete (chat as any).sdkSessionId;
+                }
+                writer.write({
+                    type: 'error',
+                    errorText: `Claude Code didn’t respond within ${Math.round(firstEventMs() / 1000)} s${
+                        resumed ? ' while resuming this conversation' : ''
+                    }. Send your message again to retry${resumed ? ' in a new Claude session' : ''}.`,
+                });
+                writer.write({
+                    type: 'finish',
+                    messageMetadata: { model: selection, createdAt: startedAt, runner: 'claude' },
+                });
+                return;
+            }
             if (!result) {
                 // The session ended without a result: Claude Code exited, or the turn was stopped.
                 provider.closeSession(chat.id);

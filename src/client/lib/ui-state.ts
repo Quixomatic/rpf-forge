@@ -14,6 +14,8 @@ export interface UiState {
     panelOpen: boolean;
     panelWidth: number;
     panelTab: PanelTab;
+    /** Right panel tabs the user closed (the + menu opens them again; opening one from elsewhere does too). */
+    closedTabs: PanelTab[];
     drawerOpen: boolean;
     /** The terminal drawer's height (px). */
     drawerHeight: number;
@@ -40,6 +42,7 @@ const DEFAULTS: UiState = {
     panelOpen: true,
     panelWidth: 540,
     panelTab: 'preview',
+    closedTabs: [],
     drawerOpen: false,
     drawerHeight: 280,
     activeTerminal: '',

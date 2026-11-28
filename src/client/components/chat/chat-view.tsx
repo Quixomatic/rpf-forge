@@ -3,13 +3,22 @@ import { useChat } from '@ai-sdk/react';
 import { DefaultChatTransport, lastAssistantMessageIsCompleteWithApprovalResponses } from 'ai';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useNavigate } from '@tanstack/react-router';
-import { PanelBottomIcon, PanelLeftIcon, PanelRightIcon, UploadIcon, CircleCheckIcon } from 'lucide-react';
+import {
+    ChevronDownIcon,
+    PanelBottomIcon,
+    PanelLeftIcon,
+    PanelRightIcon,
+    PencilIcon,
+    Trash2Icon,
+    UploadIcon,
+    CircleCheckIcon,
+} from 'lucide-react';
 import { useTRPC } from '@/lib/trpc';
 import { setUi, useUi } from '@/lib/ui-state';
 import { csrfToken, isMac } from '@/lib/utils';
 import { Button } from '../ui/button';
 import { WorkspaceBar } from '../workspace-bar';
-import { Tip } from '../ui/primitives';
+import { MenuContent, MenuItem, MenuRoot, MenuSeparator, MenuTrigger, Tip } from '../ui/primitives';
 import { Composer, type ModelChoice, type PendingApproval, type SafetyState } from './composer';
 import { Timeline, fmtTokens, fmtUsd, type ForgeMessage } from './timeline';
 import { BrowserWrites } from './browser-writes';
@@ -188,9 +197,19 @@ function ChatInner({
     const compactMut = useMutation(trpc.chats.compact.mutationOptions());
     const t = usageQ.data?.totals;
     const priced = !!t && t.cost > 0;
-    const costLabel = !t || !t.calls ? '' : priced ? fmtUsd(t.cost) : `${fmtTokens(t.input + t.output)} tokens`;
+    // Subscription turns cost nothing per token: their API estimate is shown as such (the reference app's wording).
+    const estimate = !!t && !priced && (t.apiEquivalent || 0) > 0;
+    const costLabel =
+        !t || !t.calls
+            ? ''
+            : priced
+              ? fmtUsd(t.cost)
+              : estimate
+                ? `~${fmtUsd(t.apiEquivalent)}`
+                : `${fmtTokens(t.input + t.output)} tokens`;
     const costTip = t
         ? `This chat: ${fmtTokens(t.input)} in (${fmtTokens(t.cachedInput)} cached) · ${fmtTokens(t.output)} out` +
+          (estimate ? ` · API estimate ${fmtUsd(t.apiEquivalent)} (subscription: no per-token charge)` : '') +
           (t.unpricedTokens ? ` · ${fmtTokens(t.unpricedTokens)} tokens without a price (set one in Settings)` : '')
         : '';
     const overlapBanner = (overlapsQ.data || []).length
@@ -218,7 +237,7 @@ function ChatInner({
 
     return (
         <div className="flex min-h-0 min-w-0 flex-1 flex-col">
-            <ChatHeader title={title} projectName={projectName} projectId={projectId} />
+            <ChatHeader title={title} projectName={projectName} projectId={projectId} chatId={chatId} />
             <ChatContext.Provider
                 value={{
                     projectId,
@@ -266,7 +285,8 @@ function ChatInner({
             <div className="px-3 pt-1.5 pb-3 sm:px-12 sm:pt-2 sm:pb-4">
                 <BrowserWrites chatId={chatId} />
                 <Composer
-                    running={running}
+                    // A run started before a reload (or in another tab) still shows Stop, which always frees the chat.
+                    running={running || !!serverRunning}
                     model={model}
                     onModel={(m) => {
                         setModel(m);
@@ -296,7 +316,7 @@ function ChatInner({
                     costTip={costTip}
                     banner={
                         serverRunning && !running
-                            ? 'This chat is still running from before a reload; it will appear when it finishes.'
+                            ? 'This chat is still running from before a reload. It appears when it finishes, or Stop it.'
                             : overlapBanner || limitBanner
                     }
                 />
@@ -306,14 +326,134 @@ function ChatInner({
 }
 
 /** The chat header: title, project crumb, Check / Push and panel toggles. */
+/**
+ * The chat's title in the header breadcrumb, as the reference app's: a click opens the chat menu (a chevron shows on
+ * hover), a double-click renames in place (Enter or leaving the field saves, Esc cancels; an empty or unchanged title
+ * changes nothing).
+ */
+function ChatTitle({ title, projectId, chatId }: { title: string; projectId: string; chatId: string }) {
+    const trpc = useTRPC();
+    const qc = useQueryClient();
+    const nav = useNavigate();
+    const [renaming, setRenaming] = React.useState(false);
+    const [confirmDelete, setConfirmDelete] = React.useState(false);
+    const [menuOpen, setMenuOpen] = React.useState(false);
+    const done = React.useRef(false);
+    const openTimer = React.useRef<ReturnType<typeof setTimeout> | null>(null);
+    const rename = useMutation(
+        trpc.chats.rename.mutationOptions({
+            onSettled: () => qc.invalidateQueries({ queryKey: trpc.chats.get.queryKey({ projectId, chatId }) }),
+        })
+    );
+    const del = useMutation(trpc.chats.delete.mutationOptions());
+    const commit = (value: string) => {
+        setRenaming(false);
+        const next = value.trim();
+        if (next && next !== title) rename.mutate({ projectId, chatId, title: next });
+    };
+    if (renaming)
+        return (
+            <input
+                autoFocus
+                dir="auto"
+                aria-label="Chat title"
+                defaultValue={title}
+                onFocus={(e) => e.currentTarget.select()}
+                onBlur={(e) => {
+                    if (!done.current) commit(e.currentTarget.value);
+                }}
+                onKeyDown={(e) => {
+                    if (e.nativeEvent.isComposing) return;
+                    if (e.key === 'Enter') {
+                        done.current = true;
+                        commit(e.currentTarget.value);
+                    } else if (e.key === 'Escape') {
+                        e.preventDefault();
+                        done.current = true;
+                        setRenaming(false);
+                    }
+                }}
+                className="w-72 max-w-full min-w-0 rounded-sm bg-transparent px-1 text-sm font-medium text-foreground ring-1 ring-ring/50 outline-none ring-inset focus:ring-ring"
+            />
+        );
+    const startRename = () => {
+        if (openTimer.current) clearTimeout(openTimer.current);
+        done.current = false;
+        setMenuOpen(false);
+        setRenaming(true);
+    };
+    return (
+        <MenuRoot
+            open={menuOpen}
+            onOpenChange={(o) => {
+                // Opening is the click handler's call (so a double-click renames instead); closing is the menu's.
+                if (o) return;
+                setMenuOpen(false);
+                setConfirmDelete(false);
+            }}
+        >
+            <MenuTrigger
+                render={
+                    <button
+                        type="button"
+                        title={title}
+                        aria-label={`Chat actions for ${title}`}
+                        onClick={(e) => {
+                            // The second click of a double-click doesn't toggle the menu (the reference app skips
+                            // trailing double-clicks); a mouse click waits a beat for it, a keyboard press opens now.
+                            if (e.detail > 1) return;
+                            if (openTimer.current) clearTimeout(openTimer.current);
+                            if (e.detail === 0) return setMenuOpen(true);
+                            openTimer.current = setTimeout(() => setMenuOpen(true), 220);
+                        }}
+                        onDoubleClick={(e) => {
+                            if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+                            startRename();
+                        }}
+                        className="group/title inline-flex max-w-full min-w-0 cursor-pointer items-center gap-1 rounded-sm text-left focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-hidden focus-visible:ring-inset"
+                    />
+                }
+            >
+                <h2 className="min-w-0 truncate text-foreground">{title}</h2>
+                <ChevronDownIcon
+                    aria-hidden
+                    className="size-3.5 shrink-0 text-muted-foreground opacity-0 transition-opacity group-hover/title:opacity-100 group-focus-visible/title:opacity-100"
+                />
+            </MenuTrigger>
+            <MenuContent align="start" sideOffset={4}>
+                <MenuItem onClick={startRename}>
+                    <PencilIcon /> Rename
+                </MenuItem>
+                <MenuSeparator />
+                <MenuItem
+                    closeOnClick={confirmDelete}
+                    onClick={() => {
+                        if (!confirmDelete) return setConfirmDelete(true);
+                        del.mutate(
+                            { projectId, chatId },
+                            { onSuccess: () => nav({ to: '/p/$projectId', params: { projectId } }) }
+                        );
+                    }}
+                    className="text-destructive data-[highlighted]:text-destructive"
+                >
+                    <Trash2Icon /> {confirmDelete ? 'Click again to delete' : 'Delete chat'}
+                </MenuItem>
+            </MenuContent>
+        </MenuRoot>
+    );
+}
+
 export function ChatHeader({
     title,
     projectName,
     projectId,
+    chatId,
 }: {
     title: string;
     projectName: string;
     projectId: string;
+    /** The open chat (absent on the new-chat screen, whose title isn't a chat yet). */
+    chatId?: string;
 }) {
     const ui = useUi();
     return (
@@ -328,7 +468,11 @@ export function ChatHeader({
             <div className="flex min-w-0 items-center gap-2 text-sm font-medium sm:gap-3">
                 <span className="truncate text-muted-foreground">{projectName}</span>
                 <span className="text-icon-muted">/</span>
-                <span className="truncate text-foreground">{title}</span>
+                {chatId ? (
+                    <ChatTitle title={title} projectId={projectId} chatId={chatId} />
+                ) : (
+                    <span className="truncate text-foreground">{title}</span>
+                )}
             </div>
             <div className="ms-2 min-w-0 flex-1">
                 <WorkspaceBar projectId={projectId} />

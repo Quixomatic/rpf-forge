@@ -4,7 +4,7 @@ import { scrubSecrets, type Connection, type ModelSelection } from '../settings.
 import type { ChatRecord, Compaction } from '../store.ts';
 import { costOf, priceFor, recordUsage } from '../usage.ts';
 import { COMPACT_AT, COMPACTION_PROMPT, compactionCut, estimateTokens, transcript, visibleFrom } from './context.ts';
-import { BUILTIN_MODELS, languageModel, needsKey } from './providers.ts';
+import { BUILTIN_MODELS, effectiveModel, languageModel, needsKey } from './providers.ts';
 
 /**
  * Compaction with the helper model (design §4.1): the turns before the newest four are summarized into a structured
@@ -14,7 +14,8 @@ import { BUILTIN_MODELS, languageModel, needsKey } from './providers.ts';
 
 /** The model's context window: the connection's model info, else the built-in list (0 when unknown). */
 export function contextWindow(conn: Connection, model: string): number {
-    const m = conn.models.find((x) => x.id === model) || BUILTIN_MODELS[conn.kind]?.find((x) => x.id === model);
+    const stored = conn.models.find((x) => x.id === model);
+    const m = stored ? effectiveModel(conn.kind, stored) : BUILTIN_MODELS[conn.kind]?.find((x) => x.id === model);
     return m?.context || 0;
 }
 

@@ -11,6 +11,8 @@ import {
     StarIcon,
     Trash2Icon,
     XIcon,
+    ImageIcon,
+    ImageOffIcon,
 } from 'lucide-react';
 import { useTRPC } from '@/lib/trpc';
 import { cn, relTime } from '@/lib/utils';
@@ -52,6 +54,7 @@ type Conn = {
         name?: string;
         context?: number;
         vision?: boolean;
+        visionSet?: boolean;
         reasoning?: boolean;
         hidden?: boolean;
         custom?: boolean;
@@ -786,7 +789,9 @@ function capabilityLabels(m: Conn['models'][number], all: Conn['models']): strin
         out.push(
             `${m.context >= 1_000_000 ? `${m.context / 1_000_000}M` : `${Math.round(m.context / 1000)}k`} context`
         );
-    if (!m.custom && m.vision === false) out.push('No images');
+    // An images setting the user chose counts for custom models too.
+    if ((!m.custom || m.visionSet) && m.vision === false) out.push('No images');
+    if (m.custom && m.visionSet && m.vision) out.push('Images');
     if (!m.custom && m.reasoning === false && all.some((x) => x.reasoning)) out.push('No reasoning');
     return out;
 }
@@ -926,6 +931,28 @@ function ModelsSection({ c, onSave }: { c: Conn; onSave: (models: Conn['models']
                                     {capabilityLabels(m, c.models).join(' · ')}
                                 </span>
                                 <span className="flex gap-0.5 opacity-0 group-hover:opacity-100">
+                                    {/* Whether the model can see screenshots (without it they reach it as one line). */}
+                                    <Button
+                                        size="xs"
+                                        variant={m.vision ? 'secondary' : 'ghost-muted'}
+                                        aria-pressed={!!m.vision}
+                                        aria-label={`${m.id} accepts images`}
+                                        title={
+                                            m.vision
+                                                ? 'Accepts images (click to turn off)'
+                                                : 'No images (click to turn on)'
+                                        }
+                                        onClick={() =>
+                                            onSave(
+                                                c.models.map((x) =>
+                                                    x.id === m.id ? { ...x, vision: !m.vision, visionSet: true } : x
+                                                ),
+                                                c.defaultModel
+                                            )
+                                        }
+                                    >
+                                        {m.vision ? <ImageIcon /> : <ImageOffIcon />}
+                                    </Button>
                                     <Button
                                         size="xs"
                                         variant="ghost-muted"

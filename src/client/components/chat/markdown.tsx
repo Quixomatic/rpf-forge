@@ -1,10 +1,13 @@
 import * as React from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
+import { CheckIcon, CopyIcon, WrapTextIcon } from 'lucide-react';
+import { Button } from '../ui/button';
+import { Tip } from '../ui/primitives';
 
 /**
  * Assistant markdown (GFM). Links open in a new tab; raw HTML is not rendered (react-markdown's default), so model
- * output can't inject markup.
+ * output can't inject markup. Fenced code gets the reference app's code block frame (CodeBlock).
  */
 export const Markdown = React.memo(function Markdown({ text }: { text: string }) {
     return (
@@ -13,6 +16,7 @@ export const Markdown = React.memo(function Markdown({ text }: { text: string })
                 remarkPlugins={[remarkGfm]}
                 components={{
                     a: ({ node: _n, ...p }) => <a {...p} target="_blank" rel="noreferrer noopener" />,
+                    pre: ({ node: _n, children }) => <CodeBlock>{children}</CodeBlock>,
                 }}
             >
                 {text}
@@ -20,3 +24,68 @@ export const Markdown = React.memo(function Markdown({ text }: { text: string })
         </div>
     );
 });
+
+/**
+ * The language of a fenced block, from its code element's `language-*` class ('' for a plain fence).
+ * @param children the `pre` element's children (react-markdown renders one `code` element)
+ */
+function fenceLanguage(children: React.ReactNode): string {
+    const code = React.Children.toArray(children)[0] as React.ReactElement<{ className?: string }> | undefined;
+    return /language-([\w+-]+)/.exec(code?.props?.className || '')?.[1] || '';
+}
+
+/** The text of a fenced block (for Copy). */
+function fenceText(children: React.ReactNode): string {
+    const code = React.Children.toArray(children)[0] as React.ReactElement<{ children?: React.ReactNode }> | undefined;
+    const inner = code?.props?.children;
+    return (Array.isArray(inner) ? inner.join('') : String(inner ?? '')).replace(/\n$/, '');
+}
+
+/**
+ * A fenced code block in the reference app's frame: rounded border on the secondary surface (borderless in dark), a
+ * header with the language in small mono type, and Wrap / Copy as xs icon buttons. Lines wrap by default, as the
+ * reference app's word-wrap setting does out of the box.
+ */
+export function CodeBlock({ children }: { children: React.ReactNode }) {
+    const language = fenceLanguage(children) || 'text';
+    const [wrapped, setWrapped] = React.useState(true);
+    const [copied, setCopied] = React.useState(false);
+    const copy = () => {
+        void navigator.clipboard.writeText(fenceText(children)).then(() => {
+            setCopied(true);
+            setTimeout(() => setCopied(false), 1200);
+        });
+    };
+    return (
+        <div
+            dir="ltr"
+            className="code-block my-[0.65rem] overflow-hidden rounded-lg border border-border/70 bg-secondary leading-snug dark:border-transparent dark:bg-input/32"
+            data-language={language}
+            data-wrap={wrapped ? 'true' : 'false'}
+        >
+            <div className="code-block-header flex items-center justify-between gap-2 pt-1.5 pr-1.5 pb-0 pl-3 select-none">
+                <span className="truncate font-mono text-2xs">{language}</span>
+                <span className="flex items-center gap-0.5" role="toolbar" aria-label="Code block actions">
+                    <Tip label={wrapped ? 'Don’t wrap lines' : 'Wrap lines'}>
+                        <Button
+                            type="button"
+                            variant={wrapped ? 'secondary' : 'ghost-muted'}
+                            size="icon-xs"
+                            aria-pressed={wrapped}
+                            aria-label={wrapped ? 'Don’t wrap lines' : 'Wrap lines'}
+                            onClick={() => setWrapped(!wrapped)}
+                        >
+                            <WrapTextIcon className="size-3" />
+                        </Button>
+                    </Tip>
+                    <Tip label={copied ? 'Copied' : 'Copy'}>
+                        <Button type="button" variant="ghost-muted" size="icon-xs" aria-label="Copy" onClick={copy}>
+                            {copied ? <CheckIcon className="size-3" /> : <CopyIcon className="size-3" />}
+                        </Button>
+                    </Tip>
+                </span>
+            </div>
+            <pre>{children}</pre>
+        </div>
+    );
+}

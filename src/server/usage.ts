@@ -127,8 +127,10 @@ export function totals(rows: UsageRow[]): Totals {
         t.cachedInput += r.cachedInput;
         t.output += r.output;
         t.reasoning += r.reasoning;
-        if (r.cost === null) t.unpricedTokens += r.input + r.output;
-        else t.cost += r.cost;
+        // A subscription turn has no per-token price: its API estimate (the SDK's figure) stands in, as the reference
+        // app's usage shows it, so it never counts as tokens waiting for a price.
+        if (r.cost !== null) t.cost += r.cost;
+        else if (!(r.apiEquivalent && r.apiEquivalent > 0)) t.unpricedTokens += r.input + r.output;
         t.apiEquivalent += r.apiEquivalent || 0;
     }
     return t;

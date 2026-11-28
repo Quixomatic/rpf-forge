@@ -6,6 +6,8 @@ import {
     FileCodeIcon,
     FolderTreeIcon,
     MousePointerClickIcon,
+    PlusIcon,
+    XIcon,
     SquareTerminalIcon,
     UploadIcon,
     type LucideIcon,
@@ -20,6 +22,8 @@ import { DiffTab } from './diff-tab';
 import { FileTab } from './file-tab';
 import { PlanTab } from './plan-tab';
 import { Preview, type DevInfo } from './preview';
+import { Button } from './ui/button';
+import { MenuContent, MenuItem, MenuRoot, MenuTrigger } from './ui/primitives';
 
 /**
  * The right panel (design §3.4): tabs for Preview, Agent browser, Diff, Files, Terminal, Problems and Push plan,
@@ -67,30 +71,109 @@ const LATER: Partial<Record<PanelTab, { icon: LucideIcon; title: string; text: s
     },
 };
 
+/**
+ * Closes a right panel tab. The active one hands over to its neighbor (the next tab, else the previous); closing the
+ * last open tab closes the panel instead, as the reference app's panel does when its last surface goes.
+ * @param id the tab to close
+ * @param open the tabs open now, in order
+ * @param active the active tab
+ * @param closed the tabs closed before
+ */
+function closeTab(id: PanelTab, open: PanelTab[], active: PanelTab, closed: PanelTab[]) {
+    const rest = open.filter((t) => t !== id);
+    if (!rest.length) return setUi({ panelOpen: false });
+    const i = open.indexOf(id);
+    setUi({
+        closedTabs: [...closed, id],
+        ...(id === active ? { panelTab: rest[Math.min(i, rest.length - 1)]! } : {}),
+    });
+}
+
 export function RightPanel({ projectId, dev, onRestart }: { projectId: string; dev?: DevInfo; onRestart: () => void }) {
     const ui = useUi();
     const later = LATER[ui.panelTab];
+    const closed = ui.closedTabs || [];
+    // A closed tab opened from elsewhere (View diff, a file, the plan card) comes back.
+    React.useEffect(() => {
+        if (closed.includes(ui.panelTab)) setUi({ closedTabs: closed.filter((t) => t !== ui.panelTab) });
+    }, [ui.panelTab, closed]);
+    const open = TABS.filter((t) => !closed.includes(t.id) || t.id === ui.panelTab);
+    const reopen = TABS.filter((t) => !open.includes(t));
+    const close = (id: PanelTab) =>
+        closeTab(
+            id,
+            open.map((x) => x.id),
+            ui.panelTab,
+            closed
+        );
     return (
         <section
             className="relative flex h-full shrink-0 flex-col border-l bg-background"
             style={{ width: ui.panelWidth }}
         >
             <div className="flex h-[var(--topbar-h)] shrink-0 items-center gap-1 overflow-x-auto pl-2 [scrollbar-width:none]">
-                {TABS.map((t) => (
-                    <button
+                {open.map((t) => (
+                    // The reference app's tab: the icon slot turns into a close X while the tab is hovered; a middle
+                    // click closes it too.
+                    <div
                         key={t.id}
-                        onClick={() => setUi({ panelTab: t.id })}
+                        onClick={(e) => {
+                            if (e.target === e.currentTarget) setUi({ panelTab: t.id });
+                        }}
+                        onAuxClick={(e) => {
+                            if (e.button === 1) close(t.id);
+                        }}
                         className={cn(
-                            'inline-flex h-6 max-w-36 shrink-0 items-center gap-1.5 rounded-md pr-2 pl-1.5 text-xs',
+                            'group/tab flex h-6 max-w-36 shrink-0 cursor-pointer items-center gap-0.5 rounded-md pr-2 pl-1.5 text-xs',
                             ui.panelTab === t.id
                                 ? 'bg-accent text-foreground'
                                 : 'text-muted-foreground hover:bg-accent/60 hover:text-foreground'
                         )}
                     >
-                        <t.icon className="size-3" />
-                        {t.label}
-                    </button>
+                        <button
+                            type="button"
+                            aria-label={`Close ${t.label}`}
+                            onClick={() => close(t.id)}
+                            className="group/close relative flex size-4 shrink-0 cursor-pointer items-center justify-center rounded-sm hover:bg-muted"
+                        >
+                            <t.icon className="size-3 group-hover/tab:hidden group-focus-visible/close:hidden" />
+                            <XIcon className="hidden size-3 group-hover/tab:block group-focus-visible/close:block" />
+                        </button>
+                        <button
+                            type="button"
+                            aria-pressed={ui.panelTab === t.id}
+                            onClick={() => setUi({ panelTab: t.id })}
+                            className="flex min-w-0 cursor-pointer items-center"
+                        >
+                            <span className="truncate">{t.label}</span>
+                        </button>
+                    </div>
                 ))}
+                {reopen.length > 0 && (
+                    <MenuRoot>
+                        <MenuTrigger
+                            render={
+                                <Button
+                                    aria-label="Open a tab"
+                                    title="Open a tab"
+                                    className="shrink-0"
+                                    size="icon-xs"
+                                    variant="ghost-muted"
+                                />
+                            }
+                        >
+                            <PlusIcon className="size-3.5" />
+                        </MenuTrigger>
+                        <MenuContent align="start" sideOffset={6}>
+                            {reopen.map((t) => (
+                                <MenuItem key={t.id} onClick={() => setUi({ panelTab: t.id })}>
+                                    <t.icon />
+                                    {t.label}
+                                </MenuItem>
+                            ))}
+                        </MenuContent>
+                    </MenuRoot>
+                )}
             </div>
             <div className="min-h-0 flex-1 border-t">
                 {ui.panelTab === 'preview' ? (

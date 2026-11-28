@@ -198,6 +198,14 @@ OPEN_RPF = {
 }
 
 SCENARIOS = {
+    # A turn whose Claude Code session never answers (seen on a resume): Forge's first-event timeout fails the turn
+    # visibly, frees the chat, and drops the session id so the next turn starts a fresh session.
+    'resume_stall': [
+        start('resume_stall', ['revert the changes']),
+        out('query.open', OPEN),
+        prompt(1, 'revert the changes'),
+        {'type': 'stall', 'label': 'no answer'},
+    ],
     # rpf's docs and API lookups through Claude Code's MCP names: they run with exactly the model's input (their
     # schemas reject an extra `workspace`), while a workspace tool gets the project pinned.
     'rpf_tools': [

@@ -133,7 +133,9 @@ export type TranscriptFrame =
     | { type: 'transcript_start'; scenario: string; metadata?: Record<string, unknown> }
     | { type: 'expect_outbound'; label?: string; frame: OutboundFrame }
     | { type: 'emit_inbound'; label?: string; frame: InboundFrame }
-    | { type: 'runtime_exit'; status: 'success' | 'error'; message?: string };
+    | { type: 'runtime_exit'; status: 'success' | 'error'; message?: string }
+    /** Replay only: Claude Code goes silent (a resume that never answers) until the session is closed or stopped. */
+    | { type: 'stall'; label?: string };
 
 /** What Forge must send at this point of a transcript. */
 export type OutboundFrame =
@@ -242,6 +244,10 @@ export function replayRunner(file: string, opts: { delayMs?: number } = {}): Que
                         const f = frames[i]!;
                         const where = `${file.split(/[\\/]/).pop()} frame ${i + 1}${'label' in f && f.label ? ` (${f.label})` : ''}`;
                         if (f.type === 'transcript_start') continue;
+                        if (f.type === 'stall') {
+                            while (!closed && !interrupted) await new Promise<void>((r) => (promptWaiter = r));
+                            return;
+                        }
                         if (f.type === 'runtime_exit') {
                             if (f.status === 'error') throw new Error(f.message || 'Claude Code exited with an error');
                             return;

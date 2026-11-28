@@ -16,6 +16,7 @@ import {
 } from '@tanstack/react-router';
 import '@fontsource-variable/inter';
 import './styles.css';
+import { handleChunkLoadErrors } from './lib/chunk-reload';
 import { TRPCProvider, trpcClient, useTRPC } from './lib/trpc';
 import { KEY_COMMANDS, keyFor, keyFromEvent, type KeyOverrides } from './lib/keybindings';
 import { useLiveEvents } from './lib/live';
@@ -203,6 +204,9 @@ declare module '@tanstack/react-router' {
 }
 
 applyTheme((localStorage.getItem('forge.theme') as any) || 'system');
+
+// Before rendering: a lazy chunk from an older build reloads the page once (lib/chunk-reload.ts).
+handleChunkLoadErrors();
 
 createRoot(document.getElementById('root')!).render(
     <React.StrictMode>

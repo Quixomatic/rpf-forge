@@ -282,7 +282,10 @@ try {
     );
     const picker = await trpc('models');
     const zp = picker.find((g: any) => g.connectionId === 'zai');
-    ok('picker: hidden model left out', zp.models.length === 1 && zp.models[0].id === 'glm-5.3');
+    ok(
+        'picker: hidden model left out',
+        !zp.models.some((m: any) => m.id === 'glm-5.3-flash') && zp.models.some((m: any) => m.id === 'glm-5.3')
+    );
 
     // Prices: a user price wins and shows its source; null goes back.
     await trpc('settings.setPrice', { key: 'zai:glm-5.3', price: { input: 2, cached: 0.5, output: 8 } }, true);

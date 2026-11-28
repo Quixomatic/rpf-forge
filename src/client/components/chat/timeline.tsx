@@ -11,6 +11,7 @@ import {
 import { ActivityShimmerOverlay } from '../ui/activity';
 import { cn, clock, duration } from '@/lib/utils';
 import { Markdown } from './markdown';
+import { foldPlan } from './fold';
 import {
     AskCard,
     ChatContext,
@@ -32,7 +33,7 @@ type Meta = { createdAt?: string; finishedAt?: string; usage?: { input: number; 
 export type ForgeMessage = UIMessage<Meta>;
 
 /** One rendered block of an assistant message. */
-type Block =
+export type Block =
     | { kind: 'text'; key: string; text: string }
     | { kind: 'reasoning'; key: string; text: string; live: boolean }
     | { kind: 'tool'; key: string; part: ToolPart }
@@ -207,18 +208,7 @@ function AssistantMessage({
         (p) => ['tool-edit_file', 'tool-write_file', 'tool-delete_path'].includes(p.type) && p.output?.editId
     );
     const at = m.metadata?.createdAt;
-    let lastText = -1;
-    list.forEach((b, i) => {
-        if (b.kind === 'text') lastText = i;
-    });
-    const pending = list.some(
-        (b) =>
-            b.kind === 'tool' &&
-            (b.part.state === 'approval-requested' ||
-                (toolName(b.part) === 'ask' && b.part.state === 'input-available'))
-    );
-    // Fold only a finished turn that did some work and ended with text (nothing waiting on the user).
-    const foldable = !streaming && !pending && lastText >= 0 && list.some((b, i) => i !== lastText);
+    const hidden = foldPlan(list, { streaming, finished: !!m.metadata?.finishedAt });
     const planPart = [...(m.parts as any[])]
         .reverse()
         .find((p) => p.type === 'tool-workspace_push' && p.state === 'output-available') as ToolPart | undefined;
@@ -256,7 +246,7 @@ function AssistantMessage({
         }
     };
 
-    if (!foldable) return <div className="flex flex-col pb-4">{list.map(render)}</div>;
+    if (!hidden) return <div className="flex flex-col pb-4">{list.map(render)}</div>;
     return (
         <div className="flex flex-col pb-4">
             <TurnFold
@@ -268,8 +258,7 @@ function AssistantMessage({
                 usage={m.metadata?.usage}
             />
             <div className="pt-2">
-                {open && list.filter((_, i) => i !== lastText).map(render)}
-                {render(list[lastText]!)}
+                {list.filter((_, i) => open || !hidden.has(i)).map(render)}
                 {/* A push plan stays in view under a folded turn (as the reference UI's proposed-plan card does). */}
                 {!open && planPart && <PlanCard part={planPart} />}
             </div>

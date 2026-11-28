@@ -15,9 +15,13 @@ import { mockModel } from './mock.ts';
 
 /** Built-in model lists, used until a connection's /models fetch (F6) or the user's own edits replace them. */
 export const BUILTIN_MODELS: Partial<Record<Connection['kind'], ModelInfo[]>> = {
+    // From z.ai's own model pages (docs.z.ai/guides/llm/glm-5.3 and glm-5.3-flash, read 2026-11-28): GLM-5.3 is
+    // "text-only inputs, with a 1M-token context window"; GLM-5.3-Flash / FlashX list "Video / Image / Text / File"
+    // input and a 1M context; all three always reason. No GLM 5.4 is listed there.
     zai: [
-        { id: 'glm-5.3', name: 'GLM 5.3', context: 200_000, reasoning: true },
-        { id: 'glm-5.3-flash', name: 'GLM 5.3 Flash', context: 200_000, reasoning: true },
+        { id: 'glm-5.3', name: 'GLM 5.3', context: 1_000_000, vision: false, reasoning: true },
+        { id: 'glm-5.3-flash', name: 'GLM 5.3 Flash', context: 1_000_000, vision: true, reasoning: true },
+        { id: 'glm-5.3-flashx', name: 'GLM 5.3 FlashX', context: 1_000_000, vision: true, reasoning: true },
     ],
     anthropic: [
         { id: 'claude-opus-5-5', name: 'Claude Opus 5.5', context: 1_000_000, vision: true, reasoning: true },
@@ -31,6 +35,24 @@ export const BUILTIN_MODELS: Partial<Record<Connection['kind'], ModelInfo[]>> = 
 /** A built-in model's info (context window, vision), when the connection's own list doesn't have it. */
 export function modelInfo(kind: Connection['kind'], modelId: string): ModelInfo | undefined {
     return BUILTIN_MODELS[kind]?.find((m) => m.id === modelId);
+}
+
+/**
+ * A connection's model as Forge uses it. Connections keep a copy of the built-in list from when they were added, so
+ * for a built-in model id the provider-documented capabilities (context window, reasoning, images) win over that
+ * copy, except an images setting the user chose in Settings (`visionSet`). Custom models are taken as they are.
+ * @param kind the connection kind
+ * @param m the stored model
+ */
+export function effectiveModel(kind: Connection['kind'], m: ModelInfo): ModelInfo {
+    const b = m.custom ? undefined : modelInfo(kind, m.id);
+    if (!b) return m;
+    return {
+        ...m,
+        context: b.context ?? m.context,
+        reasoning: b.reasoning ?? m.reasoning,
+        vision: m.visionSet ? m.vision : (b.vision ?? m.vision),
+    };
 }
 
 /**

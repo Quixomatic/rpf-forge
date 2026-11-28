@@ -33,6 +33,7 @@ import { cn, clock } from '@/lib/utils';
 import { setUi } from '@/lib/ui-state';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { useTRPC } from '@/lib/trpc';
+import { MenuContent, MenuItem, MenuRoot, MenuTrigger } from '../ui/primitives';
 
 const DiffView = React.lazy(() => import('../diff-view'));
 
@@ -724,17 +725,6 @@ export function ToolRow({
                         >
                             Decline
                         </button>
-                        {canAlways && (
-                            <>
-                                <span className="text-muted-foreground">·</span>
-                                <button
-                                    className="text-muted-foreground hover:text-foreground"
-                                    onClick={() => onApprove?.(true, true)}
-                                >
-                                    Always allow this session
-                                </button>
-                            </>
-                        )}
                         <span className="text-muted-foreground">·</span>
                         <button
                             className="font-medium text-foreground hover:underline"
@@ -742,6 +732,29 @@ export function ToolRow({
                         >
                             Approve
                         </button>
+                        {canAlways && (
+                            <>
+                                <span className="text-muted-foreground">·</span>
+                                {/* The reference app's inline row keeps extra answers under a "More" text button. */}
+                                <MenuRoot>
+                                    <MenuTrigger
+                                        render={
+                                            <button
+                                                className="text-muted-foreground hover:text-foreground"
+                                                aria-label="More approval options"
+                                            />
+                                        }
+                                    >
+                                        More
+                                    </MenuTrigger>
+                                    <MenuContent align="start">
+                                        <MenuItem onClick={() => onApprove?.(true, true)}>
+                                            Always allow this session
+                                        </MenuItem>
+                                    </MenuContent>
+                                </MenuRoot>
+                            </>
+                        )}
                     </div>
                 </div>
             )}

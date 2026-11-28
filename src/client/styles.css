@@ -428,6 +428,21 @@
     scrollbar-width: thin;
     margin: 0.65rem 0;
 }
+/* Fenced code inside the code block frame (chat/markdown.tsx): the frame draws the border and surface. */
+.prose-forge .code-block-header {
+    color: color-mix(in srgb, var(--foreground) 72%, transparent);
+}
+.prose-forge .code-block pre {
+    margin: 0;
+    border: none;
+    border-radius: 0;
+    background: transparent;
+    padding: 0.4rem 0.75rem 0.65rem;
+}
+.prose-forge .code-block[data-wrap='true'] pre {
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+}
 .prose-forge pre code {
     background: none;
     padding: 0;

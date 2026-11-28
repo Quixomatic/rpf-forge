@@ -105,13 +105,20 @@ await build({ configFile: join(ROOT, 'vite.config.ts'), logLevel: 'warn', plugin
 
 /** Packages that stay runtime imports of server.mjs (see the rollup options below). */
 const EXTERNAL = ['@lydell/node-pty', '@anthropic-ai/claude-agent-sdk'];
-const builtins = new Set([...builtinModules, ...builtinModules.map((m) => `node:${m}`)]);
+// The build runs under Bun, whose builtinModules also lists its own modules and the packages it polyfills (`bun`,
+// `bun:*`, `undici`, `ws`). Those aren't Node built-ins: treating them as such left `ws` as a runtime import that an
+// installed rpf (on Node, without `ws`) couldn't resolve.
+const NOT_NODE = new Set(['ws', 'undici', 'bun']);
+const nodeBuiltins = builtinModules.filter((m) => !NOT_NODE.has(m) && !m.startsWith('bun:'));
+const builtins = new Set([...nodeBuiltins, ...nodeBuiltins.map((m) => `node:${m}`)]);
 await build({
     configFile: false,
     root: ROOT,
     logLevel: 'warn',
     plugins: [collector(ids)],
     ssr: { noExternal: true, target: 'node' },
+    // Vite asks the runtime which ids are built-ins, and Bun answers yes for `ws`: give it Node's real list.
+    resolve: { builtins: [...builtins] } as any,
     build: {
         ssr: join(ROOT, 'src', 'server', 'index.ts'),
         outDir: DIST,

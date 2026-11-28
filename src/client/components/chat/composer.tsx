@@ -5,6 +5,7 @@ import {
     BotIcon,
     CheckIcon,
     ChevronDownIcon,
+    EllipsisIcon,
     LockIcon,
     Minimize2Icon,
     PaperclipIcon,
@@ -373,17 +374,35 @@ export function Composer({
                             <span className="text-warning-foreground">Waiting for approval</span>
                             <span className="text-muted-foreground"> · {pending.summary}</span>
                         </span>
+                        {/* The reference app's order: Decline and Approve, then the other answers under More. */}
                         <Button size="xs" variant="outline" onClick={() => onAnswer?.(false)}>
                             Decline
                         </Button>
-                        {pending.always && (
-                            <Button size="xs" variant="outline" onClick={() => onAnswer?.(true, true)}>
-                                Always allow this session
-                            </Button>
-                        )}
                         <Button size="xs" onClick={() => onAnswer?.(true)}>
                             Approve
                         </Button>
+                        <MenuRoot>
+                            <MenuTrigger
+                                render={
+                                    <Button
+                                        size="icon-xs"
+                                        variant="outline"
+                                        aria-label="More approval options"
+                                        title="More approval options"
+                                    />
+                                }
+                            >
+                                <EllipsisIcon />
+                            </MenuTrigger>
+                            <MenuContent side="top" align="end">
+                                {pending.always && (
+                                    <MenuItem onClick={() => onAnswer?.(true, true)}>
+                                        Always allow this session
+                                    </MenuItem>
+                                )}
+                                <MenuItem onClick={() => onStop?.()}>Cancel (stop the turn)</MenuItem>
+                            </MenuContent>
+                        </MenuRoot>
                     </div>
                 ) : (
                     <div className="flex items-center gap-0.5 px-2 pb-2">

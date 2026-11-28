@@ -1,0 +1,4 @@
+{"type":"transcript_start","provider":"claude","protocol":"claude-agent-sdk.query","scenario":"resume_stall","metadata":{"prompts":["revert the changes"],"model":"claude-sonnet-5-5","queryMode":"streaming"}}
+{"type":"expect_outbound","label":"query.open","frame":{"type":"query.open","options":{"settingSources":[],"strictMcpConfig":true,"permissionMode":"default","includePartialMessages":true}}}
+{"type":"expect_outbound","label":"prompt.offer:1","frame":{"type":"prompt.offer","message":{"type":"user","message":{"role":"user","content":"revert the changes"}}}}
+{"type":"stall","label":"no answer"}

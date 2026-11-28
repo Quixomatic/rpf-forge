@@ -1,7 +1,7 @@
 import { initTRPC, TRPCError, tracked } from '@trpc/server';
 import { z } from 'zod';
 import type { ForgeContext } from './context.ts';
-import { BUILTIN_MODELS, needsKey } from './agent/providers.ts';
+import { BUILTIN_MODELS, effectiveModel, needsKey } from './agent/providers.ts';
 import { Connection, ModelSelection } from './settings.ts';
 import { gitInfo, listTree } from './project-info.ts';
 import { resolveInRoot, writeRefusal } from './agent/sandbox.ts';
@@ -50,7 +50,9 @@ function publicConnection(ctx: ForgeContext, c: Connection) {
     const environment = (c.environment || []).map((v) =>
         v.sensitive ? { name: v.name, sensitive: true, set: !!stored[v.name] } : { ...v, set: !!v.value }
     );
-    return { ...c, environment, key: hint, needsKey: needsKey(c.kind) };
+    // Models as Forge uses them (the provider-documented capabilities of built-in ids, see effectiveModel).
+    const models = c.models.map((m) => effectiveModel(c.kind, m));
+    return { ...c, models, environment, key: hint, needsKey: needsKey(c.kind) };
 }
 
 /** The injected profiles API, or PRECONDITION_FAILED when this rpf build has none. */
@@ -516,8 +518,19 @@ export const router = t.router({
                 return { answered: true };
             }),
         stop: proc.input(z.object({ chatId: z.string() })).mutation(({ ctx, input }) => {
-            ctx.runs.get(input.chatId)?.abort();
-            return { stopped: ctx.runs.has(input.chatId) };
+            const run = ctx.runs.get(input.chatId);
+            run?.abort();
+            // Stop always frees the chat: a run that hasn't reached its own abort handling (still setting up, or
+            // stuck before its first event) lets go a moment later even if it never answers the abort.
+            if (run)
+                setTimeout(() => {
+                    if (ctx.runs.get(input.chatId) !== run) return;
+                    ctx.runs.delete(input.chatId);
+                    ctx.claude.closeSession(input.chatId);
+                    const projectId = ctx.store.projects().find((p) => ctx.store.chat(p.id, input.chatId))?.id;
+                    if (projectId) ctx.bus.emit({ type: 'run', projectId, chatId: input.chatId, state: 'idle' });
+                }, 3_000).unref?.();
+            return { stopped: !!run };
         }),
         /** /compact: summarize the turns before the newest four with the helper model (design §4.1). */
         compact: proc

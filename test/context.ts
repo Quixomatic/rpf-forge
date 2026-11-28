@@ -34,7 +34,9 @@ import { overlaps } from '../src/server/diffs.ts';
 import { grepForModel, readForModel } from '../src/server/agent/file-tools.ts';
 import { digestDev } from '../src/server/agent/mcp.ts';
 import { systemPrompt } from '../src/server/agent/prompt.ts';
+import { effectiveModel } from '../src/server/agent/providers.ts';
 import { agentPlace } from '../src/client/components/preview.tsx';
+import { foldPlan } from '../src/client/components/chat/fold.ts';
 
 let failed = 0;
 const ok = (name: string, cond: boolean, extra = '') => {
@@ -414,6 +416,63 @@ try {
         ok(
             'follow: about:blank or nothing',
             agentPlace(undefined, dev) === null && agentPlace('about:blank', dev) === null
+        );
+    }
+    // Turn folds (the reference app's rules): finished turns fold, approvals included; stopped or streaming turns
+    // don't; the final text, answered questions and trailing failures stay in view.
+    {
+        const tool = (name: string, state: string, extra: any = {}) => ({
+            kind: 'tool',
+            key: name + state,
+            part: { type: `tool-${name}`, toolCallId: name, state, ...extra },
+        });
+        const text = (t: string) => ({ kind: 'text', key: t, text: t });
+        const approved = tool('workspace_check', 'output-available', { approval: { id: 'a', approved: true } });
+        const list: any[] = [tool('read_file', 'output-available'), approved, text('Done.')];
+        const plan = foldPlan(list, { streaming: false, finished: true });
+        ok(
+            'fold: a finished turn with an approval folds its work, keeps the final text',
+            !!plan && plan.has(0) && plan.has(1) && !plan.has(2)
+        );
+        ok(
+            'fold: a stopped turn (no finish time) stays open',
+            foldPlan(list, { streaming: false, finished: false }) === null
+        );
+        ok('fold: a streaming turn stays open', foldPlan(list, { streaming: true, finished: true }) === null);
+        const waiting: any[] = [tool('shell', 'approval-requested'), text('x')];
+        ok(
+            'fold: a turn waiting for approval stays open',
+            foldPlan(waiting, { streaming: false, finished: true }) === null
+        );
+        const asked: any[] = [
+            tool('ask', 'output-available'),
+            tool('read_file', 'output-available'),
+            text('ok'),
+            tool('grep', 'output-error'),
+        ];
+        const p2 = foldPlan(asked, { streaming: false, finished: true })!;
+        ok(
+            'fold: answered questions and failures after the final text stay in view',
+            !p2.has(0) && p2.has(1) && !p2.has(3)
+        );
+    }
+    // Model capabilities: z.ai's documented values win over a connection's stored copy; the user's images switch wins.
+    {
+        const old = { id: 'glm-5.3-flash', name: 'GLM 5.3 Flash', context: 200_000, reasoning: true };
+        const flash = effectiveModel('zai', old);
+        ok(
+            'models: GLM 5.3 Flash sees images and has a 1M window, whatever the stored copy says',
+            flash.vision === true && flash.context === 1_000_000
+        );
+        ok('models: Flash screenshots go to z.ai as a user message', imageMode({ kind: 'zai' }, flash) === 'user');
+        ok('models: GLM 5.3 is text only', effectiveModel('zai', { id: 'glm-5.3' }).vision === false);
+        ok(
+            'models: the user turning images off wins',
+            effectiveModel('zai', { ...old, vision: false, visionSet: true }).vision === false
+        );
+        ok(
+            'models: custom models are taken as they are',
+            effectiveModel('zai', { id: 'glm-5.3', custom: true, context: 5 }).context === 5
         );
     }
 } finally {

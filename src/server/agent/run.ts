@@ -14,7 +14,7 @@ import { askTool } from './ask.ts';
 import { shellApproval, shellTool } from './shell.ts';
 import { classifyCommand } from './commands.ts';
 import { systemPrompt } from './prompt.ts';
-import { languageModel, modelInfo, needsKey } from './providers.ts';
+import { effectiveModel, languageModel, modelInfo, needsKey } from './providers.ts';
 import { existsSync, readFileSync } from 'node:fs';
 import { sha } from '../ledger.ts';
 import { costOf, priceFor, recordUsage, type Tokens } from '../usage.ts';
@@ -394,7 +394,8 @@ export async function modelRequest(
         (mcp.error ? `\n\nInstance tools are unavailable in this run (${mcp.error}). Work with the files only.` : '') +
         // Layer 5 (design §4): the summary of compacted turns, last so the stable layers above stay cacheable.
         (summary ? `\n\n# Summary of earlier turns (compacted)\n\n${summary}` : '');
-    const info = conn.models.find((m) => m.id === selection.model) || modelInfo(conn.kind, selection.model);
+    const stored = conn.models.find((m) => m.id === selection.model);
+    const info = stored ? effectiveModel(conn.kind, stored) : modelInfo(conn.kind, selection.model);
     const images = imageMode(conn, info);
     const store = (full: string) => ctx.ledger.putText(project.id, full)!;
     return {

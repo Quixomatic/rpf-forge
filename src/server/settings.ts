@@ -34,6 +34,8 @@ export const ModelInfo = z.object({
     /** Context window in tokens (compaction triggers at 70%). */
     context: z.number().int().positive().optional(),
     vision: z.boolean().optional(),
+    /** The user set `vision` in Settings (it then wins over the built-in list's value). */
+    visionSet: z.boolean().optional(),
     reasoning: z.boolean().optional(),
     /** Added by the user with "Add custom model" (capability labels prove nothing for it). */
     custom: z.boolean().optional(),

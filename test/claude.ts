@@ -362,6 +362,27 @@ try {
     await waitIdle(c.id);
     srv.ctx.mcp.definitions = realDefs;
 
+    // resume_stall: Claude Code never answers after the prompt. The turn fails visibly within the first-event
+    // timeout, the chat is free again (no "already running"), and the stored session id is dropped.
+    {
+        process.env.FORGE_CLAUDE_FIRST_EVENT_MS = '800';
+        use('resume_stall');
+        const cs = await trpc('chats.create', { projectId: pid }, true);
+        await trpc('chats.setModel', { projectId: pid, chatId: cs.id, model: sel }, true);
+        const t0 = Date.now();
+        const rs = await send(pid, cs.id, 'revert the changes');
+        const err = rs.chunks.find((x) => x.type === 'error');
+        ok(
+            'stall: the turn fails visibly within the first-event timeout',
+            !!err && /didn.t respond/.test(err.errorText) && Date.now() - t0 < 10_000,
+            JSON.stringify(err)
+        );
+        await waitIdle(cs.id);
+        const listed = (await trpc('chats.list', { projectId: pid })).find((x: any) => x.id === cs.id);
+        ok('stall: the chat is free again', listed && !listed.running);
+        delete process.env.FORGE_CLAUDE_FIRST_EVENT_MS;
+    }
+
     // tool_denied: the composer declines while the stream is open; rpf push is refused by the gate.
     use('tool_denied');
     c = await trpc('chats.create', { projectId: pid }, true);

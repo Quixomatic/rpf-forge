@@ -88,6 +88,11 @@ export function createApp(ctx: ForgeContext, keys: Keys, appDir: string, port: (
         const rel = normalize(decodeURIComponent(c.req.path)).replace(/^[\\/]+/, '');
         const file = join(appDir, rel);
         const safe = file.startsWith(appDir + sep) && existsSync(file) && statSync(file).isFile();
+        // Only client routes (no file extension, outside assets/) fall back to index.html. A missing asset is a 404:
+        // after an update, a tab still holding the old build asks for chunks that are gone, and HTML in their place
+        // fails as "MIME type text/html" instead of the client's chunk-reload path seeing a load error.
+        if (!safe && (rel.startsWith('assets' + sep) || rel.startsWith('assets/') || extname(rel)))
+            return c.text('Not found', 404, { 'Cache-Control': 'no-store' });
         const target = safe ? file : join(appDir, 'index.html');
         if (!existsSync(target)) return c.text('rpf forge: the app build is missing (build packages/forge-app)', 500);
         const type = MIME[extname(target)] || 'application/octet-stream';
