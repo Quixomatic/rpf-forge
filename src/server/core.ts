@@ -99,8 +99,76 @@ export interface ForgeCore {
     };
     /** The rpf profile a workspace folder resolves to ('' when none). */
     profileFor?(dir: string): string;
+    /** Settings › Instances: rpf's profiles, credential store and sign-in (rpforge/src/commands/forge-profiles.ts). */
+    profiles?: ProfilesApi;
     /** How to run `rpf mcp` for a project (the CLI's own entry, so the same tools and gates apply). */
     mcpCommand(): McpCommand;
     /** The bundled `react-portal` skill text (forge-core/guides), one source with the CLI skills and MCP resources. */
     agentGuide(): string;
+}
+
+/** A profile as Settings shows it: never a secret, only which secret fields are stored. */
+export interface PublicProfile {
+    name: string;
+    default: boolean;
+    instance: string;
+    kind: string;
+    user?: string;
+    clientId?: string;
+    scope?: string;
+    redirectUri?: string;
+    apiKeyHeader?: string;
+    cert?: string;
+    key?: string;
+    ca?: string;
+    /** Secret fields kept in the store (null: the store can't be read). */
+    secrets: string[] | null;
+    /** OAuth token state ('-' for kinds without tokens). */
+    token: string;
+    signIn: string;
+    verifiedAt?: string;
+    verifiedAs?: string;
+}
+
+/** The credential store's health (keyring, decryption), for the Instances banner. */
+export interface StoreState {
+    state: 'ok' | 'empty' | 'unavailable' | 'unreadable';
+    file: string;
+    keySource: string;
+    message?: string;
+}
+
+/** What Settings sends to add or edit a profile; secrets are write-only (omitted = kept, '' = removed). */
+export interface ProfileInput {
+    name: string;
+    instance: string;
+    kind: string;
+    user?: string;
+    clientId?: string;
+    scope?: string;
+    redirectUri?: string;
+    apiKeyHeader?: string;
+    cert?: string;
+    key?: string;
+    ca?: string;
+    secrets?: Record<string, string>;
+    makeDefault?: boolean;
+    verify?: boolean;
+    replaces?: string;
+}
+
+/** rpf's profile functions, as `rpf auth` uses them (one copy of forge-core in the process). */
+export interface ProfilesApi {
+    kinds: string[];
+    kindSecrets: Record<string, { required: string[]; optional: string[] }>;
+    list(): { default: string; store: StoreState; profiles: PublicProfile[] };
+    save(o: ProfileInput): Promise<{ profile: string; forge: Record<string, any> | null }>;
+    setDefault(name: string): void;
+    remove(name: string): Promise<{ revoked: boolean }>;
+    verify(name: string): Promise<Record<string, any>>;
+    logout(name: string): Promise<{ signedOut: boolean }>;
+    loginStart(name: string, opts?: { openBrowser?: boolean }): Promise<{ id: string; url: string }>;
+    loginWait(id: string): Promise<Record<string, any>>;
+    loginPaste(id: string, value: string): void;
+    loginCancel(id: string): void;
 }

@@ -103,6 +103,8 @@ writeFileSync(join(publicDir, 'favicon.svg'), await favicon());
 const ids = new Set<string>();
 await build({ configFile: join(ROOT, 'vite.config.ts'), logLevel: 'warn', plugins: [collector(ids)] });
 
+/** Packages that stay runtime imports of server.mjs (see the rollup options below). */
+const EXTERNAL = ['@lydell/node-pty', '@anthropic-ai/claude-agent-sdk'];
 const builtins = new Set([...builtinModules, ...builtinModules.map((m) => `node:${m}`)]);
 await build({
     configFile: false,
@@ -118,10 +120,10 @@ await build({
         minify: false,
         sourcemap: false,
         rollupOptions: {
-            // Node built-ins stay imports; everything else is bundled (native and proprietary packages join later as
-            // explicit externals: the Claude Agent SDK is loaded only when installed).
-            // @lydell/node-pty is native: it stays a runtime import, resolved from rpf's own dependencies.
-            external: (id) => builtins.has(id) || id === '@lydell/node-pty' || id.startsWith('@lydell/node-pty/'),
+            // Node built-ins stay imports; everything else is bundled, except two runtime dependencies of rpf that
+            // resolve from its own node_modules: @lydell/node-pty (native) and the Claude Agent SDK (proprietary
+            // license: npm installs it from Anthropic, rpf never redistributes it).
+            external: (id) => builtins.has(id) || EXTERNAL.some((e) => id === e || id.startsWith(e + '/')),
             output: { entryFileNames: 'server.mjs', format: 'es', codeSplitting: false } as any,
         },
     },

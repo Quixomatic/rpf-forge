@@ -197,7 +197,7 @@ export function dedupeReads(
 
 /** Index of the first message the model still sees (after the latest compaction). */
 export function visibleFrom(chat: ChatRecord): number {
-    const c = chat.compactions?.at(-1);
+    const c = chat.compactions?.filter((x) => x.source !== 'claude').at(-1);
     if (!c) return 0;
     const i = chat.messages.findIndex((m) => m.id === c.upTo);
     return i < 0 ? 0 : i + 1;

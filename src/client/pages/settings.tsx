@@ -270,12 +270,38 @@ function Providers() {
         })
     );
     const def = s.data?.defaults.chat;
+    const hasClaude = s.data?.connections.some((c) => c.kind === 'claude-subscription');
+    const claude = useQuery({ ...trpc.claude.status.queryOptions(), enabled: !!hasClaude });
+    const refresh = useMutation(trpc.claude.refresh.mutationOptions());
+    // The first look at a Claude connection runs the probe (no API request; the reference app's status check).
+    React.useEffect(() => {
+        if (hasClaude && claude.data?.status === 'unknown' && !refresh.isPending) refresh.mutate();
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [hasClaude, claude.data?.status]);
     return (
         <>
             <Section
                 title="Providers and models"
                 action={
-                    meta.data?.devMock && !s.data?.connections.some((c) => c.kind === 'mock') ? (
+                    !hasClaude ? (
+                        <Button
+                            size="xs"
+                            variant="outline"
+                            onClick={() =>
+                                save.mutate({
+                                    connection: {
+                                        id: 'claude',
+                                        kind: 'claude-subscription',
+                                        name: 'Claude',
+                                        enabled: true,
+                                        models: [],
+                                    },
+                                })
+                            }
+                        >
+                            Add Claude subscription
+                        </Button>
+                    ) : meta.data?.devMock && !s.data?.connections.some((c) => c.kind === 'mock') ? (
                         <Button
                             size="xs"
                             variant="outline"
@@ -307,11 +333,37 @@ function Providers() {
                         <div className="flex items-center gap-2">
                             <span className="text-sm font-medium">{c.name}</span>
                             <Badge variant="outline">{KIND_LABEL[c.kind]}</Badge>
-                            <span className="ml-auto text-xs text-muted-foreground">
-                                {c.needsKey ? c.key.set ? <>● Key set ••••{c.key.last4}</> : '○ No key' : '● Ready'}
-                                {c.checkedAt && ` · checked ${relTime(c.checkedAt)} ago`}
-                            </span>
+                            {c.kind === 'claude-subscription' ? (
+                                <span className="ml-auto flex items-center gap-2 text-xs text-muted-foreground">
+                                    <span
+                                        className={cn(
+                                            'size-1.5 rounded-full',
+                                            claude.data?.status === 'ready'
+                                                ? 'bg-success'
+                                                : claude.data?.status === 'error'
+                                                  ? 'bg-destructive'
+                                                  : 'bg-warning'
+                                        )}
+                                    />
+                                    {refresh.isPending ? 'Checking provider status' : claude.data?.headline}
+                                    {claude.data?.version && <code>v{claude.data.version}</code>}
+                                    <Button size="xs" variant="ghost" onClick={() => refresh.mutate()}>
+                                        Refresh
+                                    </Button>
+                                </span>
+                            ) : (
+                                <span className="ml-auto text-xs text-muted-foreground">
+                                    {c.needsKey ? c.key.set ? <>● Key set ••••{c.key.last4}</> : '○ No key' : '● Ready'}
+                                    {c.checkedAt && ` · checked ${relTime(c.checkedAt)} ago`}
+                                </span>
+                            )}
                         </div>
+                        {c.kind === 'claude-subscription' && claude.data?.message && (
+                            <p className="mt-1 text-xs text-muted-foreground">
+                                {claude.data.message}
+                                {claude.data.advisory && ` · ${claude.data.advisory}`}
+                            </p>
+                        )}
                         <div className="mt-2 flex flex-wrap gap-1.5">
                             {c.models.map((m) => {
                                 const isDef = def?.connectionId === c.id && def.model === m.id;

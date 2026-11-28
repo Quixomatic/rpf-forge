@@ -10,6 +10,7 @@ import type { PushManager } from './push.ts';
 import type { EventBus } from './events.ts';
 import type { SettingsStore } from './settings.ts';
 import type { Store } from './store.ts';
+import type { ClaudeProvider } from './claude/provider.ts';
 
 /** Everything a request handler needs: one instance per `rpf forge` run. */
 export interface ForgeContext {
@@ -39,6 +40,10 @@ export interface ForgeContext {
     watch: FileWatchers;
     /** Status, check, plans and pushes. */
     push: PushManager;
+    /** Sign-ins started from Settings › Instances that are still waiting (id → profile and URL). */
+    logins: Map<string, { id: string; profile: string; url: string }>;
+    /** The Claude provider (Agent SDK): status probe, turns, parked approvals. */
+    claude: ClaudeProvider;
     /** Forge's own origin (http://127.0.0.1:<port>), known once listening; dev servers allow it to frame them. */
     origin(): string;
 }

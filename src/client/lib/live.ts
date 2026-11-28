@@ -56,6 +56,17 @@ export function useLiveEvents(): void {
                         break;
                     case 'settings':
                         qc.invalidateQueries({ queryKey: trpc.settings.get.queryKey() });
+                        qc.invalidateQueries({ queryKey: trpc.settings.prices.queryKey() });
+                        qc.invalidateQueries({ queryKey: trpc.models.queryKey() });
+                        break;
+                    case 'profiles':
+                        qc.invalidateQueries({ queryKey: trpc.profiles.list.queryKey() });
+                        qc.invalidateQueries({ queryKey: trpc.projects.info.pathKey() });
+                        // A sign-in's outcome goes to whichever card started it (it listens for this DOM event).
+                        if (e.login) window.dispatchEvent(new CustomEvent('forge:login', { detail: e.login }));
+                        break;
+                    case 'claude':
+                        qc.invalidateQueries({ queryKey: trpc.claude.status.queryKey() });
                         qc.invalidateQueries({ queryKey: trpc.models.queryKey() });
                         break;
                 }

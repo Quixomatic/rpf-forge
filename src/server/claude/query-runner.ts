@@ -1,0 +1,324 @@
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { dirname, isAbsolute, resolve } from 'node:path';
+import type {
+    CanUseTool,
+    Options,
+    PermissionResult,
+    Query,
+    SDKMessage,
+    SDKUserMessage,
+} from '@anthropic-ai/claude-agent-sdk';
+
+/**
+ * How Forge talks to the Claude Agent SDK's `query()` (design §10a), behind one small interface so turns can run
+ * against the real SDK or a recorded transcript.
+ *
+ * - **Real:** the SDK is a normal npm dependency of rpf, kept external to Forge's bundle (its license is
+ *   Anthropic's, so npm installs it from Anthropic and rpf never redistributes it). It's imported lazily, on the
+ *   first Claude turn or status probe, so a Forge without Claude connections never loads it.
+ * - **Replay:** tests and the development preview replay ndjson transcripts we author (the reference app records
+ *   its Claude transcripts the same way). A transcript lists what Forge must send (`expect_outbound`: the query's
+ *   options, each prompt, each permission answer, an interrupt) and what the SDK answers (`emit_inbound`), so a
+ *   replay checks Forge's side of the conversation as well as feeding it. No network, no Claude Code process.
+ */
+
+/** A running query session: messages out, prompts in (streaming input mode), interruptible. */
+export interface QuerySession extends AsyncIterable<SDKMessage> {
+    /** Offers the next user prompt to the session. */
+    offer(text: string): void;
+    /** Interrupts the current turn (the session stays usable). */
+    interrupt(): Promise<void>;
+    /** Ends the session (closes the prompt stream and the process). */
+    close(): void;
+}
+
+/** The query's options as Forge sets them (a subset of the SDK's own Options). */
+export type QueryOptions = Options & { canUseTool: CanUseTool };
+
+/** Opens query sessions. */
+export interface QueryRunner {
+    /** 'sdk' or 'replay:<file>'. */
+    readonly kind: string;
+    open(options: QueryOptions): QuerySession;
+}
+
+/** A pushable async queue of prompts for the SDK's streaming input. */
+class PromptQueue implements AsyncIterable<SDKUserMessage> {
+    private items: SDKUserMessage[] = [];
+    private waiting: ((r: IteratorResult<SDKUserMessage>) => void) | null = null;
+    private done = false;
+
+    /** Adds one user message (resolves a waiting reader at once). */
+    push(text: string): void {
+        const m = {
+            type: 'user',
+            message: { role: 'user', content: text },
+            parent_tool_use_id: null,
+            // Forge's prompts come from the person at the keyboard (the SDK's trust gates read this).
+            origin: { kind: 'human' },
+        } as unknown as SDKUserMessage;
+        if (this.waiting) {
+            const w = this.waiting;
+            this.waiting = null;
+            w({ value: m, done: false });
+        } else this.items.push(m);
+    }
+
+    /** Ends the stream (the SDK then finishes the session). */
+    end(): void {
+        this.done = true;
+        if (this.waiting) this.waiting({ value: undefined as never, done: true });
+        this.waiting = null;
+    }
+
+    [Symbol.asyncIterator](): AsyncIterator<SDKUserMessage> {
+        return {
+            next: () => {
+                const m = this.items.shift();
+                if (m) return Promise.resolve({ value: m, done: false });
+                if (this.done) return Promise.resolve({ value: undefined as never, done: true });
+                return new Promise((r) => (this.waiting = r));
+            },
+        };
+    }
+}
+
+/** The SDK module, imported once (lazily). */
+let sdkModule: Promise<typeof import('@anthropic-ai/claude-agent-sdk')> | null = null;
+
+/**
+ * Imports the Agent SDK. A missing install (a broken npm install of rpf) rejects with an install hint.
+ */
+export function loadSdk(): Promise<typeof import('@anthropic-ai/claude-agent-sdk')> {
+    if (!sdkModule) {
+        sdkModule = import('@anthropic-ai/claude-agent-sdk').catch((e) => {
+            sdkModule = null;
+            throw new Error(
+                `The Claude Agent SDK didn't load (${String((e as Error)?.message || e).split('\n')[0]}). Reinstall rpf to get it back.`
+            );
+        });
+    }
+    return sdkModule;
+}
+
+/** The real runner: `query()` from the Agent SDK with a streaming prompt queue. */
+export const sdkRunner: QueryRunner = {
+    kind: 'sdk',
+    open(options) {
+        const prompts = new PromptQueue();
+        let q: Query | null = null;
+        const ready = loadSdk().then((sdk) => (q = sdk.query({ prompt: prompts, options })));
+        return {
+            offer: (text) => prompts.push(text),
+            interrupt: async () => {
+                await ready;
+                await q?.interrupt();
+            },
+            close: () => {
+                prompts.end();
+                void ready.then(() => q?.close?.()).catch(() => {});
+            },
+            async *[Symbol.asyncIterator]() {
+                const query = await ready;
+                for await (const m of query) yield m;
+            },
+        };
+    },
+};
+
+/* ---------------- Replay ---------------- */
+
+/** One line of a transcript. */
+export type TranscriptFrame =
+    | { type: 'transcript_start'; scenario: string; metadata?: Record<string, unknown> }
+    | { type: 'expect_outbound'; label?: string; frame: OutboundFrame }
+    | { type: 'emit_inbound'; label?: string; frame: InboundFrame }
+    | { type: 'runtime_exit'; status: 'success' | 'error'; message?: string };
+
+/** What Forge must send at this point of a transcript. */
+export type OutboundFrame =
+    | { type: 'query.open'; options: Record<string, unknown> }
+    | { type: 'prompt.offer'; message: { type: 'user'; message: { role: 'user'; content: string } } }
+    | { type: 'permission.response'; result: { behavior: 'allow' | 'deny'; toolUseID?: string } }
+    | { type: 'query.interrupt' };
+
+/** What the SDK sends at this point: a message, or a permission request (`canUseTool`). */
+export type InboundFrame =
+    | SDKMessage
+    | {
+          type: 'permission.request';
+          toolName: string;
+          input: Record<string, unknown>;
+          options?: { toolUseID?: string; suggestions?: unknown[] };
+      }
+    /** Replay only: runs the query's hook callbacks for an event, as Claude Code would around a tool. */
+    | {
+          type: 'hook.invoke';
+          event: 'PreToolUse' | 'PostToolUse';
+          tool_name: string;
+          tool_input: any;
+          tool_use_id: string;
+      }
+    /** Replay only: writes a file under the query's cwd, standing in for Claude Code's own Write / Edit. */
+    | { type: 'fs.write'; file_path: string; content: string };
+
+/** A replay that doesn't match what Forge did (a test failure, with the frame's label). */
+export class ReplayMismatch extends Error {}
+
+/**
+ * Parses a transcript file (ndjson, one frame per line; blank lines and `//` comments allowed).
+ * @param file the transcript path
+ */
+export function readTranscript(file: string): TranscriptFrame[] {
+    return readFileSync(file, 'utf8')
+        .split('\n')
+        .map((l) => l.trim())
+        .filter((l) => l && !l.startsWith('//'))
+        .map((l) => JSON.parse(l) as TranscriptFrame);
+}
+
+/** True when every key of `want` matches `got` (deeply; arrays by position and length). */
+export function subsetMatches(want: unknown, got: unknown): boolean {
+    if (want === null || typeof want !== 'object') return want === got;
+    if (Array.isArray(want))
+        return Array.isArray(got) && got.length === want.length && want.every((w, i) => subsetMatches(w, got[i]));
+    if (!got || typeof got !== 'object') return false;
+    return Object.entries(want as Record<string, unknown>).every(([k, v]) =>
+        subsetMatches(v, (got as Record<string, unknown>)[k])
+    );
+}
+
+/**
+ * A runner that replays a transcript. Prompts, permission answers and interrupts Forge sends are checked against the
+ * transcript's `expect_outbound` frames; a mismatch ends the session with a ReplayMismatch.
+ * @param file the transcript
+ * @param opts.delayMs pause before each inbound frame (the development preview, so streaming is visible)
+ */
+export function replayRunner(file: string, opts: { delayMs?: number } = {}): QueryRunner {
+    return {
+        kind: `replay:${file}`,
+        open(options) {
+            const frames = readTranscript(file);
+            const prompts: string[] = [];
+            let promptWaiter: (() => void) | null = null;
+            let interrupted = false;
+            let interruptWaiter: (() => void) | null = null;
+            let closed = false;
+            const wake = () => {
+                promptWaiter?.();
+                promptWaiter = null;
+                interruptWaiter?.();
+                interruptWaiter = null;
+            };
+            const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+            return {
+                offer: (text) => {
+                    prompts.push(text);
+                    wake();
+                },
+                interrupt: async () => {
+                    interrupted = true;
+                    wake();
+                },
+                close: () => {
+                    closed = true;
+                    wake();
+                },
+                async *[Symbol.asyncIterator]() {
+                    for (let i = 0; i < frames.length; i++) {
+                        if (closed) return;
+                        const f = frames[i]!;
+                        const where = `${file.split(/[\\/]/).pop()} frame ${i + 1}${'label' in f && f.label ? ` (${f.label})` : ''}`;
+                        if (f.type === 'transcript_start') continue;
+                        if (f.type === 'runtime_exit') {
+                            if (f.status === 'error') throw new Error(f.message || 'Claude Code exited with an error');
+                            return;
+                        }
+                        if (f.type === 'expect_outbound') {
+                            const o = f.frame;
+                            if (o.type === 'query.open') {
+                                if (!subsetMatches(o.options, options))
+                                    throw new ReplayMismatch(`${where}: the query options differ from the transcript`);
+                                continue;
+                            }
+                            if (o.type === 'prompt.offer') {
+                                while (!prompts.length && !closed) await new Promise<void>((r) => (promptWaiter = r));
+                                if (closed) return;
+                                const got = prompts.shift()!;
+                                const want = o.message.message.content;
+                                // A transcript prompt of "*" accepts any text (fixtures shared by several tests).
+                                if (want !== '*' && got !== want)
+                                    throw new ReplayMismatch(`${where}: expected the prompt "${want}", got "${got}"`);
+                                continue;
+                            }
+                            if (o.type === 'query.interrupt') {
+                                while (!interrupted && !closed) await new Promise<void>((r) => (interruptWaiter = r));
+                                interrupted = false;
+                                continue;
+                            }
+                            throw new ReplayMismatch(`${where}: unexpected outbound frame ${o.type}`);
+                        }
+                        // emit_inbound
+                        if (opts.delayMs) await sleep(opts.delayMs);
+                        const m = f.frame as InboundFrame;
+                        if (m.type === 'hook.invoke') {
+                            const h = m as Extract<InboundFrame, { type: 'hook.invoke' }>;
+                            const ac = new AbortController();
+                            const file = isAbsolute(String(h.tool_input?.file_path || ''))
+                                ? h.tool_input.file_path
+                                : resolve(String(options.cwd || '.'), String(h.tool_input?.file_path || ''));
+                            for (const group of (options.hooks as any)?.[h.event] || [])
+                                for (const fn of group.hooks || [])
+                                    await fn(
+                                        {
+                                            hook_event_name: h.event,
+                                            tool_name: h.tool_name,
+                                            tool_input: { ...h.tool_input, file_path: file },
+                                            tool_use_id: h.tool_use_id,
+                                        },
+                                        h.tool_use_id,
+                                        { signal: ac.signal }
+                                    );
+                            continue;
+                        }
+                        if (m.type === 'fs.write') {
+                            const w = m as Extract<InboundFrame, { type: 'fs.write' }>;
+                            const file = resolve(String(options.cwd || '.'), w.file_path);
+                            mkdirSync(dirname(file), { recursive: true });
+                            writeFileSync(file, w.content);
+                            continue;
+                        }
+                        if (m.type === 'permission.request') {
+                            const req = m as Extract<InboundFrame, { type: 'permission.request' }>;
+                            const ac = new AbortController();
+                            const input =
+                                typeof req.input.file_path === 'string' && !isAbsolute(req.input.file_path)
+                                    ? {
+                                          ...req.input,
+                                          file_path: resolve(String(options.cwd || '.'), req.input.file_path),
+                                      }
+                                    : req.input;
+                            const r: PermissionResult = (await options.canUseTool(req.toolName, input, {
+                                signal: ac.signal,
+                                toolUseID: req.options?.toolUseID || '',
+                                suggestions: req.options?.suggestions as any,
+                            } as any)) ?? { behavior: 'deny', message: 'No answer' };
+                            const next = frames[i + 1];
+                            if (next?.type !== 'expect_outbound' || next.frame.type !== 'permission.response')
+                                throw new ReplayMismatch(
+                                    `${where}: a permission request needs a permission.response next`
+                                );
+                            if (next.frame.result.behavior !== r.behavior)
+                                throw new ReplayMismatch(
+                                    `${where}: expected ${next.frame.result.behavior} for ${req.toolName}, Forge answered ${r.behavior}`
+                                );
+                            i++;
+                            continue;
+                        }
+                        yield m as SDKMessage;
+                    }
+                },
+            };
+        },
+    };
+}

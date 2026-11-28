@@ -1,0 +1,206 @@
+import { classifyCommand, commandPrefix } from '../agent/commands.ts';
+import { classifyMcpTool, type McpEffect, type Safety } from '../agent/mcp.ts';
+import { resolveInRoot, writeRefusal } from '../agent/sandbox.ts';
+import type { PermissionResult } from '@anthropic-ai/claude-agent-sdk';
+
+/**
+ * The one gate for Claude subscription turns (design §10a): every tool call Claude Code wants to make passes
+ * `canUseTool`, which applies the same rules as BYOK runs. Paths stay inside the project (realpath, no symlink
+ * escape), writes refuse `.git/`, `.forge/`, `forge.workspace.json` and large files, Bash follows the command rules
+ * (§5.3), rpf MCP tools follow their effect classes (§5.2) with the `workspace` argument pinned, and anything that
+ * needs a human waits for the UI's answer. Web tools and subagents are off.
+ */
+
+/** The SDK MCP server names Forge configures. */
+export const RPF_SERVER = 'rpf';
+export const FORGE_SERVER = 'forge';
+
+/** Claude Code tools never offered in Forge turns (egress, subagents, notebooks). */
+export const DISALLOWED_TOOLS = ['WebFetch', 'WebSearch', 'Task', 'NotebookEdit', 'KillShell', 'BashOutput'];
+
+/** Built-in tools that only read inside the project. */
+const READ_TOOLS = new Set(['Read', 'Glob', 'Grep', 'LS']);
+/** Built-in tools that write a project file (recorded in the edit ledger by the hooks). */
+export const WRITE_TOOLS = new Set(['Write', 'Edit', 'MultiEdit']);
+
+/** What the gate needs to know about the turn. */
+export interface GateContext {
+    root: string;
+    /** Instance host names (commands naming them reach the instance). */
+    hosts: string[];
+    safety: Safety;
+    /** Command prefixes "always allowed" in this chat. */
+    allowPrefixes: string[];
+    /** rpf MCP tool name → its `readOnlyHint` (undefined: unknown tool). */
+    mcpReadOnly: (name: string) => boolean | undefined;
+    /**
+     * Parks the call until the user answers in the UI.
+     * @param kind 'command' offers "Always allow this session"; the others don't
+     * @returns the answer (always = remember the command prefix)
+     */
+    ask(req: {
+        toolUseID?: string;
+        toolName: string;
+        input: Record<string, unknown>;
+        kind: string;
+        reason: string;
+    }): Promise<{
+        approved: boolean;
+        always?: boolean;
+    }>;
+    /** Called when the user chose "Always allow" for a command prefix. */
+    remember(prefix: string): void;
+}
+
+/** The path argument of a built-in file tool. */
+function pathArg(input: Record<string, unknown>): string | undefined {
+    const p = input.file_path ?? input.path ?? input.notebook_path;
+    return typeof p === 'string' ? p : undefined;
+}
+
+const deny = (message: string): PermissionResult => ({ behavior: 'deny', message });
+const allow = (input: Record<string, unknown>): PermissionResult => ({ behavior: 'allow', updatedInput: input });
+
+/** Builds the `canUseTool` callback for one turn. */
+export function makeGate(g: GateContext) {
+    return async (
+        toolName: string,
+        input: Record<string, unknown>,
+        opts: { toolUseID?: string } = {}
+    ): Promise<PermissionResult> => {
+        if (DISALLOWED_TOOLS.includes(toolName)) return deny(`${toolName} isn't available in Forge`);
+        if (toolName === 'TodoWrite') return allow(input);
+
+        if (READ_TOOLS.has(toolName) || WRITE_TOOLS.has(toolName)) {
+            const p = pathArg(input);
+            // Glob / Grep without a path search the working directory, which is the project.
+            if (p === undefined) return READ_TOOLS.has(toolName) ? allow(input) : deny('A file path is required');
+            let rel: string;
+            try {
+                rel = resolveInRoot(g.root, p).rel;
+            } catch (e) {
+                return deny(String((e as Error).message));
+            }
+            if (WRITE_TOOLS.has(toolName)) {
+                const why = writeRefusal(rel);
+                if (why) return deny(why);
+                const size = typeof input.content === 'string' ? input.content.length : 0;
+                if (size > 2 * 1024 * 1024) return deny('Files over 2 MB are not written by the agent');
+            }
+            return allow(input);
+        }
+
+        if (toolName === 'Bash') {
+            const cmd = String(input.command || '');
+            const v = classifyCommand(cmd, g.root, g.hosts);
+            if (v.kind === 'refused')
+                return deny(
+                    'Pushes run from the push dialog: plan one with workspace_push { dryRun: true } and ask the user to review it'
+                );
+            if (v.kind === 'read') return allow(input);
+            if (v.kind === 'command' && g.allowPrefixes.includes(commandPrefix(cmd))) return allow(input);
+            const a = await g.ask({
+                toolUseID: opts.toolUseID,
+                toolName,
+                input,
+                kind: v.kind,
+                reason: `${v.kind}: ${v.reason}`,
+            });
+            if (a.approved && a.always && v.kind === 'command') g.remember(commandPrefix(cmd));
+            return a.approved ? allow(input) : deny('The user declined this command');
+        }
+
+        if (toolName.startsWith(`mcp__${FORGE_SERVER}__`)) return allow(input);
+
+        if (toolName.startsWith(`mcp__${RPF_SERVER}__`)) {
+            const name = toolName.slice(`mcp__${RPF_SERVER}__`.length);
+            const ro = g.mcpReadOnly(name);
+            const effect: McpEffect = classifyMcpTool(name, ro !== false);
+            if (effect === 'never') return deny(`${name} isn't offered in Forge`);
+            const pinned = { ...input, workspace: g.root };
+            if (effect === 'push') {
+                if (input.planHash)
+                    return deny(
+                        'Pushes run from the push dialog: plan with dryRun: true, then ask the user to review and push it'
+                    );
+                return allow({ ...pinned, dryRun: true });
+            }
+            if (effect === 'read') return allow(pinned);
+            if (effect === 'remote-write' && !g.safety.remoteWrites)
+                return deny('Remote write tools are off for this chat (Safety › Remote writes)');
+            const a = await g.ask({
+                toolUseID: opts.toolUseID,
+                toolName,
+                input: pinned,
+                kind: 'instance',
+                reason: `instance: ${name}`,
+            });
+            return a.approved ? allow(pinned) : deny('The user declined this change');
+        }
+
+        return deny(`${toolName} isn't available in Forge`);
+    };
+}
+
+/**
+ * How an SDK tool call appears in the timeline: Forge's own tool names and input shapes, so the same work rows,
+ * diffs and approvals render for both connection kinds.
+ */
+export function uiTool(
+    name: string,
+    input: Record<string, unknown>,
+    root: string
+): { name: string; input: Record<string, unknown> } {
+    const rel = (p: unknown) => {
+        if (typeof p !== 'string') return p;
+        try {
+            return resolveInRoot(root, p).rel;
+        } catch {
+            return p;
+        }
+    };
+    switch (name) {
+        case 'Read':
+            return {
+                name: 'read_file',
+                input: { path: rel(input.file_path), offset: input.offset, limit: input.limit },
+            };
+        case 'Write':
+            return { name: 'write_file', input: { path: rel(input.file_path), content: input.content } };
+        case 'Edit':
+            return {
+                name: 'edit_file',
+                input: {
+                    path: rel(input.file_path),
+                    edits: [{ oldText: input.old_string, newText: input.new_string }],
+                },
+            };
+        case 'MultiEdit':
+            return {
+                name: 'edit_file',
+                input: {
+                    path: rel(input.file_path),
+                    edits: ((input.edits as any[]) || []).map((e) => ({
+                        oldText: e.old_string,
+                        newText: e.new_string,
+                    })),
+                },
+            };
+        case 'Glob':
+            return { name: 'glob', input: { pattern: input.pattern, path: rel(input.path) } };
+        case 'Grep':
+            return { name: 'grep', input: { pattern: input.pattern, path: rel(input.path), glob: input.glob } };
+        case 'LS':
+            return { name: 'list_dir', input: { path: rel(input.path) } };
+        case 'Bash':
+            return { name: 'shell', input: { command: input.command, timeout: input.timeout } };
+        case 'TodoWrite':
+            return { name: 'todo', input };
+    }
+    if (name.startsWith(`mcp__${RPF_SERVER}__`)) {
+        const { workspace: _w, ...rest } = input;
+        return { name: name.slice(`mcp__${RPF_SERVER}__`.length), input: rest };
+    }
+    if (name.startsWith(`mcp__${FORGE_SERVER}__`)) return { name: name.slice(`mcp__${FORGE_SERVER}__`.length), input };
+    return { name, input };
+}

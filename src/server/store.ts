@@ -14,7 +14,19 @@ export interface ForgeMessageMeta {
     model?: ModelSelection;
     createdAt?: string;
     finishedAt?: string;
-    usage?: { input: number; cachedInput: number; output: number; reasoning: number; cost?: number | null };
+    usage?: {
+        input: number;
+        cachedInput: number;
+        output: number;
+        reasoning: number;
+        cost?: number | null;
+        /** Claude subscription: the SDK's API-equivalent cost (not money spent). */
+        apiEquivalent?: number;
+        /** Claude subscription: context tokens in use after the turn. */
+        context?: number;
+    };
+    /** 'claude' for Claude subscription turns (their approvals are answered through chats.answerSdk). */
+    runner?: 'claude';
 }
 
 /**
@@ -32,6 +44,11 @@ export interface Compaction {
     after: number;
     model: ModelSelection;
     cost: number | null;
+    /**
+     * 'claude': Claude Code compacted its own context (its summary stays inside Claude Code). Shown as the same
+     * divider, but ignored when a BYOK model runs the chat later: it gets the full history instead.
+     */
+    source?: 'claude';
 }
 
 export type ForgeUIMessage = UIMessage<ForgeMessageMeta>;
@@ -48,6 +65,8 @@ export interface ChatRecord {
     safety?: { remoteWrites: boolean; browserWrites: boolean };
     /** Command prefixes the user chose "Always allow this session" for (never instance-reaching ones). */
     allowPrefixes?: string[];
+    /** Claude subscription: the Agent SDK's session id, so the next turn resumes the conversation. */
+    sdkSessionId?: string;
     /** Compactions, oldest first (the model sees the latest summary and the messages after its `upTo`). */
     compactions?: Compaction[];
     messages: ForgeUIMessage[];

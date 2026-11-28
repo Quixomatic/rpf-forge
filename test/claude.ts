@@ -1,0 +1,455 @@
+/**
+ * Claude subscription tests (design §10a), replaying the authored transcripts in test/fixtures/claude: no Claude Code
+ * process, no network. Each scenario checks both directions: what Forge sends (the query's isolation options,
+ * prompts, permission answers, interrupts) is matched against the transcript, and what comes back must land in the
+ * timeline, the ledger, usage and the chat record the same way a BYOK run does.
+ *
+ *   bun run test/claude.ts
+ */
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { startForge, type ForgeCore } from '../src/server/index.ts';
+import { makeGate } from '../src/server/claude/gate.ts';
+import { outcomeOf, readRateLimit, turnTokens } from '../src/server/claude/usage.ts';
+import { compileEffort } from '../src/server/claude/model-catalog.ts';
+import { replayRunner, subsetMatches } from '../src/server/claude/query-runner.ts';
+
+process.env.FORGE_CLAUDE_REPLAY_DELAY_MS = '0';
+let failed = 0;
+const ok = (name: string, cond: boolean, extra = '') => {
+    if (!cond) failed++;
+    console.log(`${cond ? 'ok  ' : 'FAIL'}  ${name}${extra && !cond ? `  (${extra})` : ''}`);
+};
+const FIX = join(import.meta.dir, 'fixtures', 'claude');
+const use = (scenario: string) => (process.env.FORGE_CLAUDE_REPLAY = join(FIX, scenario, 'claude_transcript.ndjson'));
+
+const TMP = mkdtempSync(join(tmpdir(), 'forge-claude-'));
+const HOME = join(TMP, 'home');
+const PROJ = join(TMP, 'proj');
+mkdirSync(PROJ, { recursive: true });
+writeFileSync(join(PROJ, 'README.md'), '# Demo\n');
+
+const mem = new Map<string, Record<string, string>>();
+const core: ForgeCore = {
+    version: '0.0.0-test',
+    home: HOME,
+    secrets: {
+        get: (e) => ({ ...(mem.get(e) || {}) }),
+        set: (e, s) => (Object.keys(s).length ? mem.set(e, s) : mem.delete(e)) && undefined,
+        describe: () => ({ file: 'memory', keySource: 'test' }),
+    },
+    findWorkspace: () => '',
+    workspaceFacts: () => null,
+    mcpCommand: () => ({ command: 'false', args: [] }),
+    agentGuide: () => '',
+};
+
+const srv = await startForge({ core, appDir: join(TMP, 'noapp'), open: PROJ, devMock: true });
+const state = JSON.parse(readFileSync(join(HOME, 'forge-server.json'), 'utf8'));
+const H = {
+    cookie: `forge_run=${state.run}; forge_csrf=${state.csrf}`,
+    'x-forge-token': state.csrf,
+    'content-type': 'application/json',
+};
+
+/** tRPC call (query = GET, mutation = POST). */
+async function trpc(path: string, input?: unknown, mutation = false): Promise<any> {
+    const url =
+        `${srv.url}/api/trpc/${path}` +
+        (mutation ? '' : input === undefined ? '' : `?input=${encodeURIComponent(JSON.stringify(input))}`);
+    const r = await fetch(url, {
+        method: mutation ? 'POST' : 'GET',
+        headers: H,
+        body: mutation ? JSON.stringify(input ?? {}) : undefined,
+    });
+    const j: any = await r.json();
+    if (j.error) throw new Error(`${path}: ${j.error.message}`);
+    return j.result.data;
+}
+
+/**
+ * Sends a user message and reads the UI message stream chunk by chunk.
+ * @param onChunk called for each chunk (answers approvals while the stream is open)
+ */
+async function send(pid: string, chatId: string, text: string, onChunk: (c: any) => void | Promise<void> = () => {}) {
+    const r = await fetch(`${srv.url}/api/chat`, {
+        method: 'POST',
+        headers: H,
+        body: JSON.stringify({
+            projectId: pid,
+            chatId,
+            message: { id: crypto.randomUUID(), role: 'user', parts: [{ type: 'text', text }] },
+        }),
+    });
+    if (!r.ok) return { status: r.status, body: await r.json(), chunks: [] as any[] };
+    const chunks: any[] = [];
+    const reader = r.body!.getReader();
+    const dec = new TextDecoder();
+    let buf = '';
+    for (;;) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        buf += dec.decode(value, { stream: true });
+        let i: number;
+        while ((i = buf.indexOf('\n')) >= 0) {
+            const line = buf.slice(0, i).trim();
+            buf = buf.slice(i + 1);
+            if (!line.startsWith('data: ') || line === 'data: [DONE]') continue;
+            const c = JSON.parse(line.slice(6));
+            chunks.push(c);
+            await onChunk(c);
+        }
+    }
+    return { status: 200, body: null, chunks };
+}
+
+const waitIdle = async (chatId: string) => {
+    for (let i = 0; i < 100; i++) {
+        const c = await trpc('chats.list', { projectId: pid });
+        if (!c.find((x: any) => x.id === chatId)?.running) return;
+        await new Promise((r) => setTimeout(r, 20));
+    }
+};
+
+const pid = (await trpc('projects.list'))[0].id;
+
+try {
+    // Pure parts first: the gate, usage, limits, effort, the replay matcher.
+    {
+        const asked: string[] = [];
+        const gate = makeGate({
+            root: PROJ,
+            hosts: ['acme.service-now.com'],
+            safety: { remoteWrites: false, browserWrites: false },
+            allowPrefixes: ['npm test'],
+            mcpReadOnly: (n) => (n === 'create_component' ? false : true),
+            ask: async (r) => {
+                asked.push(r.kind);
+                return { approved: true };
+            },
+            remember: () => {},
+        });
+        ok(
+            'gate: read inside the project',
+            (await gate('Read', { file_path: join(PROJ, 'README.md') })).behavior === 'allow'
+        );
+        ok('gate: read outside refused', (await gate('Read', { file_path: join(TMP, 'x.txt') })).behavior === 'deny');
+        ok(
+            'gate: write to .git refused',
+            (await gate('Write', { file_path: join(PROJ, '.git', 'config'), content: '' })).behavior === 'deny'
+        );
+        ok(
+            'gate: forge.workspace.json refused',
+            (await gate('Edit', { file_path: join(PROJ, 'forge.workspace.json') })).behavior === 'deny'
+        );
+        ok('gate: web tools off', (await gate('WebFetch', { url: 'https://x' })).behavior === 'deny');
+        ok(
+            'gate: rpf push refused without asking',
+            (await gate('Bash', { command: 'rpf push' })).behavior === 'deny' && !asked.length
+        );
+        ok(
+            'gate: git status runs',
+            (await gate('Bash', { command: 'git status' })).behavior === 'allow' && !asked.length
+        );
+        ok(
+            'gate: allowed prefix runs',
+            (await gate('Bash', { command: 'npm test -- --watch=false' })).behavior === 'allow' && !asked.length
+        );
+        await gate('Bash', { command: 'npm install x' });
+        await gate('Bash', { command: 'curl https://acme.service-now.com/api' });
+        ok('gate: command and instance ask with their kind', asked.join(',') === 'command,instance', asked.join(','));
+        const pinned: any = await gate('mcp__rpf__workspace_status', { workspace: '/elsewhere' });
+        ok(
+            'gate: rpf tools get the workspace pinned',
+            pinned.behavior === 'allow' && pinned.updatedInput.workspace === PROJ
+        );
+        const push: any = await gate('mcp__rpf__workspace_push', { planHash: 'abc' });
+        ok('gate: a real workspace_push is refused', push.behavior === 'deny');
+        const dry: any = await gate('mcp__rpf__workspace_push', {});
+        ok('gate: workspace_push runs as a dry run', dry.behavior === 'allow' && dry.updatedInput.dryRun === true);
+        ok('gate: remote writes hidden while Safe', (await gate('mcp__rpf__create_component', {})).behavior === 'deny');
+        ok('gate: switch_app never', (await gate('mcp__rpf__switch_app', {})).behavior === 'deny');
+
+        const t = turnTokens({
+            usage: {
+                input_tokens: 100,
+                cache_read_input_tokens: 50,
+                cache_creation_input_tokens: 25,
+                output_tokens: 10,
+            },
+        } as any);
+        ok('usage: cache reads and writes count as input', t.input === 175 && t.cachedInput === 50 && t.output === 10);
+        const lim = readRateLimit({
+            status: 'rejected',
+            rateLimitType: 'seven_day_sonnet',
+            resetsAt: Date.now() / 1000 + 3600 * 2 + 120,
+        });
+        ok(
+            'limit: rejected blocks with a reset time',
+            !!lim?.blocked && /weekly Sonnet limit resets in 2h/.test(lim.message),
+            lim?.message
+        );
+        ok(
+            'limit: allowed with overage does not block',
+            !readRateLimit({ status: 'rejected', overageStatus: 'allowed' })?.blocked
+        );
+        ok(
+            'outcome: success is completed',
+            outcomeOf({ subtype: 'success', is_error: false } as any, null).state === 'completed'
+        );
+        ok(
+            'outcome: aborted streaming is interrupted',
+            outcomeOf(
+                { subtype: 'error_during_execution', terminal_reason: 'aborted_streaming', errors: [] } as any,
+                null
+            ).state === 'interrupted'
+        );
+        ok(
+            'effort: ultrathink is a prompt prefix',
+            compileEffort('claude-opus-5-5', 'ultrathink').promptPrefix === 'Ultrathink:\n'
+        );
+        ok('effort: default from the catalog', compileEffort('claude-sonnet-5-5').effort === 'high');
+        ok(
+            'replay matcher: subset',
+            subsetMatches({ a: [], b: { c: 1 } }, { a: [], b: { c: 1, d: 2 }, e: 3 }) &&
+                !subsetMatches({ a: [] }, { a: [1] })
+        );
+        // The replay checks the query options: a query without isolation fails the transcript.
+        let mismatch = '';
+        try {
+            const s = replayRunner(join(FIX, 'simple', 'claude_transcript.ndjson')).open({
+                settingSources: ['user'],
+                canUseTool: async () => ({ behavior: 'allow', updatedInput: {} }),
+            } as any);
+            for await (const _ of s) void _;
+        } catch (e) {
+            mismatch = (e as Error).message;
+        }
+        ok('replay: options without isolation are a mismatch', /query options differ/.test(mismatch), mismatch);
+    }
+
+    // A Claude connection, its status (the replay's signed-in account), and the picker.
+    await trpc(
+        'settings.saveConnection',
+        { connection: { id: 'claude', kind: 'claude-subscription', name: 'Claude' } },
+        true
+    );
+    use('simple');
+    const st = await trpc('claude.refresh', undefined, true);
+    ok(
+        'status: ready from the probe',
+        st.status === 'ready' && /Authenticated · Claude Max Subscription/.test(st.headline),
+        st.headline
+    );
+    ok('status: bundled Claude Code version', /^\d+\.\d+\.\d+$/.test(st.version), st.version);
+    const models = await trpc('models');
+    const cm = models.find((g: any) => g.kind === 'claude-subscription');
+    ok(
+        'picker: Claude models with Reasoning options',
+        cm?.ready &&
+            cm.models.some((m: any) => m.id === 'claude-opus-5-5') &&
+            cm.efforts.some((e: any) => e.id === 'xhigh')
+    );
+    const sel = { connectionId: 'claude', model: 'claude-sonnet-5-5' };
+
+    // simple
+    let c = await trpc('chats.create', { projectId: pid }, true);
+    await trpc('chats.setModel', { projectId: pid, chatId: c.id, model: sel }, true);
+    let r = await send(pid, c.id, 'Say hello');
+    const types = r.chunks.map((x) => x.type);
+    ok(
+        'simple: reasoning and text stream',
+        types.includes('reasoning-delta') && types.includes('text-delta'),
+        types.join(',')
+    );
+    ok('simple: start carries the claude runner', r.chunks[0]?.messageMetadata?.runner === 'claude');
+    const fin = r.chunks.find((x) => x.type === 'finish');
+    ok(
+        'simple: finish has usage with the API-equivalent cost',
+        fin?.messageMetadata?.usage?.apiEquivalent === 0.0123 && fin.messageMetadata.usage.cost === null
+    );
+    await waitIdle(c.id);
+    let rec = await trpc('chats.get', { projectId: pid, chatId: c.id });
+    ok(
+        'simple: persisted with the SDK session id',
+        rec.messages.length === 2 && rec.sdkSessionId === '0f0e0d0c-0b0a-4909-8807-060504030201'
+    );
+    ok('simple: text persisted', JSON.stringify(rec.messages[1].parts).includes('What should we build today?'));
+    const u = await trpc('chats.usage', { projectId: pid, chatId: c.id });
+    ok(
+        'simple: usage row (tokens, no money)',
+        u.totals.calls === 1 && u.totals.cost === 0 && u.totals.input > 0,
+        JSON.stringify(u.totals)
+    );
+
+    // multi_turn: the second prompt goes to the same open session.
+    use('multi_turn');
+    c = await trpc('chats.create', { projectId: pid }, true);
+    await trpc('chats.setModel', { projectId: pid, chatId: c.id, model: sel }, true);
+    await send(pid, c.id, 'First question');
+    await waitIdle(c.id);
+    r = await send(pid, c.id, 'Second question');
+    ok('multi-turn: second answer on the same session', JSON.stringify(r.chunks).includes('same session'));
+    await waitIdle(c.id);
+    rec = await trpc('chats.get', { projectId: pid, chatId: c.id });
+    ok('multi-turn: four messages', rec.messages.length === 4);
+
+    // tool_allowed: a read-only command and a write, recorded in the ledger.
+    use('tool_allowed');
+    c = await trpc('chats.create', { projectId: pid }, true);
+    await trpc('chats.setModel', { projectId: pid, chatId: c.id, model: sel }, true);
+    r = await send(pid, c.id, 'Update the readme');
+    const inputs = r.chunks.filter((x) => x.type === 'tool-input-available');
+    ok(
+        'allowed: tools under Forge names',
+        inputs.map((x) => x.toolName).join(',') === 'shell,write_file',
+        inputs.map((x) => x.toolName).join(',')
+    );
+    ok('allowed: no approvals asked', !r.chunks.some((x) => x.type === 'tool-approval-request'));
+    const wout = r.chunks.find((x) => x.type === 'tool-output-available' && x.output?.editId);
+    ok(
+        'allowed: the write has an editId and line stats',
+        !!wout && wout.output.path === 'README.md' && wout.output.added >= 1
+    );
+    ok('allowed: the file changed', readFileSync(join(PROJ, 'README.md'), 'utf8').includes('Updated by Claude'));
+    await waitIdle(c.id);
+    const d = await trpc('edits.diff', { projectId: pid, editId: wout?.output.editId });
+    ok('allowed: ledger has before and after', d.old === '# Demo\n' && d.new.includes('Updated by Claude'));
+    const undo = await trpc('edits.undo', { projectId: pid, chatId: c.id, editId: wout?.output.editId }, true);
+    ok('allowed: undo restores the file', undo.ok && readFileSync(join(PROJ, 'README.md'), 'utf8') === '# Demo\n');
+
+    // tool_denied: the composer declines while the stream is open; rpf push is refused by the gate.
+    use('tool_denied');
+    c = await trpc('chats.create', { projectId: pid }, true);
+    await trpc('chats.setModel', { projectId: pid, chatId: c.id, model: sel }, true);
+    let reason = '';
+    r = await send(pid, c.id, 'Install a package', async (ch) => {
+        if (ch.type !== 'tool-approval-request') return;
+        reason = ch.reason;
+        await trpc('chats.answerSdk', { chatId: c.id, approvalId: ch.approvalId, approved: false }, true);
+    });
+    ok(
+        'denied: one approval, kind command',
+        r.chunks.filter((x) => x.type === 'tool-approval-request').length === 1 && /^command:/.test(reason),
+        reason
+    );
+    ok(
+        'denied: approval id is sdk-prefixed',
+        r.chunks.find((x) => x.type === 'tool-approval-request')?.approvalId.startsWith('sdk:')
+    );
+    ok(
+        'denied: response and denied output',
+        r.chunks.some((x) => x.type === 'tool-approval-response' && x.approved === false) &&
+            r.chunks.some((x) => x.type === 'tool-output-denied')
+    );
+    ok(
+        'denied: rpf push shows as a failed command',
+        r.chunks.some((x) => x.type === 'tool-output-error' && /push dialog/.test(x.errorText))
+    );
+    let late = '';
+    try {
+        await trpc('chats.answerSdk', { chatId: c.id, approvalId: 'sdk:nope', approved: true }, true);
+    } catch (e) {
+        late = (e as Error).message;
+    }
+    ok('denied: unknown approval id refused', /Nothing is waiting/.test(late));
+    await waitIdle(c.id);
+
+    // ask_user: AskUserQuestion becomes the ask card; the answer goes back through answerSdk.
+    use('ask_user');
+    c = await trpc('chats.create', { projectId: pid }, true);
+    await trpc('chats.setModel', { projectId: pid, chatId: c.id, model: sel }, true);
+    r = await send(pid, c.id, 'Pick a color', async (ch) => {
+        if (ch.type === 'tool-input-available' && ch.toolName === 'ask')
+            await trpc('chats.answerSdk', { chatId: c.id, toolCallId: ch.toolCallId, answer: 'Green' }, true);
+    });
+    const askIn = r.chunks.find((x) => x.type === 'tool-input-available' && x.toolName === 'ask');
+    ok(
+        'ask: question with choices',
+        askIn?.input.question === 'Which accent color?' && askIn.input.choices.join() === 'Blue,Green'
+    );
+    ok(
+        'ask: answer is the output',
+        r.chunks.some((x) => x.type === 'tool-output-available' && x.output?.answer === 'Green')
+    );
+    await waitIdle(c.id);
+
+    // interrupt: Stop interrupts the query; the turn ends and the session closes.
+    use('interrupt');
+    c = await trpc('chats.create', { projectId: pid }, true);
+    await trpc('chats.setModel', { projectId: pid, chatId: c.id, model: sel }, true);
+    let stopped = false;
+    r = await send(pid, c.id, 'Write a long essay', async (ch) => {
+        if (ch.type === 'text-delta' && !stopped) {
+            stopped = true;
+            await trpc('chats.stop', { chatId: c.id }, true);
+        }
+    });
+    ok('interrupt: stream ended after Stop', stopped && r.chunks.some((x) => x.type === 'finish'));
+    ok('interrupt: no error shown for a stop', !r.chunks.some((x) => x.type === 'error'));
+    await waitIdle(c.id);
+    rec = await trpc('chats.get', { projectId: pid, chatId: c.id });
+    ok('interrupt: partial text kept', JSON.stringify(rec.messages).includes('Once upon a time') && !rec.running);
+
+    // usage_limit: the banner state and a refusal to start another turn while blocked.
+    use('usage_limit');
+    c = await trpc('chats.create', { projectId: pid }, true);
+    await trpc('chats.setModel', { projectId: pid, chatId: c.id, model: sel }, true);
+    r = await send(pid, c.id, 'Keep going');
+    const err = r.chunks.find((x) => x.type === 'error');
+    ok(
+        'limit: the turn fails with the limit message',
+        /usage limit reached/i.test(err?.errorText || ''),
+        err?.errorText
+    );
+    await waitIdle(c.id);
+    const st2 = await trpc('claude.status');
+    ok('limit: status carries the banner', st2.limit?.blocked && /5-hour/.test(st2.limit.message));
+    const again = await send(pid, c.id, 'Keep going');
+    ok('limit: a new turn is refused while blocked', again.status === 429 && again.body.code === 'usage_limit');
+
+    // Reset the limit for the remaining scenarios (a successful turn clears it in normal use).
+    use('compaction');
+    c = await trpc('chats.create', { projectId: pid }, true);
+    await trpc('chats.setModel', { projectId: pid, chatId: c.id, model: sel }, true);
+    // The limit blocks new turns until a turn succeeds; clear it the way the UI's Retry would after the reset time.
+    await trpc('claude.clearLimit', undefined, true);
+    r = await send(pid, c.id, 'Continue the refactor');
+    ok(
+        'compaction: turn completes',
+        r.chunks.some((x) => x.type === 'finish') && !r.chunks.some((x) => x.type === 'error')
+    );
+    await waitIdle(c.id);
+    rec = await trpc('chats.get', { projectId: pid, chatId: c.id });
+    const cp = rec.compactions?.[0];
+    ok('compaction: divider recorded with token counts', cp?.before === 27445 && cp.after === 1192, JSON.stringify(cp));
+
+    // result_error: success subtype with is_error and a 401.
+    use('result_error');
+    c = await trpc('chats.create', { projectId: pid }, true);
+    await trpc('chats.setModel', { projectId: pid, chatId: c.id, model: sel }, true);
+    r = await send(pid, c.id, 'Say hello');
+    const e2 = r.chunks.find((x) => x.type === 'error');
+    ok('result error: sign-in message', /claude auth login/.test(e2?.errorText || ''), e2?.errorText);
+    await waitIdle(c.id);
+
+    // A prompt that differs from the transcript fails the replay (Forge's side is checked too).
+    use('simple');
+    c = await trpc('chats.create', { projectId: pid }, true);
+    await trpc('chats.setModel', { projectId: pid, chatId: c.id, model: sel }, true);
+    r = await send(pid, c.id, 'Something else');
+    ok(
+        'replay: a different prompt is a mismatch',
+        r.chunks.some((x) => x.type === 'error' && /expected the prompt/.test(x.errorText))
+    );
+    await waitIdle(c.id);
+} catch (e) {
+    failed++;
+    console.log('FAIL  threw', e);
+} finally {
+    await srv.close();
+    rmSync(TMP, { recursive: true, force: true });
+}
+console.log(failed ? `${failed} failed` : 'all passed');
+process.exit(failed ? 1 : 0);

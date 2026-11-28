@@ -8,7 +8,10 @@ import { resolveInRoot, writeRefusal } from './agent/sandbox.ts';
 import { sha, undoEdit } from './ledger.ts';
 import { changedFiles, fileDiff, overlaps } from './diffs.ts';
 import { compactChat } from './agent/compact.ts';
-import { chatUsage, readAllUsage, usageReport } from './usage.ts';
+import { chatUsage, priceFor, readAllUsage, usageReport } from './usage.ts';
+import { fetchModels, testConnection } from './connections.ts';
+import type { ProfilesApi } from './core.ts';
+import { CLAUDE_EFFORTS, CLAUDE_MODELS } from './claude/model-catalog.ts';
 import { existsSync, mkdirSync, readFileSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 
@@ -39,6 +42,21 @@ const proc = t.procedure;
 function publicConnection(ctx: ForgeContext, c: Connection) {
     const hint = ctx.settings.keyHint(c.id);
     return { ...c, key: hint, needsKey: needsKey(c.kind) };
+}
+
+/** The injected profiles API, or PRECONDITION_FAILED when this rpf build has none. */
+function profilesOr412(ctx: ForgeContext): ProfilesApi {
+    if (!ctx.core.profiles)
+        throw new TRPCError({
+            code: 'PRECONDITION_FAILED',
+            message: 'Profiles are managed with rpf auth in this build',
+        });
+    return ctx.core.profiles;
+}
+
+/** The Reasoning options a connection kind's models offer in the picker (none for most API connections yet). */
+function efforts(kind: string) {
+    return kind === 'claude-subscription' ? CLAUDE_EFFORTS : [];
 }
 
 /** Throws NOT_FOUND for an unknown project id. */
@@ -214,9 +232,40 @@ export const router = t.router({
             }),
         delete: proc.input(z.object({ projectId: z.string(), chatId: z.string() })).mutation(({ ctx, input }) => {
             ctx.runs.get(input.chatId)?.abort();
+            ctx.claude.closeSession(input.chatId);
             ctx.store.deleteChat(input.projectId, input.chatId);
             ctx.bus.emit({ type: 'chats', projectId: input.projectId });
         }),
+        /**
+         * Answers a parked call of a running Claude subscription turn: an approval (`sdk:<id>`, with "always" for a
+         * command prefix) or the agent's question (`toolCallId` + `answer`). The turn continues in its open stream.
+         */
+        answerSdk: proc
+            .input(
+                z.object({
+                    chatId: z.string(),
+                    approvalId: z.string().optional(),
+                    approved: z.boolean().optional(),
+                    always: z.boolean().optional(),
+                    toolCallId: z.string().optional(),
+                    answer: z.string().max(2000).optional(),
+                })
+            )
+            .mutation(({ ctx, input }) => {
+                const ok = input.approvalId
+                    ? ctx.claude.answer(input.chatId, input.approvalId, {
+                          approved: !!input.approved,
+                          always: !!input.always,
+                      })
+                    : input.toolCallId && input.answer !== undefined
+                      ? ctx.claude.answer(input.chatId, `ask:${input.toolCallId}`, {
+                            approved: true,
+                            answer: input.answer,
+                        })
+                      : false;
+                if (!ok) throw new TRPCError({ code: 'CONFLICT', message: 'Nothing is waiting for that answer' });
+                return { answered: true };
+            }),
         stop: proc.input(z.object({ chatId: z.string() })).mutation(({ ctx, input }) => {
             ctx.runs.get(input.chatId)?.abort();
             return { stopped: ctx.runs.has(input.chatId) };
@@ -282,7 +331,11 @@ export const router = t.router({
                 const c = input.connection;
                 if (c.kind === 'mock' && !ctx.devMock)
                     throw new TRPCError({ code: 'BAD_REQUEST', message: 'development only' });
-                if (!c.models.length) c.models = BUILTIN_MODELS[c.kind] || [];
+                if (!c.models.length)
+                    c.models =
+                        c.kind === 'claude-subscription'
+                            ? CLAUDE_MODELS.map((m) => ({ ...m }))
+                            : BUILTIN_MODELS[c.kind] || [];
                 if (input.apiKey !== undefined) ctx.settings.setKey(c.id, input.apiKey.trim());
                 ctx.settings.update((s) => {
                     const i = s.connections.findIndex((x) => x.id === c.id);
@@ -313,11 +366,233 @@ export const router = t.router({
                 });
                 ctx.bus.emit({ type: 'settings' });
             }),
+        /**
+         * Test (design §3.7): the provider's model list where it has one, then one tiny "Reply with OK." call. The
+         * result is stamped on the connection ("Checked … ago"); errors arrive scrubbed of the key.
+         */
+        testConnection: proc.input(z.object({ id: z.string() })).mutation(async ({ ctx, input }) => {
+            const c = ctx.settings.read().connections.find((x) => x.id === input.id);
+            if (!c) throw new TRPCError({ code: 'NOT_FOUND', message: 'Unknown connection' });
+            if (c.kind === 'claude-subscription') {
+                const st = await ctx.claude.status(true);
+                return {
+                    ok: st.status === 'ready',
+                    latencyMs: 0,
+                    model: '',
+                    replyChars: 0,
+                    message: st.message,
+                };
+            }
+            const r = await testConnection(c, ctx.settings.key(c.id));
+            ctx.settings.update((s) => {
+                const x = s.connections.find((y) => y.id === c.id);
+                if (!x) return;
+                x.checkedAt = new Date().toISOString();
+                x.status = r.ok ? 'ready' : 'error';
+                x.message = r.ok ? `Replied in ${r.latencyMs} ms` : r.message;
+            });
+            ctx.bus.emit({ type: 'settings' });
+            return r;
+        }),
+        /** The models the connection's key can use (Refresh models); the caller saves the ones the user keeps. */
+        fetchModels: proc.input(z.object({ id: z.string() })).mutation(async ({ ctx, input }) => {
+            const c = ctx.settings.read().connections.find((x) => x.id === input.id);
+            if (!c) throw new TRPCError({ code: 'NOT_FOUND', message: 'Unknown connection' });
+            try {
+                return await fetchModels(c, ctx.settings.key(c.id));
+            } catch (e) {
+                throw new TRPCError({ code: 'PRECONDITION_FAILED', message: (e as Error).message });
+            }
+        }),
+        /** A user price per `<kind>:<model>` (USD per million tokens); null goes back to the bundled table. */
+        setPrice: proc
+            .input(
+                z.object({
+                    key: z.string().min(3).max(200),
+                    price: z
+                        .object({
+                            input: z.number().min(0),
+                            cached: z.number().min(0).optional(),
+                            output: z.number().min(0),
+                        })
+                        .nullable(),
+                })
+            )
+            .mutation(({ ctx, input }) => {
+                ctx.settings.update((s) => {
+                    if (input.price) s.prices[input.key] = input.price;
+                    else delete s.prices[input.key];
+                });
+                ctx.bus.emit({ type: 'settings' });
+            }),
+        /** The prices Settings lists: every enabled model with its effective price and where it comes from. */
+        prices: proc.query(({ ctx }) => {
+            const s = ctx.settings.read();
+            return s.connections
+                .filter((c) => c.kind !== 'claude-subscription' && (c.kind !== 'mock' || ctx.devMock))
+                .flatMap((c) =>
+                    c.models.map((m) => {
+                        const key = `${c.kind}:${m.id}`;
+                        return {
+                            key,
+                            connection: c.name,
+                            kind: c.kind,
+                            model: m.id,
+                            name: m.name || m.id,
+                            price: priceFor(s, c.kind, m.id),
+                        };
+                    })
+                )
+                .filter((r, i, a) => a.findIndex((x) => x.key === r.key) === i);
+        }),
+        /** "Overridden for this project": a project's own chat / helper default (null = use the user default). */
+        setProjectDefault: proc
+            .input(
+                z.object({
+                    projectId: z.string(),
+                    which: z.enum(['chat', 'helper']),
+                    model: ModelSelection.nullable(),
+                })
+            )
+            .mutation(({ ctx, input }) => {
+                projectOr404(ctx, input.projectId);
+                ctx.settings.update((s) => {
+                    const o = { ...(s.projects[input.projectId] || {}) };
+                    if (input.model) o[input.which] = input.model;
+                    else delete o[input.which];
+                    if (o.chat || o.helper) s.projects[input.projectId] = o;
+                    else delete s.projects[input.projectId];
+                });
+                ctx.bus.emit({ type: 'settings' });
+            }),
         setTheme: proc.input(z.object({ theme: z.enum(['system', 'light', 'dark']) })).mutation(({ ctx, input }) => {
             ctx.settings.update((s) => {
                 s.appearance.theme = input.theme;
             });
             ctx.bus.emit({ type: 'settings' });
+        }),
+    }),
+
+    /**
+     * Settings › Instances (design §3.3): rpf's profiles through the injected core, the same store and sign-in code as
+     * `rpf auth`. Secrets go in write-only and never come back; a sign-in reports through `profiles` events.
+     */
+    profiles: t.router({
+        list: proc.query(({ ctx }) => {
+            const api = profilesOr412(ctx);
+            const projects = ctx.store.projects();
+            const r = api.list();
+            // Projects using each profile (design §3.3: "Projects using the profile are listed").
+            const using: Record<string, string[]> = {};
+            if (ctx.core.profileFor)
+                for (const p of projects) {
+                    if (p.missing || !ctx.core.workspaceFacts(p.path)) continue;
+                    const n = ctx.core.profileFor(p.path);
+                    if (n) (using[n] ||= []).push(p.name);
+                }
+            return {
+                ...r,
+                kinds: api.kinds,
+                kindSecrets: api.kindSecrets,
+                profiles: r.profiles.map((x) => ({ ...x, projects: using[x.name] || [] })),
+                logins: [...ctx.logins.values()].map((l) => ({ id: l.id, profile: l.profile, url: l.url })),
+            };
+        }),
+        save: proc
+            .input(
+                z.object({
+                    name: z.string().min(1).max(64),
+                    instance: z.string().min(1).max(300),
+                    kind: z.string().min(1).max(40),
+                    user: z.string().max(200).optional(),
+                    clientId: z.string().max(200).optional(),
+                    scope: z.string().max(500).optional(),
+                    redirectUri: z.string().max(300).optional(),
+                    apiKeyHeader: z.string().max(100).optional(),
+                    cert: z.string().max(1000).optional(),
+                    key: z.string().max(1000).optional(),
+                    ca: z.string().max(1000).optional(),
+                    secrets: z.record(z.string(), z.string().max(8192)).optional(),
+                    makeDefault: z.boolean().optional(),
+                    verify: z.boolean().optional(),
+                    replaces: z.string().max(64).optional(),
+                })
+            )
+            .mutation(async ({ ctx, input }) => {
+                const api = profilesOr412(ctx);
+                try {
+                    const r = await api.save(input);
+                    ctx.bus.emit({ type: 'profiles' });
+                    return r;
+                } catch (e) {
+                    throw new TRPCError({ code: 'BAD_REQUEST', message: String((e as Error).message || e) });
+                }
+            }),
+        setDefault: proc.input(z.object({ name: z.string() })).mutation(({ ctx, input }) => {
+            profilesOr412(ctx).setDefault(input.name);
+            ctx.bus.emit({ type: 'profiles' });
+        }),
+        remove: proc.input(z.object({ name: z.string() })).mutation(async ({ ctx, input }) => {
+            const r = await profilesOr412(ctx).remove(input.name);
+            ctx.bus.emit({ type: 'profiles' });
+            return r;
+        }),
+        verify: proc.input(z.object({ name: z.string() })).mutation(async ({ ctx, input }) => {
+            try {
+                const s = await profilesOr412(ctx).verify(input.name);
+                ctx.bus.emit({ type: 'profiles' });
+                return s;
+            } catch (e) {
+                throw new TRPCError({ code: 'PRECONDITION_FAILED', message: String((e as Error).message || e) });
+            }
+        }),
+        logout: proc.input(z.object({ name: z.string() })).mutation(async ({ ctx, input }) => {
+            const r = await profilesOr412(ctx).logout(input.name);
+            ctx.bus.emit({ type: 'profiles' });
+            return r;
+        }),
+        /** Starts a sign-in (the browser opens for oauth-code); the outcome arrives as a `profiles` event. */
+        login: proc
+            .input(z.object({ name: z.string(), openBrowser: z.boolean().default(true) }))
+            .mutation(async ({ ctx, input }) => {
+                const api = profilesOr412(ctx);
+                let started;
+                try {
+                    started = await api.loginStart(input.name, { openBrowser: input.openBrowser });
+                } catch (e) {
+                    throw new TRPCError({ code: 'PRECONDITION_FAILED', message: String((e as Error).message || e) });
+                }
+                ctx.logins.set(started.id, { id: started.id, profile: input.name, url: started.url });
+                ctx.bus.emit({ type: 'profiles' });
+                api.loginWait(started.id).then(
+                    (s) => {
+                        ctx.logins.delete(started.id);
+                        ctx.bus.emit({ type: 'profiles', login: { id: started.id, ok: true, user: s?.user } });
+                    },
+                    (e) => {
+                        ctx.logins.delete(started.id);
+                        ctx.bus.emit({
+                            type: 'profiles',
+                            login: { id: started.id, ok: false, error: String((e as Error)?.message || e) },
+                        });
+                    }
+                );
+                return started;
+            }),
+        /** The paste-back field: the address the browser ended on, or the code, when the loopback page didn't load. */
+        loginPaste: proc
+            .input(z.object({ id: z.string(), value: z.string().min(1).max(4000) }))
+            .mutation(({ ctx, input }) => {
+                try {
+                    profilesOr412(ctx).loginPaste(input.id, input.value);
+                } catch (e) {
+                    throw new TRPCError({ code: 'BAD_REQUEST', message: String((e as Error).message || e) });
+                }
+            }),
+        loginCancel: proc.input(z.object({ id: z.string() })).mutation(({ ctx, input }) => {
+            profilesOr412(ctx).loginCancel(input.id);
+            ctx.logins.delete(input.id);
+            ctx.bus.emit({ type: 'profiles' });
         }),
     }),
 
@@ -618,6 +893,14 @@ export const router = t.router({
         }),
     }),
 
+    /** The Claude provider (design §10a): status (probe cached five minutes; refresh forces it). */
+    claude: t.router({
+        status: proc.query(({ ctx }) => ctx.claude.peek()),
+        refresh: proc.mutation(({ ctx }) => ctx.claude.status(true)),
+        /** Clears the plan-limit banner (Try again after the reset; a blocked turn sets it again). */
+        clearLimit: proc.mutation(({ ctx }) => ctx.claude.setLimit(null)),
+    }),
+
     /** Models the picker offers: every enabled connection's models, with whether it can run now. */
     models: proc.query(({ ctx }) =>
         ctx.settings
@@ -627,9 +910,20 @@ export const router = t.router({
                 connectionId: c.id,
                 name: c.name,
                 kind: c.kind,
-                ready: !needsKey(c.kind) || ctx.settings.keyHint(c.id).set,
+                ready:
+                    c.kind === 'claude-subscription'
+                        ? ctx.claude.peek().status !== 'error'
+                        : !needsKey(c.kind) || ctx.settings.keyHint(c.id).set,
                 defaultModel: c.defaultModel,
-                models: c.models,
+                // Claude models carry their default Reasoning level from the catalog (the picker marks it).
+                models: c.models.map((m) => ({
+                    ...m,
+                    defaultEffort:
+                        c.kind === 'claude-subscription'
+                            ? CLAUDE_MODELS.find((x) => x.id === m.id)?.defaultEffort || 'medium'
+                            : undefined,
+                })),
+                efforts: efforts(c.kind),
             }))
     ),
 

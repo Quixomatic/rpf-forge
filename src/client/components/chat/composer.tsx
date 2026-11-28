@@ -24,6 +24,8 @@ import { MenuContent, MenuItem, MenuLabel, MenuRoot, MenuSeparator, MenuTrigger,
 export interface ModelChoice {
     connectionId: string;
     model: string;
+    /** The Reasoning level ('' / absent = the model's default). */
+    effort?: string;
 }
 
 /** A pending approval shown in the composer's action row. */
@@ -62,12 +64,32 @@ export function ProviderGlyph({ kind }: { kind?: string }) {
     );
 }
 
-/** The model picker: connections grouped, models under each; unready ones point to Settings. */
+/** A model's Reasoning option (Claude: low … max, Ultrathink). */
+interface EffortOption {
+    id: string;
+    label: string;
+    description?: string;
+}
+
+/** Short word for the trigger's effort suffix ("High", "Max" …). */
+const effortWord = (efforts: EffortOption[], id?: string) => efforts.find((e) => e.id === id)?.label || '';
+
+/**
+ * The model picker (the reference app's provider model picker): the trigger shows the provider glyph, the model and
+ * its reasoning level; the popup lists connections and their models, and, for models with reasoning levels, a
+ * Reasoning column on the right (w-48, muted) with the model's default marked. Unready connections point to
+ * Settings.
+ */
 export function ModelPicker({ value, onChange }: { value: ModelChoice | null; onChange: (m: ModelChoice) => void }) {
     const trpc = useTRPC();
     const groups = useQuery(trpc.models.queryOptions());
     const group = groups.data?.find((g) => g.connectionId === value?.connectionId);
-    const current = group?.models.find((m) => m.id === value?.model);
+    const current = group?.models.find((m) => m.id === value?.model) as
+        | ({ id: string; name?: string; defaultEffort?: string } & Record<string, unknown>)
+        | undefined;
+    const efforts: EffortOption[] = (group as any)?.efforts || [];
+    const defaultEffort = current?.defaultEffort || '';
+    const shownEffort = value?.effort || defaultEffort;
     if (groups.data && groups.data.length === 0)
         return (
             <SettingsLink section="providers" className={chip}>
@@ -76,35 +98,88 @@ export function ModelPicker({ value, onChange }: { value: ModelChoice | null; on
         );
     return (
         <MenuRoot>
-            <MenuTrigger className={chip}>
+            <MenuTrigger className={cn(chip, 'max-w-48 sm:max-w-56')}>
                 {group ? <ProviderGlyph kind={group.kind} /> : <BotIcon />}
-                <span className="max-w-40 truncate">{current?.name || value?.model || 'Choose a model'}</span>
+                <span className="min-w-0 truncate">{current?.name || value?.model || 'Choose a model'}</span>
+                {efforts.length > 0 && shownEffort && (
+                    <span className="shrink-0 text-muted-foreground/80">{effortWord(efforts, shownEffort)}</span>
+                )}
                 <ChevronDownIcon className="!size-3 opacity-60" />
             </MenuTrigger>
-            <MenuContent side="top" align="end" className="min-w-56">
-                {groups.data?.map((g, gi) => (
-                    <React.Fragment key={g.connectionId}>
-                        {gi > 0 && <MenuSeparator />}
-                        <MenuLabel className="flex items-center gap-1.5">
-                            <ProviderGlyph kind={g.kind} />
-                            {g.name}
-                            {!g.ready && <span className="ml-1 text-warning-foreground">· no key</span>}
-                        </MenuLabel>
-                        {g.models.map((m) => {
-                            const on = value?.connectionId === g.connectionId && value.model === m.id;
-                            return (
-                                <MenuItem
-                                    key={m.id}
-                                    disabled={!g.ready}
-                                    onClick={() => onChange({ connectionId: g.connectionId, model: m.id })}
-                                >
-                                    <span className="flex-1">{m.name || m.id}</span>
-                                    {on && <CheckIcon className="!text-foreground" />}
-                                </MenuItem>
-                            );
-                        })}
-                    </React.Fragment>
-                ))}
+            <MenuContent side="top" align="end" className={cn('min-w-56', efforts.length > 0 && 'p-0')}>
+                <div className={cn(efforts.length > 0 && 'flex max-h-86.5')}>
+                    <div className={cn(efforts.length > 0 && 'min-w-56 overflow-y-auto p-1')}>
+                        {groups.data?.map((g, gi) => (
+                            <React.Fragment key={g.connectionId}>
+                                {gi > 0 && <MenuSeparator />}
+                                <MenuLabel className="flex items-center gap-1.5">
+                                    <ProviderGlyph kind={g.kind} />
+                                    {g.name}
+                                    {!g.ready && (
+                                        <span className="ml-1 text-warning-foreground">
+                                            · {g.kind === 'claude-subscription' ? 'not signed in' : 'no key'}
+                                        </span>
+                                    )}
+                                </MenuLabel>
+                                {g.models.map((m) => {
+                                    const on = value?.connectionId === g.connectionId && value.model === m.id;
+                                    return (
+                                        <MenuItem
+                                            key={m.id}
+                                            disabled={!g.ready}
+                                            closeOnClick={!(g as any).efforts?.length}
+                                            onClick={() =>
+                                                onChange({
+                                                    connectionId: g.connectionId,
+                                                    model: m.id,
+                                                    // A model switch keeps a chosen level only within the same connection.
+                                                    ...(on && value?.effort ? { effort: value.effort } : {}),
+                                                })
+                                            }
+                                        >
+                                            <span className="flex-1">{m.name || m.id}</span>
+                                            {on && <CheckIcon className="!text-foreground" />}
+                                        </MenuItem>
+                                    );
+                                })}
+                            </React.Fragment>
+                        ))}
+                    </div>
+                    {efforts.length > 0 && value && (
+                        <div className="flex w-48 shrink-0 flex-col border-l border-border/70 bg-muted/40 p-1">
+                            <div className="flex h-8.25 items-center gap-2 border-b border-border/70 px-2 pb-1.5 text-sm">
+                                <span className="font-medium">Reasoning</span>
+                                <span className="ms-auto truncate text-xs text-muted-foreground">
+                                    {current?.name || value.model}
+                                </span>
+                            </div>
+                            <div className="flex flex-col pt-1">
+                                {efforts.map((e) => {
+                                    const on = shownEffort === e.id;
+                                    return (
+                                        <MenuItem
+                                            key={e.id}
+                                            onClick={() =>
+                                                onChange({
+                                                    ...value,
+                                                    effort: e.id === defaultEffort ? undefined : e.id,
+                                                })
+                                            }
+                                            className="h-8 rounded-sm hover:bg-foreground/[0.09]"
+                                            title={e.description}
+                                        >
+                                            <span className="flex-1">{e.label}</span>
+                                            {e.id === defaultEffort && (
+                                                <span className="text-2xs text-muted-foreground">Default</span>
+                                            )}
+                                            {on && <CheckIcon className="!text-foreground" />}
+                                        </MenuItem>
+                                    );
+                                })}
+                            </div>
+                        </div>
+                    )}
+                </div>
             </MenuContent>
         </MenuRoot>
     );

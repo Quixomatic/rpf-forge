@@ -161,9 +161,18 @@ function ChatInner({
           }
         : null;
 
-    /** Answers an approval; `always` asks the server to remember the command's prefix for this chat. */
+    const sdkAnswer = useMutation(trpc.chats.answerSdk.mutationOptions());
+    /**
+     * Answers an approval; `always` asks the server to remember the command's prefix for this chat. Claude
+     * subscription turns (approval ids `sdk:…`) are still running, parked in Forge's gate: the answer goes to the
+     * server directly and the stream carries on, instead of re-sending the message as AI SDK approvals do.
+     */
     const answer = (approvalId: string, approved: boolean, always?: boolean) => {
         setError(undefined);
+        if (approvalId.startsWith('sdk:')) {
+            sdkAnswer.mutate({ chatId, approvalId, approved, always: !!always });
+            return;
+        }
         setRunStarted(Date.now());
         c.addToolApprovalResponse({ id: approvalId, approved, ...(always ? { reason: 'always' } : {}) });
     };
@@ -188,6 +197,14 @@ function ChatInner({
               .map((o) => `${o.path.split('/').pop()} is also being changed by “${o.title}”`)
               .join(' · ')
         : undefined;
+    // Claude subscription chats: the plan-limit notice from the SDK shows in the banner lane (as the reference app
+    // shows usage limits), until the limit resets.
+    const modelsQ = useQuery(trpc.models.queryOptions());
+    const isClaude = modelsQ.data?.some(
+        (g) => g.connectionId === model?.connectionId && g.kind === 'claude-subscription'
+    );
+    const claudeQ = useQuery({ ...trpc.claude.status.queryOptions(), enabled: !!isClaude });
+    const limitBanner = isClaude && claudeQ.data?.limit ? claudeQ.data.limit.message : undefined;
     const compact = async () => {
         setError(undefined);
         try {
@@ -221,6 +238,12 @@ function ChatInner({
                     // The answer to an `ask` question becomes the tool's output; then the turn continues.
                     onAnswer: (toolCallId, answer) => {
                         setError(undefined);
+                        // A Claude subscription turn waits inside Forge's ask tool: answer it there.
+                        const lastMsg = c.messages[c.messages.length - 1];
+                        if ((lastMsg?.metadata as any)?.runner === 'claude') {
+                            sdkAnswer.mutate({ chatId, toolCallId, answer });
+                            return;
+                        }
                         setRunStarted(Date.now());
                         void Promise.resolve(
                             c.addToolOutput({ tool: 'ask', toolCallId, output: { answer } } as any)
@@ -262,7 +285,7 @@ function ChatInner({
                         setSafety(s);
                         safetyMut.mutate({ projectId, chatId, safety: s });
                     }}
-                    pending={running ? null : pending}
+                    pending={running && !pending?.id.startsWith('sdk:') ? null : pending}
                     onAnswer={(ok, always) => pending && answer(pending.id, ok, always)}
                     context={contextTokens ? fmtTokens(contextTokens) : ''}
                     onCompact={compact}
@@ -272,7 +295,7 @@ function ChatInner({
                     banner={
                         serverRunning && !running
                             ? 'This chat is still running from before a reload; it will appear when it finishes.'
-                            : overlapBanner
+                            : overlapBanner || limitBanner
                     }
                 />
             </div>

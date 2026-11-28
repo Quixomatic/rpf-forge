@@ -15,6 +15,7 @@ import { costOf, priceFor, recordUsage, type Tokens } from '../usage.ts';
 import { resolveInRoot } from './sandbox.ts';
 import { dedupeReads, pruneImages, readOutputTool, trimTools, visibleFrom } from './context.ts';
 import { compactChat, contextWindow, needsCompaction } from './compact.ts';
+import { runClaudeTurn } from '../claude/turn.ts';
 
 /**
  * One agent run (design §4): the chat's history from disk plus the new message, `streamText` with the project's
@@ -137,6 +138,18 @@ export async function runChat(ctx: ForgeContext, body: ChatRequest): Promise<Res
     const apiKey = ctx.settings.key(conn.id);
     if (needsKey(conn.kind) && !apiKey) throw new RunError(400, 'no_key', `Add a key for ${conn.name} in Settings`);
 
+    // Claude subscription turns answer approvals inside the running stream (chats.answerSdk), so only a new user
+    // message starts one.
+    if (conn.kind === 'claude-subscription') {
+        if (body.message.role !== 'user')
+            throw new RunError(409, 'no_pending_approval', 'Claude approvals are answered while the turn runs');
+        if (ctx.claude.limit?.blocked) throw new RunError(429, 'usage_limit', ctx.claude.limit.message);
+        mergeIncoming(chat, body.message);
+        chat.model = selection;
+        ctx.store.saveChat(project.id, chat);
+        ctx.bus.emit({ type: 'chats', projectId: project.id });
+        return runClaudeTurn(ctx, project, chat, conn, selection);
+    }
     mergeIncoming(chat, body.message);
     // "Always allow this session" on a command approval: remember its prefix for this chat (never for commands that
     // reach the instance; the rules decide that, not the browser).
@@ -228,7 +241,7 @@ export async function runChat(ctx: ForgeContext, body: ChatRequest): Promise<Res
     };
     const startedAt = new Date().toISOString();
 
-    const summary = chat.compactions?.at(-1)?.summary;
+    const summary = chat.compactions?.filter((x) => x.source !== 'claude').at(-1)?.summary;
     const systemText =
         systemPrompt(project.path, facts, ctx.core.agentGuide()) +
         (mcp.error ? `\n\nInstance tools are unavailable in this run (${mcp.error}). Work with the files only.` : '') +

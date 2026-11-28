@@ -61,7 +61,7 @@ export async function compactChat(
     const start = visibleFrom(chat);
     const end = chat.messages.findIndex((m) => m.id === upTo);
     const older = chat.messages.slice(start, end + 1);
-    const previous = chat.compactions?.at(-1)?.summary;
+    const previous = chat.compactions?.filter((x) => x.source !== 'claude').at(-1)?.summary;
     const text = transcript(older, previous);
     let res;
     try {

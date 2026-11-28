@@ -51,6 +51,10 @@ export const Connection = z.object({
     models: z.array(ModelInfo).default([]),
     /** The provider default (a star in the models list). */
     defaultModel: z.string().optional(),
+    /** Claude subscription: Claude Code's executable (empty = the build bundled with the Agent SDK). */
+    binaryPath: z.string().max(1000).optional(),
+    /** Claude subscription: Claude Code's config folder (CLAUDE_CONFIG_DIR; empty = ~/.claude). */
+    homePath: z.string().max(1000).optional(),
     /** Last status check (Settings shows "Checked … ago"). */
     checkedAt: z.string().optional(),
     status: z.enum(['ready', 'error', 'unknown']).optional(),
@@ -59,7 +63,12 @@ export const Connection = z.object({
 export type Connection = z.infer<typeof Connection>;
 
 /** A model choice: which connection, which model id. */
-export const ModelSelection = z.object({ connectionId: z.string(), model: z.string() });
+export const ModelSelection = z.object({
+    connectionId: z.string(),
+    model: z.string(),
+    /** The picker's reasoning level where the model has one ('' or absent = the model's default). */
+    effort: z.string().max(20).optional(),
+});
 export type ModelSelection = z.infer<typeof ModelSelection>;
 
 export const Price = z.object({ input: z.number(), cached: z.number().optional(), output: z.number() });

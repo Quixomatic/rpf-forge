@@ -21,6 +21,7 @@ import { newKeys, type Keys } from './security.ts';
 import { readJson, writeJson } from './paths.ts';
 import { SettingsStore } from './settings.ts';
 import { Store } from './store.ts';
+import { ClaudeProvider } from './claude/provider.ts';
 
 /**
  * The Forge server entry: `rpf forge` imports this file (assets/forge-app/server.mjs) and calls startForge.
@@ -79,6 +80,8 @@ export async function startForge(o: ForgeOptions): Promise<ForgeServer> {
         ledger: new Ledger(o.core.home),
         watch: null as unknown as FileWatchers,
         push: null as unknown as PushManager,
+        logins: new Map(),
+        claude: null as unknown as ClaudeProvider,
         origin: () => `http://127.0.0.1:${bound}`,
     };
     ctx.dev = new DevManager(ctx);
@@ -88,6 +91,7 @@ export async function startForge(o: ForgeOptions): Promise<ForgeServer> {
     ctx.ptys = new PtyManager(ctx);
     ctx.watch = new FileWatchers(ctx);
     ctx.push = new PushManager(ctx);
+    ctx.claude = new ClaudeProvider(ctx);
     // The replay workspace engine (development only): the push UI without an instance.
     if (o.devMock && process.env.FORGE_DEV_MOCK_PUSH === '1')
         ctx.core = { ...ctx.core, workspace: mockWorkspaceEngine() };
@@ -144,6 +148,7 @@ export async function startForge(o: ForgeOptions): Promise<ForgeServer> {
         projectId,
         async close() {
             for (const a of ctx.runs.values()) a.abort();
+            ctx.claude.closeAll();
             ctx.writes.closeAll();
             ctx.ptys.closeAll();
             ctx.watch.closeAll();
