@@ -319,3 +319,73 @@ export function scoreCommand(cmd: { name: string; description: string }, q: stri
     ].filter((s): s is number => s !== null);
     return scores.length ? Math.min(...scores) : null;
 }
+
+/* ---------------- Review comments in a sent prompt ---------------- */
+
+/** A piece of a sent prompt: text, or a file comment block (drawn as the review-comment chip). */
+export type PromptPart =
+    | { type: 'text'; text: string }
+    | { type: 'review'; filePath: string; rangeLabel: string; comment: string };
+
+/** Reads `name="value"` attributes (entities the serializer wrote decoded back). */
+function attributes(raw: string): Record<string, string> {
+    const out: Record<string, string> = {};
+    for (const m of raw.matchAll(/([a-zA-Z][\w-]*)="([^"]*)"/g)) {
+        out[m[1]!] = m[2]!
+            .replace(/&quot;/g, '"')
+            .replace(/&lt;/g, '<')
+            .replace(/&amp;/g, '&');
+    }
+    return out;
+}
+
+/**
+ * Splits the file comment blocks (`<review_comment …>` with the comment and a fenced copy of the lines) out of a
+ * sent prompt. A closing tag inside the fence doesn't end the block: the fence is tracked as the reference app does.
+ * @param text the prompt as sent
+ * @returns text and review parts in order; blank text between two comments is dropped so their chips sit in a row
+ */
+export function splitReviewComments(text: string): PromptPart[] {
+    const parts: PromptPart[] = [];
+    const open = /<review_comment\b([^>]*)>/g;
+    let consumed = 0;
+    for (let m = open.exec(text); m; m = open.exec(text)) {
+        const bodyStart = open.lastIndex;
+        const bounds = /^(`{3,})([^\n]*)$|<\/review_comment>/gm;
+        bounds.lastIndex = bodyStart;
+        let fence = 0;
+        let end = -1;
+        for (let b = bounds.exec(text); b; b = bounds.exec(text)) {
+            if (b[1]) {
+                if (fence === 0) fence = b[1].length;
+                else if (b[1].length >= fence && !b[2]?.trim()) fence = 0;
+            } else if (fence === 0) {
+                end = b.index;
+                bounds.lastIndex = b.index + b[0].length;
+                break;
+            }
+        }
+        if (end < 0) break;
+        const a = attributes(m[1] || '');
+        const body = text.slice(bodyStart, end);
+        // The comment is the text before the fenced lines.
+        const comment = body
+            .replace(/^\n/, '')
+            .split(/^`{3,}/m)[0]!
+            .trim();
+        const before = text.slice(consumed, m.index);
+        const last = parts[parts.length - 1];
+        if (!(last?.type === 'review' && !before.trim())) parts.push({ type: 'text', text: before });
+        parts.push({ type: 'review', filePath: a.filePath || '', rangeLabel: a.rangeLabel || '', comment });
+        consumed = bounds.lastIndex;
+        open.lastIndex = consumed;
+    }
+    const rest = text.slice(consumed);
+    if (rest && !(parts[parts.length - 1]?.type === 'review' && !rest.trim())) parts.push({ type: 'text', text: rest });
+    // Blank lines just before the first chip only push it down a line.
+    return parts
+        .map((p, i) =>
+            p.type === 'text' && parts[i + 1]?.type === 'review' ? { ...p, text: p.text.replace(/\s+$/, '\n') } : p
+        )
+        .filter((p) => p.type !== 'text' || p.text !== '' || parts.length === 1);
+}

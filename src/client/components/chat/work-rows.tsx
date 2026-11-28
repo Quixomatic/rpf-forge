@@ -58,6 +58,21 @@ export interface ToolPart {
     output?: any;
     errorText?: string;
     approval?: { id: string; approved?: boolean; reason?: string; requestReason?: string };
+    /** An output the tool is still adding to (a running command's output so far). */
+    preliminary?: boolean;
+}
+
+/**
+ * Whether a tool call is still running: its input is streaming or waiting for the result, or its output so far is
+ * preliminary (a command streaming its output).
+ * @param p the tool part
+ */
+export function isLive(p: ToolPart): boolean {
+    return (
+        p.state === 'input-streaming' ||
+        p.state === 'input-available' ||
+        (p.state === 'output-available' && (p.preliminary === true || p.output?.running === true))
+    );
 }
 
 /** The tool name of a tool part (`tool-read_file` → `read_file`). */
@@ -80,7 +95,7 @@ interface RowView {
 export function describe(p: ToolPart): RowView {
     const i = p.input || {};
     const o = p.output || {};
-    const running = p.state === 'input-streaming' || p.state === 'input-available';
+    const running = isLive(p);
     const path = (s: unknown) => <span className="font-mono text-[12.5px]">{String(s ?? '')}</span>;
     switch (toolName(p)) {
         case 'read_file':
@@ -259,15 +274,34 @@ function describeMcp(p: ToolPart, running: boolean): RowView {
 /** A command's output under its row (the reference app's command block): the tail of the output, and a link to its live terminal. */
 function CommandOutput({ part }: { part: ToolPart }) {
     const o = part.output || {};
+    const live = isLive(part);
+    const box = React.useRef<HTMLPreElement>(null);
+    // Follows the newest output while the reader stays at the bottom (the reference app's 8px slack); scrolling up
+    // stops following until they return.
+    const follow = React.useRef(true);
+    const text = o.output ? String(o.output).slice(-6000) : '';
+    React.useLayoutEffect(() => {
+        const el = box.current;
+        if (el && follow.current) el.scrollTop = el.scrollHeight;
+    }, [text]);
     return (
         <div onClick={(e) => e.stopPropagation()} className="ms-7 mt-0.5 mb-1.5 flex cursor-auto flex-col gap-1.5">
-            {o.output ? (
-                <pre className="max-h-64 overflow-auto rounded-lg border bg-muted px-3 py-2 font-mono text-2xs leading-relaxed whitespace-pre-wrap text-secondary-label select-text">
-                    {o.truncated ? `… ${o.truncated}\n` : ''}
-                    {String(o.output).slice(-6000)}
+            {text ? (
+                <pre
+                    ref={box}
+                    onScroll={(e) => {
+                        const el = e.currentTarget;
+                        follow.current = el.scrollHeight - el.scrollTop - el.clientHeight <= 8;
+                    }}
+                    className="max-h-80 overflow-auto rounded-lg border bg-muted px-3 py-2 font-mono text-2xs leading-relaxed whitespace-pre-wrap text-muted-foreground select-text"
+                >
+                    {o.truncated || String(o.output).length > 6000 ? (
+                        <span className="block italic">Earlier output not shown</span>
+                    ) : null}
+                    {text}
                 </pre>
-            ) : part.state === 'input-available' ? (
-                <div className="text-xs text-muted-foreground">Running…</div>
+            ) : live ? null : part.state === 'output-available' && !o.error ? (
+                <div className="text-xs text-muted-foreground italic">No output.</div>
             ) : null}
             {o.sessionId && (
                 <button
@@ -699,7 +733,7 @@ export function ToolRow({
     const view = describe(part);
     // "Always allow this session" is offered only for ordinary commands, never for instance-reaching ones.
     const canAlways = toolName(part) === 'shell' && /^command:/.test(part.approval?.requestReason || '');
-    const live = part.state === 'input-streaming' || part.state === 'input-available';
+    const live = isLive(part);
     const ed = useEdit(part);
     return (
         <RowLine
@@ -758,7 +792,7 @@ export function ToolRow({
                     </div>
                 </div>
             )}
-            {toolName(part) === 'shell' && (open || part.state === 'input-available') && <CommandOutput part={part} />}
+            {toolName(part) === 'shell' && (open || isLive(part)) && <CommandOutput part={part} />}
             {toolName(part) === 'workspace_push' && part.state === 'output-available' && <PlanCard part={part} />}
             {Array.isArray(part.output?.screenshots) && part.output.screenshots.length > 0 && (
                 <Shots ids={part.output.screenshots} />
@@ -782,7 +816,7 @@ export function ToolGroup({ parts, at }: { parts: ToolPart[]; at?: string }) {
         searches && `searched ${searches} pattern${searches > 1 ? 's' : ''}`,
     ].filter(Boolean) as string[];
     const label = bits.join(', ').replace(/^./, (c) => c.toUpperCase());
-    const live = parts.some((p) => p.state === 'input-streaming' || p.state === 'input-available');
+    const live = parts.some(isLive);
     return (
         <RowLine
             icon={EyeIcon}

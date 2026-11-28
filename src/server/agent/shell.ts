@@ -36,9 +36,15 @@ export function shellTool(ctx: ForgeContext, projectId: string) {
         description:
             'Run one shell command in the project folder and get its exit code and output. Read-only commands (git status/diff/log, rpf status/diff/check, listing and reading project files, the project’s check scripts) run directly; anything else waits for the user’s approval. Never use it to push to the instance: plan a push with workspace_push dryRun instead.',
         inputSchema: ShellInput,
-        execute: async ({ command, timeoutSeconds }, { abortSignal }) => {
+        // A generator: while the command runs, its output so far goes to the chat as preliminary tool results (the
+        // command row streams it, as the reference app's command output panel does); the last value is the result
+        // the model gets.
+        execute: async function* ({ command, timeoutSeconds }, { abortSignal }) {
             const project = ctx.store.project(projectId);
-            if (!project) return { error: 'Unknown project' };
+            if (!project) {
+                yield { error: 'Unknown project' };
+                return;
+            }
             const shell = userShell();
             // PowerShell's -Command reports any failure as exit code 1: pass a native program's own code through
             // (and 1 when a cmdlet failed), so the agent sees the real exit status.
@@ -50,19 +56,24 @@ export function shellTool(ctx: ForgeContext, projectId: string) {
             const mirror = ctx.ptys.createMirror(projectId, command);
             mirror.feed(`$ ${command}\n`);
             const started = Date.now();
-            return await new Promise((resolve) => {
+            let out = '';
+            let total = 0;
+            // Wakes the loop below when output arrives or the command ends.
+            let wake: (() => void) | null = null;
+            let dirty = false;
+            const final = new Promise<Record<string, unknown>>((resolve) => {
                 const child = spawn(shell.file, args, {
                     cwd: project.path,
                     env: cleanEnv(process.env),
                     windowsHide: true,
                 });
-                let out = '';
-                let total = 0;
                 const take = (d: Buffer) => {
                     const s = d.toString();
                     total += s.length;
                     out = (out + s).slice(-MAX_TAIL);
                     mirror.feed(s);
+                    dirty = true;
+                    wake?.();
                 };
                 child.stdout.on('data', take);
                 child.stderr.on('data', take);
@@ -97,6 +108,25 @@ export function shellTool(ctx: ForgeContext, projectId: string) {
                     resolve({ command, exitCode: -1, error: e.message, sessionId: mirror.id });
                 });
             });
+            let done: Record<string, unknown> | null = null;
+            void final.then((r) => {
+                done = r;
+                wake?.();
+            });
+            // At most about four updates a second: enough to watch, little enough for the stream and the store.
+            while (!done) {
+                await new Promise<void>((r) => {
+                    wake = r;
+                    setTimeout(r, 250);
+                });
+                wake = null;
+                if (done) break;
+                if (dirty) {
+                    dirty = false;
+                    yield { command, running: true, output: out, sessionId: mirror.id };
+                }
+            }
+            yield done;
         },
     });
 }

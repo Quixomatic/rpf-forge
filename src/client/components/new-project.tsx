@@ -18,7 +18,7 @@ import { setUi, useUi } from '@/lib/ui-state';
 import { cn } from '@/lib/utils';
 import { useOpenSettings } from '@/lib/settings-nav';
 import { Button } from './ui/button';
-import { Checkbox, Field, Input, Textarea } from './ui/form';
+import { Checkbox, Field, Input, RADIO, Select, Textarea } from './ui/form';
 import { Badge, DialogRoot } from './ui/primitives';
 import { Spinner } from './ui/activity';
 import { Dialog as D } from '@base-ui/react/dialog';
@@ -653,7 +653,7 @@ function InstanceStep({
                                 name="profile"
                                 checked={profile === p.name}
                                 onChange={() => onProfile(p.name)}
-                                className="accent-primary"
+                                className={RADIO}
                             />
                             <span className="min-w-0 flex-1">
                                 <span className="text-sm font-medium">{p.name}</span>
@@ -739,19 +739,15 @@ function AppStep({
             </StepTitle>
             <div className="grid gap-5">
                 <Field label="Application">
-                    <select
+                    <Select
                         aria-label="Application"
                         value={d.app}
-                        onChange={(e) => set({ app: e.target.value, setId: '' })}
-                        className="h-8 rounded-lg border border-input bg-background px-2.5 text-sm dark:bg-input/32"
-                    >
-                        {apps.map((a) => (
-                            <option key={a.scope} value={a.scope}>
-                                {a.name} ({a.scope})
-                                {a.reactPortal ? ' · React Portal itself' : a.current ? ' · current' : ''}
-                            </option>
-                        ))}
-                    </select>
+                        onChange={(v) => set({ app: v, setId: '' })}
+                        options={apps.map((a) => ({
+                            value: a.scope,
+                            label: `${a.name} (${a.scope})${a.reactPortal ? ' · React Portal itself' : a.current ? ' · current' : ''}`,
+                        }))}
+                    />
                 </Field>
                 {app?.reactPortal && (
                     <p className="flex gap-2 text-xs text-warning-foreground">
@@ -765,35 +761,31 @@ function AppStep({
                         <label className="flex items-center gap-2">
                             <input
                                 type="radio"
-                                className="accent-primary"
+                                className={RADIO}
                                 checked={d.setMode === 'existing'}
                                 onChange={() => set({ setMode: 'existing' })}
                             />
                             An in-progress set
                         </label>
-                        <select
+                        <Select
                             aria-label="Update set"
+                            className="w-auto min-w-64"
                             disabled={d.setMode !== 'existing'}
                             value={d.setId}
-                            onChange={(e) => set({ setId: e.target.value })}
-                            className="h-8 min-w-64 rounded-lg border border-input bg-background px-2.5 text-sm disabled:opacity-60 dark:bg-input/32"
-                        >
-                            {loadingSets && <option>Loading…</option>}
-                            {sets.map((s) => (
-                                <option key={s.id} value={s.id}>
-                                    {s.name}
-                                    {s.isDefault ? ' (default)' : ''}
-                                    {s.remembered ? ' · yours' : ''}
-                                </option>
-                            ))}
-                        </select>
+                            onChange={(v) => set({ setId: v })}
+                            placeholder={loadingSets ? 'Loading…' : 'Choose a set'}
+                            options={sets.map((s) => ({
+                                value: s.id,
+                                label: `${s.name}${s.isDefault ? ' (default)' : ''}${s.remembered ? ' · yours' : ''}`,
+                            }))}
+                        />
                     </div>
                     {canCreateSets && (
                         <div className="flex flex-wrap items-center gap-2 text-sm">
                             <label className="flex items-center gap-2">
                                 <input
                                     type="radio"
-                                    className="accent-primary"
+                                    className={RADIO}
                                     checked={d.setMode === 'new'}
                                     onChange={() => set({ setMode: 'new' })}
                                 />
@@ -918,7 +910,7 @@ function PortalStep({
                     >
                         <input
                             type="radio"
-                            className="accent-primary"
+                            className={RADIO}
                             name="portal"
                             checked={d.portal === p.slug}
                             onChange={() => set({ portal: p.slug })}
@@ -972,30 +964,30 @@ function PortalStep({
                 <label className="flex items-center gap-2 text-sm">
                     <input
                         type="radio"
-                        className="accent-primary"
+                        className={RADIO}
                         checked={d.sourceKind === 'template'}
                         onChange={() => set({ sourceKind: 'template' })}
                     />
                     A template
-                    <select
+                    <Select
                         aria-label="Template"
+                        className="w-auto min-w-56"
                         disabled={d.sourceKind !== 'template'}
                         value={d.template}
-                        onChange={(e) => set({ template: e.target.value })}
-                        className="h-8 min-w-56 rounded-lg border border-input bg-background px-2.5 text-sm disabled:opacity-60 dark:bg-input/32"
-                    >
-                        <option value="">The default template</option>
-                        {templates.map((t) => (
-                            <option key={t.slug} value={t.slug}>
-                                {t.name} · {t.pageCount} pages{t.isDefaultTemplate ? ' (default)' : ''}
-                            </option>
-                        ))}
-                    </select>
+                        onChange={(v) => set({ template: v })}
+                        options={[
+                            { value: '', label: 'The default template' },
+                            ...templates.map((t) => ({
+                                value: t.slug,
+                                label: `${t.name} · ${t.pageCount} pages${t.isDefaultTemplate ? ' (default)' : ''}`,
+                            })),
+                        ]}
+                    />
                 </label>
                 <label className="flex items-center gap-2 text-sm">
                     <input
                         type="radio"
-                        className="accent-primary"
+                        className={RADIO}
                         checked={d.sourceKind === 'empty'}
                         onChange={() => set({ sourceKind: 'empty' })}
                     />
@@ -1020,7 +1012,7 @@ function LookStep({ d, set, profile }: { d: Draft; set: (p: Partial<Draft>) => v
         <label className="flex items-center gap-2 text-sm">
             <input
                 type="radio"
-                className="accent-primary"
+                className={RADIO}
                 checked={d.themeMode === mode}
                 onChange={() => set({ themeMode: mode })}
             />
@@ -1034,19 +1026,19 @@ function LookStep({ d, set, profile }: { d: Draft; set: (p: Partial<Draft>) => v
             </StepTitle>
             <div className="grid gap-6">
                 <Field label="Layout">
-                    <select
+                    <Select
                         aria-label="Layout"
+                        className="max-w-sm"
                         value={d.layout}
-                        onChange={(e) => set({ layout: e.target.value })}
-                        className="h-8 max-w-sm rounded-lg border border-input bg-background px-2.5 text-sm dark:bg-input/32"
-                    >
-                        <option value="">The source's layout</option>
-                        {(layouts.data || []).map((l: any) => (
-                            <option key={l.uniqueId} value={l.uniqueId}>
-                                {l.name} ({l.uniqueId})
-                            </option>
-                        ))}
-                    </select>
+                        onChange={(v) => set({ layout: v })}
+                        options={[
+                            { value: '', label: "The source's layout" },
+                            ...(layouts.data || []).map((l: any) => ({
+                                value: String(l.uniqueId),
+                                label: `${l.name} (${l.uniqueId})`,
+                            })),
+                        ]}
+                    />
                 </Field>
                 <div className="grid gap-2">
                     <span className="text-xs font-medium">Theme</span>
@@ -1092,24 +1084,28 @@ function LookStep({ d, set, profile }: { d: Draft; set: (p: Partial<Draft>) => v
                                     onChange={(e) => set({ color: e.target.value })}
                                     aria-label="Brand color hex"
                                 />
-                                <select
+                                <Select
                                     aria-label="Neutrals"
+                                    size="xs"
+                                    className="w-auto"
                                     value={d.tint}
-                                    onChange={(e) => set({ tint: e.target.value as Draft['tint'] })}
-                                    className="h-7 rounded-md border border-input bg-background px-2 text-xs dark:bg-input/32"
-                                >
-                                    <option value="neutral">Neutral grays</option>
-                                    <option value="tinted">Tinted with the brand color</option>
-                                </select>
-                                <select
+                                    onChange={(v) => set({ tint: v as Draft['tint'] })}
+                                    options={[
+                                        { value: 'neutral', label: 'Neutral grays' },
+                                        { value: 'tinted', label: 'Tinted with the brand color' },
+                                    ]}
+                                />
+                                <Select
                                     aria-label="Contrast target"
+                                    size="xs"
+                                    className="w-auto"
                                     value={d.contrast}
-                                    onChange={(e) => set({ contrast: e.target.value as Draft['contrast'] })}
-                                    className="h-7 rounded-md border border-input bg-background px-2 text-xs dark:bg-input/32"
-                                >
-                                    <option value="AA">AA (4.5:1 text)</option>
-                                    <option value="AAA">AAA (7:1 text)</option>
-                                </select>
+                                    onChange={(v) => set({ contrast: v as Draft['contrast'] })}
+                                    options={[
+                                        { value: 'AA', label: 'AA (4.5:1 text)' },
+                                        { value: 'AAA', label: 'AAA (7:1 text)' },
+                                    ]}
+                                />
                             </div>
                             <ThemePreview
                                 tokens={brand.data?.tokens}

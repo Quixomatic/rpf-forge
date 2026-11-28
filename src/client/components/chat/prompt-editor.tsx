@@ -1,7 +1,8 @@
 import * as React from 'react';
 import { createPortal } from 'react-dom';
 import { FileTypeIcon } from '@/lib/file-icons';
-import { basename, splitSegments, type Segment } from '@/lib/composer-triggers';
+import { MessageCircleIcon } from 'lucide-react';
+import { basename, splitReviewComments, splitSegments, type PromptPart, type Segment } from '@/lib/composer-triggers';
 import { Tip } from '../ui/primitives';
 
 /**
@@ -342,12 +343,48 @@ export const PromptEditor = React.forwardRef<
 });
 
 /**
- * A sent prompt with its tokens drawn as the same chips (the user message bubble).
- * @param props.text the prompt as sent
- * @param props.skills skill names with descriptions (only known skills chip)
+ * A file comment in a sent prompt: the composer's review-comment chip ("Card.tsx L3 to L5" with the comment icon in
+ * the review violet), the path, lines and comment in its tooltip.
  */
-export function PromptText({ text, skills }: { text: string; skills?: ReadonlyMap<string, string> }) {
-    const names = React.useMemo(() => (skills ? new Set(skills.keys()) : undefined), [skills]);
+function ReviewChip({ part }: { part: Extract<PromptPart, { type: 'review' }> }) {
+    const label = `${basename(part.filePath)} ${part.rangeLabel}`.trim();
+    return (
+        <Tip
+            side="top"
+            label={
+                <span className="block max-w-72 space-y-1.5 py-0.5">
+                    <span className="block truncate font-medium text-foreground">{part.filePath}</span>
+                    <span className="block text-muted-foreground">{part.rangeLabel}</span>
+                    <span className="block whitespace-pre-wrap text-foreground">{part.comment}</span>
+                </span>
+            }
+        >
+            <span
+                className="inline-flex max-w-full items-center gap-[0.2em] align-baseline leading-[normal] font-medium text-[oklch(0.62_0.16_292)] [&_svg]:size-[1em] [&_svg]:shrink-0"
+                aria-label={`Review comment, ${label}`}
+            >
+                <MessageCircleIcon aria-hidden="true" />
+                <span className="truncate">{label}</span>
+            </span>
+        </Tip>
+    );
+}
+
+/**
+ * Text of a sent prompt with its file and skill tokens drawn as chips.
+ * @param props.text a text piece of the prompt
+ * @param props.names the skills that exist
+ * @param props.skills their descriptions
+ */
+function TokenText({
+    text,
+    names,
+    skills,
+}: {
+    text: string;
+    names?: ReadonlySet<string>;
+    skills?: ReadonlyMap<string, string>;
+}) {
     // A sent prompt is finished, so a token at its very end counts too (the field waits for a space while typing):
     // parse with a trailing space, then drop it again.
     const segs = React.useMemo(() => {
@@ -367,6 +404,30 @@ export function PromptText({ text, skills }: { text: string; skills?: ReadonlyMa
                 ) : (
                     <span key={i} className="inline-block max-w-full align-baseline">
                         <ChipFace seg={s} skillInfo={s.type === 'skill' ? skills?.get(s.name) : undefined} />
+                    </span>
+                )
+            )}
+        </>
+    );
+}
+
+/**
+ * A sent prompt as the user bubble shows it (the reference app's message rendering): file links and `$skill` names
+ * as the composer's chips, and file comment blocks as review-comment chips in a row instead of their raw markup.
+ * @param props.text the prompt as sent
+ * @param props.skills skill names with descriptions (only known skills chip)
+ */
+export function PromptText({ text, skills }: { text: string; skills?: ReadonlyMap<string, string> }) {
+    const names = React.useMemo(() => (skills ? new Set(skills.keys()) : undefined), [skills]);
+    const parts = React.useMemo(() => splitReviewComments(text), [text]);
+    return (
+        <>
+            {parts.map((p, i) =>
+                p.type === 'text' ? (
+                    <TokenText key={i} text={p.text} names={names} skills={skills} />
+                ) : (
+                    <span key={i} className="me-3 inline-block max-w-full align-baseline">
+                        <ReviewChip part={p} />
                     </span>
                 )
             )}

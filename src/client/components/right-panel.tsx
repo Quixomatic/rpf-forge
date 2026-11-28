@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { Dialog as SheetDialog } from '@base-ui/react/dialog';
 import {
     AppWindowIcon,
     CircleAlertIcon,
@@ -165,10 +166,15 @@ export function RightPanel({ projectId, dev, onRestart }: { projectId: string; d
         else if (action === 'close-to-right') closeMany(order.slice(order.indexOf(id) + 1));
         else if (action === 'close-all') closeMany(order);
     };
-    return (
+    // Narrow windows get the panel as a sheet over the chat; wide ones keep it inline and resizable.
+    const sheet = useNarrow();
+    const panel = (
         <section
-            className="relative flex h-full shrink-0 flex-col border-l bg-background"
-            style={{ width: ui.panelWidth }}
+            className={cn(
+                'relative flex h-full shrink-0 flex-col bg-background',
+                sheet ? 'w-full bg-popover' : 'border-l'
+            )}
+            style={sheet ? undefined : { width: ui.panelWidth }}
         >
             <div className="flex h-[var(--topbar-h)] shrink-0 items-center gap-1 overflow-x-auto pl-2 [scrollbar-width:none]">
                 {tabs.map((t) => (
@@ -274,8 +280,60 @@ export function RightPanel({ projectId, dev, onRestart }: { projectId: string; d
                 ) : null}
             </div>
             <PointMenu at={menu?.at ?? null} items={menuItems} onPick={pickMenu} onClose={() => setMenu(null)} />
-            <PanelResize />
+            {!sheet && <PanelResize />}
         </section>
+    );
+    return sheet ? <RightPanelSheet>{panel}</RightPanelSheet> : panel;
+}
+
+/** Below this width the panel is a sheet over the chat (the reference app's inline-layout breakpoint). */
+const SHEET_QUERY = '(max-width: 980px)';
+
+/**
+ * Whether the window is narrow enough for the sheet.
+ * @returns true while SHEET_QUERY matches
+ */
+function useNarrow(): boolean {
+    const [narrow, setNarrow] = React.useState(() => window.matchMedia(SHEET_QUERY).matches);
+    React.useEffect(() => {
+        const mq = window.matchMedia(SHEET_QUERY);
+        const on = () => setNarrow(mq.matches);
+        mq.addEventListener('change', on);
+        return () => mq.removeEventListener('change', on);
+    }, []);
+    return narrow;
+}
+
+/**
+ * The right panel as a sheet on narrow windows (the reference app's right panel sheet): it slides in from the right
+ * over the page tinted to 60% with a light blur, min(42vw, 28rem) wide (min 20rem; under 760px min(88vw, 24rem)), on the popover surface with
+ * a start border. Esc or a backdrop click closes it (the panel toggle's state), held Esc repeats don't.
+ * @param props.children the panel
+ */
+function RightPanelSheet({ children }: { children: React.ReactNode }) {
+    return (
+        <SheetDialog.Root
+            open
+            onOpenChange={(open, details) => {
+                if (open) return;
+                // A held Esc keeps repeating after a nested popup closes: only a fresh press closes the sheet.
+                if (details.reason === 'escape-key' && (details.event as KeyboardEvent | undefined)?.repeat)
+                    return details.cancel();
+                setUi({ panelOpen: false });
+            }}
+        >
+            <SheetDialog.Portal>
+                <SheetDialog.Backdrop className="fixed inset-0 z-40 bg-background/60 backdrop-blur-xs transition-all duration-200 data-[ending-style]:opacity-0 data-[starting-style]:opacity-0" />
+                <div className="fixed inset-0 z-40 flex justify-end" data-slot="sheet-viewport">
+                    <SheetDialog.Popup
+                        aria-label="Workspace panel"
+                        className="relative flex h-full max-h-full w-[min(42vw,28rem)] max-w-[28rem] min-w-80 flex-col border-s bg-popover text-popover-foreground shadow-lg/5 transition-[opacity,translate] duration-200 ease-in-out will-change-transform data-[ending-style]:translate-x-8 data-[ending-style]:opacity-0 data-[starting-style]:translate-x-8 data-[starting-style]:opacity-0 max-[760px]:w-[min(88vw,24rem)] max-[760px]:min-w-0"
+                    >
+                        {children}
+                    </SheetDialog.Popup>
+                </div>
+            </SheetDialog.Portal>
+        </SheetDialog.Root>
     );
 }
 

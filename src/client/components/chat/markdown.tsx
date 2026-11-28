@@ -4,6 +4,8 @@ import remarkGfm from 'remark-gfm';
 import { CheckIcon, CopyIcon, WrapTextIcon } from 'lucide-react';
 import { Button } from '../ui/button';
 import { Tip } from '../ui/primitives';
+import { useIsDark } from '@/lib/ui-state';
+import { codeThemeName, getSyntaxHighlighter } from '@/lib/syntax-highlighting';
 
 /**
  * Assistant markdown (GFM). Links open in a new tab; raw HTML is not rendered (react-markdown's default), so model
@@ -85,7 +87,54 @@ export function CodeBlock({ children }: { children: React.ReactNode }) {
                     </Tip>
                 </span>
             </div>
-            <pre>{children}</pre>
+            <HighlightedCode code={fenceText(children)} language={language} fallback={<pre>{children}</pre>} />
         </div>
     );
+}
+
+// Finished blocks are highlighted once per theme; a cap keeps a long session's cache small.
+const highlightCache = new Map<string, string>();
+const HIGHLIGHT_CACHE_MAX = 200;
+
+/**
+ * The fenced code highlighted by the shared highlighter (lib/syntax-highlighting: Pierre's "highlights" engine, one
+ * per page, in the code theme for the current appearance), as the reference app's markdown code block does. Until
+ * the language is loaded, and for plain-text fences, the plain `pre` shows. An unknown language falls back to text.
+ * @param props.code the block's text
+ * @param props.language the fence language
+ * @param props.fallback the plain rendering
+ */
+function HighlightedCode({ code, language, fallback }: { code: string; language: string; fallback: React.ReactNode }) {
+    const dark = useIsDark();
+    const theme = codeThemeName(dark);
+    const plain = /^(text|txt|plain|plaintext)$/i.test(language);
+    const key = `${theme}\u0000${language}\u0000${code}`;
+    const [html, setHtml] = React.useState<string | null>(() => highlightCache.get(key) ?? null);
+    React.useEffect(() => {
+        if (plain) return;
+        const hit = highlightCache.get(key);
+        if (hit) return setHtml(hit);
+        let live = true;
+        void getSyntaxHighlighter(language)
+            .then((h) => {
+                let out: string;
+                try {
+                    out = h.codeToHtml(code, { lang: language as never, theme });
+                } catch {
+                    out = h.codeToHtml(code, { lang: 'text' as never, theme });
+                }
+                if (highlightCache.size >= HIGHLIGHT_CACHE_MAX)
+                    highlightCache.delete(highlightCache.keys().next().value!);
+                highlightCache.set(key, out);
+                if (live) setHtml(out);
+            })
+            .catch(() => {
+                // Highlighting is decoration: the plain block stays.
+            });
+        return () => {
+            live = false;
+        };
+    }, [key, plain, code, language, theme]);
+    if (plain || !html) return <>{fallback}</>;
+    return <div className="code-block-highlighted" dangerouslySetInnerHTML={{ __html: html }} />;
 }

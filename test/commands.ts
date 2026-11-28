@@ -8,6 +8,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { classifyCommand, cleanEnv, commandPrefix } from '../src/server/agent/commands.ts';
+import { shellTool } from '../src/server/agent/shell.ts';
 
 let failed = 0;
 const root = mkdtempSync(join(tmpdir(), 'forge-cmd-'));
@@ -70,6 +71,39 @@ const env = cleanEnv({
 const clean = Object.keys(env).sort().join(',') === 'HOME,PATH';
 console.log(`${clean ? 'ok  ' : 'FAIL'}  cleaned env keeps only ${Object.keys(env).join(',')}`);
 if (!clean) failed++;
+
+// Live command output: the shell tool yields the output so far while the command runs, then the final result.
+{
+    const fed: string[] = [];
+    const fakeCtx: any = {
+        store: { project: () => ({ id: 'p', path: root }) },
+        ptys: { createMirror: () => ({ id: 'm1', feed: (s: string) => fed.push(s), end: () => {} }) },
+    };
+    const t: any = shellTool(fakeCtx, 'p');
+    // Three lines a little apart, so at least one update lands before the end.
+    const cmd =
+        process.platform === 'win32'
+            ? "Write-Output 'one'; Start-Sleep -Milliseconds 700; Write-Output 'two'; Start-Sleep -Milliseconds 700; Write-Output 'three'"
+            : 'echo one; sleep 0.7; echo two; sleep 0.7; echo three';
+    const yields: any[] = [];
+    for await (const y of t.execute({ command: cmd }, { abortSignal: undefined, toolCallId: 'x', messages: [] }))
+        yields.push(y);
+    const last = yields.at(-1);
+    const prelim = yields.slice(0, -1);
+    const streamed =
+        prelim.length >= 1 &&
+        prelim.every((y) => y.running === true && typeof y.output === 'string') &&
+        prelim[0].output.includes('one') &&
+        !prelim[0].output.includes('three');
+    console.log(`${streamed ? 'ok  ' : 'FAIL'}  shell output streams while running (${prelim.length} updates)`);
+    if (!streamed) failed++;
+    const finished = last && last.running === undefined && last.exitCode === 0 && /one[\s\S]*three/.test(last.output);
+    console.log(`${finished ? 'ok  ' : 'FAIL'}  the last value is the final result (exit 0, whole output)`);
+    if (!finished) failed++;
+    const mirrored = fed.join('').includes('three');
+    console.log(`${mirrored ? 'ok  ' : 'FAIL'}  the terminal mirror still gets the output`);
+    if (!mirrored) failed++;
+}
 rmSync(root, { recursive: true, force: true });
 console.log(failed ? `\n${failed} failed` : '\nall passed');
 process.exit(failed ? 1 : 0);

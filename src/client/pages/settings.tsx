@@ -20,6 +20,7 @@ import {
 import { useTRPC } from '@/lib/trpc';
 import { setUi, useUi, type Theme } from '@/lib/ui-state';
 import { cn } from '@/lib/utils';
+import { revealSetting, searchSettings, settingTargetId, type SettingsSearchItem } from '@/lib/settings-search';
 import { AppModal, AppModalClose } from '@/components/app-modal';
 import { Kbd } from '@/components/ui/primitives';
 import { ProvidersSettings } from './settings-providers';
@@ -58,7 +59,52 @@ export function SettingsPage({ section, onSection }: { section: string; onSectio
     const groups = [...new Set(SECTIONS.map((s) => s.group))];
     const [query, setQuery] = React.useState('');
     const searchRef = React.useRef<HTMLInputElement>(null);
-    const shown = SECTIONS.filter((s) => !query || s.label.toLowerCase().includes(query.toLowerCase()));
+    const shown = SECTIONS;
+    // Searching lists rows from inside the sections (the reference app's settings search) instead of the nav.
+    const labels = React.useMemo(() => Object.fromEntries(SECTIONS.map((s) => [s.id, s.label])), []);
+    const results = searchSettings(query, labels);
+    const [active, setActive] = React.useState(0);
+    const activeIndex = Math.min(active, Math.max(results.length - 1, 0));
+    // A picked row waits here until its section has rendered, then scrolls into view and pulses.
+    const [pendingTarget, setPendingTarget] = React.useState<string | null>(null);
+    React.useEffect(() => {
+        if (!pendingTarget) return;
+        // Sections that load data render their rows a moment later: retry briefly.
+        let tries = 0;
+        const t = setInterval(() => {
+            if (revealSetting(pendingTarget) || ++tries > 20) {
+                clearInterval(t);
+                setPendingTarget(null);
+            }
+        }, 50);
+        return () => clearInterval(t);
+    }, [pendingTarget, section]);
+    /** Opens a result: its section, then its row. */
+    const pick = (item: SettingsSearchItem) => {
+        setQuery('');
+        setActive(0);
+        onSection(item.section);
+        if (item.target) setPendingTarget(item.target);
+    };
+    const onSearchKey = (e: React.KeyboardEvent<HTMLInputElement>) => {
+        if (e.nativeEvent.isComposing) return;
+        if (e.key === 'Escape' && query) {
+            // Esc clears the search first; only an empty search lets Esc close Settings.
+            e.preventDefault();
+            e.stopPropagation();
+            setQuery('');
+            return;
+        }
+        if (!results.length) return;
+        if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+            e.preventDefault();
+            const n = results.length;
+            setActive((activeIndex + (e.key === 'ArrowDown' ? 1 : n - 1)) % n);
+        } else if (e.key === 'Enter') {
+            e.preventDefault();
+            pick(results[activeIndex]!);
+        }
+    };
     // "/" focuses the settings search, as in the reference settings page.
     React.useEffect(() => {
         const onKey = (e: KeyboardEvent) => {
@@ -81,10 +127,17 @@ export function SettingsPage({ section, onSection }: { section: string; onSectio
                         <input
                             ref={searchRef}
                             value={query}
-                            onChange={(e) => setQuery(e.target.value)}
-                            onKeyDown={(e) => e.key === 'Escape' && setQuery('')}
+                            onChange={(e) => {
+                                setQuery(e.target.value);
+                                setActive(0);
+                            }}
+                            onKeyDown={onSearchKey}
                             placeholder="Search"
                             aria-label="Search settings"
+                            role="combobox"
+                            aria-expanded={!!query && results.length > 0}
+                            aria-controls={results.length ? 'settings-search-results' : undefined}
+                            aria-activedescendant={results[activeIndex] ? `settings-result-${activeIndex}` : undefined}
                             className="min-w-0 flex-1 bg-transparent outline-none placeholder:text-sidebar-muted-foreground"
                         />
                         {query ? (
@@ -99,12 +152,50 @@ export function SettingsPage({ section, onSection }: { section: string; onSectio
                             <Kbd>/</Kbd>
                         )}
                     </div>
-                    {query && shown.length === 0 && (
+                    {query && results.length === 0 && (
                         <p role="status" className="px-2 py-6 text-center text-xs text-sidebar-muted-foreground">
                             No settings found
                         </p>
                     )}
-                    <div className="flex flex-col gap-4">
+                    {query ? (
+                        <div
+                            id={results.length ? 'settings-search-results' : undefined}
+                            role={results.length ? 'listbox' : undefined}
+                            aria-label="Settings search results"
+                            className="flex flex-col gap-px"
+                        >
+                            {results.map((r, i) => {
+                                const Icon = SECTIONS.find((s) => s.id === r.section)?.icon || Settings2Icon;
+                                return (
+                                    <button
+                                        type="button"
+                                        key={r.id}
+                                        id={`settings-result-${i}`}
+                                        role="option"
+                                        aria-selected={i === activeIndex}
+                                        tabIndex={-1}
+                                        onMouseMove={() => setActive(i)}
+                                        onClick={() => pick(r)}
+                                        className={cn(
+                                            'flex min-h-10 w-full items-start gap-2 rounded-[var(--control-radius)] px-2.5 py-1.5 text-left outline-none hover:bg-sidebar-row-hover',
+                                            i === activeIndex && 'bg-sidebar-row-selected'
+                                        )}
+                                    >
+                                        <Icon className="mt-0.5 size-4 shrink-0 text-sidebar-icon" />
+                                        <span className="min-w-0 flex-1">
+                                            <span className="block truncate text-sm font-medium text-sidebar-foreground">
+                                                {r.title}
+                                            </span>
+                                            <span className="block truncate text-2xs text-sidebar-muted-foreground/75">
+                                                {labels[r.section]}
+                                            </span>
+                                        </span>
+                                    </button>
+                                );
+                            })}
+                        </div>
+                    ) : null}
+                    <div className={cn('flex flex-col gap-4', query && 'hidden')}>
                         {groups
                             .filter((g) => shown.some((s) => s.group === g))
                             .map((g) => (
@@ -192,7 +283,10 @@ function Row({
     children?: React.ReactNode;
 }) {
     return (
-        <div className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-8 px-3 py-3 sm:px-4">
+        <div
+            id={typeof title === 'string' ? settingTargetId(title) : undefined}
+            className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-8 px-3 py-3 sm:px-4"
+        >
             <div className="min-w-0">
                 <div className="text-sm font-medium text-foreground">{title}</div>
                 {description && (

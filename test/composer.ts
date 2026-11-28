@@ -15,8 +15,12 @@ import {
     scoreCommand,
     scoreSkill,
     serializeFileLink,
+    splitReviewComments,
     splitSegments,
 } from '../src/client/lib/composer-triggers.ts';
+import { formatReviewComment } from '../src/client/lib/review-comments.ts';
+import { titleFrom } from '../src/server/store.ts';
+import { searchSettings, settingTargetId, SETTINGS_SEARCH_ITEMS } from '../src/client/lib/settings-search.ts';
 import { expandSkillsForClaude, expandSkillsInline, frontmatter, listSkills } from '../src/server/skills.ts';
 
 let failed = 0;
@@ -87,6 +91,76 @@ const j = (v: unknown) => JSON.stringify(v);
     );
     ok('links to URLs stay text', collectTokens('[x](https://e.com/x) ').length === 0);
     ok('links whose label is not the file name stay text', collectTokens('[here](src/a.ts) ').length === 0);
+}
+
+/* ---------------- Sent prompts: review comments and titles ---------------- */
+{
+    const c1 = formatReviewComment({
+        id: '1',
+        filePath: 'src/Card.tsx',
+        startLine: 3,
+        endLine: 5,
+        text: 'Rename "x"',
+        // A closing tag inside the fenced lines must not end the block.
+        lines: 'const a = 1;\n// </review_comment>\n```js\n```',
+    });
+    const c2 = formatReviewComment({
+        id: '2',
+        filePath: 'a.css',
+        startLine: 9,
+        endLine: 9,
+        text: 'Tighter',
+        lines: 'p{}',
+    });
+    const parts = splitReviewComments(`Please fix these\n\n${c1}\n\n${c2}`);
+    ok(
+        'review blocks split out of a sent prompt, in a row after the text',
+        j(parts.map((p) => p.type)) === j(['text', 'review', 'review']) &&
+            (parts[0] as any).text === 'Please fix these\n',
+        j(parts.map((p) => (p.type === 'text' ? p.text : p.rangeLabel)))
+    );
+    const r = parts[1] as any;
+    ok(
+        'a review part carries the path, range label and comment (attributes decoded)',
+        r.filePath === 'src/Card.tsx' && r.rangeLabel === 'L3 to L5' && r.comment === 'Rename "x"',
+        j(r)
+    );
+    ok(
+        'a prompt with no review blocks stays one text part',
+        j(splitReviewComments('hi')) === j([{ type: 'text', text: 'hi' }])
+    );
+    ok('comments only: no empty text part', splitReviewComments(c2)[0]?.type === 'review');
+    ok(
+        'titles read a file link as its name',
+        titleFrom('Explain [README.md](README.md) please') === 'Explain README.md please'
+    );
+}
+
+/* ---------------- Settings search (rows inside sections) ---------------- */
+{
+    const labels = { diffs: 'Diffs', appearance: 'Appearance', general: 'General', providers: 'Providers and models' };
+    const titles = (q: string) => searchSettings(q, labels).map((r) => r.title);
+    ok(
+        'a row title finds the row, not just its section',
+        titles('whitespace')[0] === 'Hide whitespace changes',
+        j(titles('whitespace'))
+    );
+    ok('search terms find rows by other words (dark → Theme)', titles('dark')[0] === 'Theme', j(titles('dark')));
+    ok('every word must match somewhere', titles('diff zzz').length === 0);
+    ok(
+        'the section label is searchable (diffs → its rows)',
+        titles('diffs').includes('Diff colors'),
+        j(titles('diffs'))
+    );
+    ok('title matches rank before term matches', titles('key')[0] === 'Key store', j(titles('key')));
+    ok(
+        'row targets are the row title ids',
+        settingTargetId('Hide whitespace changes') === 'setting-hide-whitespace-changes'
+    );
+    ok(
+        'every row item targets its own title id',
+        SETTINGS_SEARCH_ITEMS.every((i) => !i.target || i.target === settingTargetId(i.title))
+    );
 }
 
 /* ---------------- Replacement ---------------- */

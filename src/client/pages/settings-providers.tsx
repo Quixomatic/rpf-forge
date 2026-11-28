@@ -31,6 +31,7 @@ import {
 } from '@/components/ui/primitives';
 import { ProviderGlyph } from '@/components/chat/composer';
 import { AccentColorPicker } from '@/components/ui/color-picker';
+import { settingTargetId } from '@/lib/settings-search';
 
 /**
  * Settings › Providers and models (design §3.7), the reference app's provider panel: a two-pane group with the
@@ -127,7 +128,10 @@ export function SettingsRow({
     children?: React.ReactNode;
 }) {
     return (
-        <div className="grid items-center gap-x-8 gap-y-2 px-3 py-3 sm:grid-cols-[minmax(0,1fr)_auto] sm:px-4">
+        <div
+            id={typeof title === 'string' ? settingTargetId(title) : undefined}
+            className="grid items-center gap-x-8 gap-y-2 px-3 py-3 sm:grid-cols-[minmax(0,1fr)_auto] sm:px-4"
+        >
             <div className="min-w-0">
                 <div className="text-sm font-medium text-foreground">{title}</div>
                 {description && (

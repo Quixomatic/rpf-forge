@@ -389,6 +389,25 @@
 .dark .composer-surface::after {
     box-shadow: inset 0 1px 1px rgb(255 255 255 / 3%);
 }
+/* A settings row a search result jumped to: two inset primary pulses (the reference app's destination indicator); the
+   pulse replaces the focus outline, and reduced motion keeps the outline instead. */
+@keyframes settings-search-target-pulse {
+    0%,
+    100% {
+        box-shadow: inset 0 0 0 0 transparent;
+    }
+    50% {
+        box-shadow: inset 0 0 0 2px color-mix(in oklab, var(--primary) 70%, transparent);
+    }
+}
+.settings-search-target-pulse {
+    animation: settings-search-target-pulse 650ms ease-in-out 2;
+    border-radius: 0.75rem;
+}
+.settings-search-target-pulse:focus {
+    outline: none;
+}
+
 /* The composer's suggestion drawer (the reference app's attached banner surface): the composer's glass and outline,
    rising from behind it with its bottom tucked under the composer's top edge. */
 .composer-menu-surface {
@@ -511,6 +530,13 @@
 .prose-forge .code-block[data-wrap='true'] pre {
     white-space: pre-wrap;
     overflow-wrap: anywhere;
+}
+/* Highlighted fences: the frame keeps its surface (the highlighter's own background goes), the same padding. */
+.prose-forge .code-block-highlighted :is(pre, .shiki) {
+    background: transparent !important;
+}
+.prose-forge .code-block-highlighted pre {
+    font-size: 12.5px;
 }
 .prose-forge pre code {
     background: none;
