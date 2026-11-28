@@ -10,6 +10,9 @@ import { DevManager } from './dev.ts';
 import { BrowserManager } from './agent/browser.ts';
 import { McpManager } from './agent/mcp.ts';
 import { WriteGate } from './agent/write-gate.ts';
+import { PtyManager } from './pty.ts';
+import { WebSocketServer } from 'ws';
+import { CSRF_COOKIE, RUN_COOKIE, cookie, safeEqual } from './security.ts';
 import { newKeys, type Keys } from './security.ts';
 import { readJson, writeJson } from './paths.ts';
 import { SettingsStore } from './settings.ts';
@@ -68,12 +71,14 @@ export async function startForge(o: ForgeOptions): Promise<ForgeServer> {
         browsers: null as unknown as BrowserManager,
         mcp: null as unknown as McpManager,
         writes: null as unknown as WriteGate,
+        ptys: null as unknown as PtyManager,
         origin: () => `http://127.0.0.1:${bound}`,
     };
     ctx.dev = new DevManager(ctx);
     ctx.browsers = new BrowserManager(ctx);
     ctx.mcp = new McpManager(ctx);
     ctx.writes = new WriteGate(ctx);
+    ctx.ptys = new PtyManager(ctx);
     let projectId: string | undefined;
     if (o.open) projectId = ctx.store.openProject(o.open).id;
 
@@ -96,6 +101,29 @@ export async function startForge(o: ForgeOptions): Promise<ForgeServer> {
         server = await listen(0);
     }
     writeJson(stateFile, { run: keys.run, csrf: keys.csrf, port: bound });
+
+    // Terminal I/O (design §1b): a WebSocket per session at /api/pty/<id>, under the same guard as HTTP: the Host,
+    // the run cookie, and (WebSockets aren't covered by CORS) an Origin that must be Forge's own.
+    const wss = new WebSocketServer({ noServer: true });
+    server.on('upgrade', (req, socket, head) => {
+        const hosts = new Set([`127.0.0.1:${bound}`, `localhost:${bound}`]);
+        const m = /^\/api\/pty\/([0-9a-f-]{36})$/.exec(String(req.url || '').split('?')[0]!);
+        const origin = String(req.headers.origin || '').replace(/^https?:\/\//, '');
+        const ok =
+            !!m &&
+            hosts.has(String(req.headers.host || '')) &&
+            hosts.has(origin) &&
+            safeEqual(cookie(req.headers.cookie, RUN_COOKIE), keys.run) &&
+            !!cookie(req.headers.cookie, CSRF_COOKIE);
+        if (!ok) {
+            socket.write('HTTP/1.1 403 Forbidden\r\n\r\n');
+            socket.destroy();
+            return;
+        }
+        wss.handleUpgrade(req, socket, head, (ws) => {
+            if (!ctx.ptys.attach(ws, m![1]!)) ws.close(4404, 'unknown session');
+        });
+    });
     const url = `http://127.0.0.1:${bound}`;
     const to = projectId ? `/p/${projectId}` : '/';
     return {
@@ -105,6 +133,8 @@ export async function startForge(o: ForgeOptions): Promise<ForgeServer> {
         async close() {
             for (const a of ctx.runs.values()) a.abort();
             ctx.writes.closeAll();
+            ctx.ptys.closeAll();
+            wss.close();
             await ctx.mcp.closeAll();
             await ctx.browsers.closeAll();
             await ctx.dev.closeAll();

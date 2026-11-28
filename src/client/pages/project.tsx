@@ -6,6 +6,7 @@ import { ChatHeader, ChatView, useStartChat } from '@/components/chat/chat-view'
 import { Composer, type ModelChoice } from '@/components/chat/composer';
 import { RightPanel } from '@/components/right-panel';
 import { useDevServer } from '@/components/workspace-bar';
+import { TerminalDrawer } from '@/components/terminal-panel';
 
 /**
  * A project's workspace screen: the chat (or the new-chat draft hero) and the right panel.
@@ -21,11 +22,14 @@ export function ProjectPage({ projectId, chatId }: { projectId: string; chatId?:
     }, [project.data]);
     return (
         <div className="flex min-w-0 flex-1">
-            {chatId ? (
-                <ChatView projectId={projectId} chatId={chatId} />
-            ) : (
-                <DraftHero projectId={projectId} name={project.data?.name || ''} />
-            )}
+            <div className="flex min-w-0 flex-1 flex-col">
+                {chatId ? (
+                    <ChatView projectId={projectId} chatId={chatId} />
+                ) : (
+                    <DraftHero projectId={projectId} name={project.data?.name || ''} />
+                )}
+                <TerminalDrawer projectId={projectId} />
+            </div>
             {ui.panelOpen && <RightPanel projectId={projectId} dev={dev.status} onRestart={dev.restart} />}
         </div>
     );

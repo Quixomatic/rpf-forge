@@ -29,6 +29,8 @@ export interface ChatRecord {
     model: ModelSelection | null;
     /** The Safety chip's switches (absent = Safe: both off). */
     safety?: { remoteWrites: boolean; browserWrites: boolean };
+    /** Command prefixes the user chose "Always allow this session" for (never instance-reaching ones). */
+    allowPrefixes?: string[];
     messages: ForgeUIMessage[];
 }
 

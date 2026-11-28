@@ -127,7 +127,7 @@ function AssistantMessage({
 }: {
     m: ForgeMessage;
     streaming: boolean;
-    onApprove: (approvalId: string, approved: boolean) => void;
+    onApprove: (approvalId: string, approved: boolean, always?: boolean) => void;
 }) {
     const [open, setOpen] = React.useState(false);
     const list = blocks(m, streaming);
@@ -170,7 +170,7 @@ function AssistantMessage({
                         key={b.key}
                         part={b.part}
                         at={at}
-                        onApprove={(ok) => b.part.approval && onApprove(b.part.approval.id, ok)}
+                        onApprove={(ok, always) => b.part.approval && onApprove(b.part.approval.id, ok, always)}
                     />
                 );
             case 'group':
@@ -221,7 +221,7 @@ export function Timeline({
     messages: ForgeMessage[];
     running: boolean;
     runStarted: number;
-    onApprove: (approvalId: string, approved: boolean) => void;
+    onApprove: (approvalId: string, approved: boolean, always?: boolean) => void;
     error?: string;
 }) {
     const ref = React.useRef<HTMLDivElement>(null);

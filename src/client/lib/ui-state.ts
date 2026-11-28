@@ -15,6 +15,10 @@ export interface UiState {
     panelWidth: number;
     panelTab: PanelTab;
     drawerOpen: boolean;
+    /** The terminal drawer's height (px). */
+    drawerHeight: number;
+    /** The terminal session shown in the drawer and the Terminal tab. */
+    activeTerminal: string;
     theme: Theme;
     /** The sidebar's view: chats by recency (cards) or grouped under their projects. */
     sidebarView: 'recent' | 'projects';
@@ -27,6 +31,8 @@ const DEFAULTS: UiState = {
     panelWidth: 540,
     panelTab: 'preview',
     drawerOpen: false,
+    drawerHeight: 280,
+    activeTerminal: '',
     theme: 'system',
     sidebarView: 'projects',
 };

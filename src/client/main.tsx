@@ -25,7 +25,8 @@ import { useOpenSettings } from './lib/settings-nav';
 
 /**
  * The Forge client: routes `/`, `/p/<project>`, `/p/<project>/c/<chat>`, `/settings/<section>` (design §2 deep
- * links), the sidebar shell, live events, and the global shortcuts (Ctrl/⌘+B sidebar, Ctrl/⌘+J right panel).
+ * links), the sidebar shell, live events, and the global shortcuts (Ctrl/⌘+B sidebar, Ctrl/⌘+J right panel,
+ * Ctrl/⌘+` terminal drawer).
  */
 
 const queryClient = new QueryClient({ defaultOptions: { queries: { staleTime: 5_000, refetchOnWindowFocus: false } } });
@@ -46,11 +47,14 @@ function Shell() {
             } else if (e.key === 'j') {
                 e.preventDefault();
                 setUi({ panelOpen: !ui.panelOpen });
+            } else if (e.key === '`') {
+                e.preventDefault();
+                setUi({ drawerOpen: !ui.drawerOpen });
             }
         };
         window.addEventListener('keydown', onKey);
         return () => window.removeEventListener('keydown', onKey);
-    }, [ui.sidebarOpen, ui.panelOpen]);
+    }, [ui.sidebarOpen, ui.panelOpen, ui.drawerOpen]);
     return (
         <div className="flex h-full overflow-hidden">
             {ui.sidebarOpen && <Sidebar />}

@@ -4,6 +4,8 @@ import { scrubSecrets, type ModelSelection } from '../settings.ts';
 import { titleFrom, type ChatRecord, type ForgeMessageMeta, type ForgeUIMessage } from '../store.ts';
 import { fileTools } from './file-tools.ts';
 import { askTool } from './ask.ts';
+import { shellApproval, shellTool } from './shell.ts';
+import { classifyCommand } from './commands.ts';
 import { systemPrompt } from './prompt.ts';
 import { languageModel, needsKey } from './providers.ts';
 
@@ -129,14 +131,35 @@ export async function runChat(ctx: ForgeContext, body: ChatRequest): Promise<Res
     if (needsKey(conn.kind) && !apiKey) throw new RunError(400, 'no_key', `Add a key for ${conn.name} in Settings`);
 
     mergeIncoming(chat, body.message);
+    // "Always allow this session" on a command approval: remember its prefix for this chat (never for commands that
+    // reach the instance; the rules decide that, not the browser).
+    for (const part of (chat.messages[chat.messages.length - 1]?.parts || []) as any[]) {
+        if (part.type !== 'tool-shell' || part.state !== 'approval-responded' || !part.approval?.approved) continue;
+        if (part.approval.reason !== 'always') continue;
+        const v = classifyCommand(String(part.input?.command || ''), project.path);
+        if (v.kind === 'command' && !(chat.allowPrefixes || []).includes(v.prefix))
+            chat.allowPrefixes = [...(chat.allowPrefixes || []), v.prefix];
+    }
     chat.model = selection;
     ctx.store.saveChat(project.id, chat);
     ctx.bus.emit({ type: 'chats', projectId: project.id });
 
+    const facts = ctx.core.workspaceFacts(project.path);
     const safety = chat.safety || { remoteWrites: false, browserWrites: false };
     const mcp = await ctx.mcp.tools(project.id, safety, chat.id);
-    const tools: ToolSet = { ...fileTools(project.path), ...mcp.tools, ask: askTool };
-    const facts = ctx.core.workspaceFacts(project.path);
+    const tools: ToolSet = {
+        ...fileTools(project.path),
+        ...mcp.tools,
+        ask: askTool,
+        shell: shellTool(ctx, project.id),
+    };
+    const hosts = (facts?.instances || []).map((u) => {
+        try {
+            return new URL(u).hostname;
+        } catch {
+            return u;
+        }
+    });
     const abort = new AbortController();
     ctx.runs.set(chat.id, abort);
     ctx.bus.emit({ type: 'run', projectId: project.id, chatId: chat.id, state: 'running' });
@@ -165,6 +188,8 @@ export async function runChat(ctx: ForgeContext, body: ChatRequest): Promise<Res
         messages: await convertToModelMessages(chat.messages, { tools }),
         tools,
         stopWhen: isStepCount(STEP_CAP),
+        // The command rules (design §5.3): read-only commands run, allowed prefixes run, rpf push is refused, the rest ask.
+        toolApproval: { shell: shellApproval(project.path, hosts, chat.allowPrefixes || []) },
         abortSignal: abort.signal,
         // Approval requests are signed, so an approval replayed from the browser must be one this server issued.
         experimental_toolApprovalSecret: ctx.approvalSecret,

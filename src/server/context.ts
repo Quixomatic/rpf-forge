@@ -3,6 +3,7 @@ import type { DevManager } from './dev.ts';
 import type { BrowserManager } from './agent/browser.ts';
 import type { McpManager } from './agent/mcp.ts';
 import type { WriteGate } from './agent/write-gate.ts';
+import type { PtyManager } from './pty.ts';
 import type { EventBus } from './events.ts';
 import type { SettingsStore } from './settings.ts';
 import type { Store } from './store.ts';
@@ -27,6 +28,8 @@ export interface ForgeContext {
     mcp: McpManager;
     /** Parked writes from the agent's browser awaiting the user's answer. */
     writes: WriteGate;
+    /** Terminal sessions (the user's shells, mirrors of the agent's commands). */
+    ptys: PtyManager;
     /** Forge's own origin (http://127.0.0.1:<port>), known once listening; dev servers allow it to frame them. */
     origin(): string;
 }

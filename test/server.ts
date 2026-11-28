@@ -12,6 +12,7 @@ import { fileTools, globToRegExp, lineStat } from '../src/server/agent/file-tool
 import { resolveInRoot } from '../src/server/agent/sandbox.ts';
 import { scrubSecrets } from '../src/server/settings.ts';
 import { WriteGate } from '../src/server/agent/write-gate.ts';
+import { WebSocket as WsClient } from 'ws';
 
 process.env.FORGE_MOCK_DELAY_MS = '0';
 let frameSeen = '';
@@ -181,6 +182,115 @@ try {
             body: JSON.stringify({ projectId: pid, chatId: ca.id, message: again }),
         });
         ok('ask: an answered question can’t be re-answered', dup.status === 409);
+    }
+
+    // shell: read-only commands run, others ask (with the reason), "always allow" remembers the prefix, rpf push refused.
+    {
+        const cs = await trpc('chats.create', { projectId: pid }, true);
+        const send = (text: string) =>
+            chat({
+                projectId: pid,
+                chatId: cs.id,
+                message: { id: crypto.randomUUID(), role: 'user', parts: [{ type: 'text', text }] },
+            });
+        const said = (chunks: any[]) =>
+            chunks
+                .filter((x) => x.type === 'text-delta')
+                .map((x) => x.delta)
+                .join('');
+        const r1 = await send('run git status');
+        ok(
+            'shell: read-only command runs without asking',
+            !r1.some((x) => x.type === 'tool-approval-request') && /Exit code/.test(said(r1))
+        );
+        const r2 = await send('run node -e "process.exit(3)"');
+        const req = r2.find((x) => x.type === 'tool-approval-request');
+        ok('shell: other commands ask', !!req);
+        let rec = await trpc('chats.get', { projectId: pid, chatId: cs.id });
+        const last = structuredClone(rec.messages[rec.messages.length - 1]);
+        const sp = last.parts.find((p: any) => p.type === 'tool-shell' && p.state === 'approval-requested');
+        ok(
+            'shell: approval says why (command)',
+            /^command:/.test(sp?.approval?.requestReason || ''),
+            sp?.approval?.requestReason
+        );
+        sp.state = 'approval-responded';
+        sp.approval = { ...sp.approval, approved: true, reason: 'always' };
+        const r3 = await chat({ projectId: pid, chatId: cs.id, message: last });
+        ok('shell: approved command ran', /Exit code 3/.test(said(r3)), said(r3));
+        rec = await trpc('chats.get', { projectId: pid, chatId: cs.id });
+        const r4 = await send('run node -e "process.exit(0)"');
+        ok(
+            'shell: "always allow" prefix runs without asking',
+            !r4.some((x) => x.type === 'tool-approval-request') && /Exit code 0/.test(said(r4)),
+            said(r4)
+        );
+        const r5 = await send('run rpf push --yes');
+        rec = await trpc('chats.get', { projectId: pid, chatId: cs.id });
+        const p5 = rec.messages[rec.messages.length - 1].parts.find((p: any) => p.type === 'tool-shell');
+        ok(
+            'shell: rpf push refused (denied automatically)',
+            p5?.state === 'output-denied' && /not run/.test(said(r5)),
+            `${p5?.state} ${said(r5)}`
+        );
+        const r6 = await send('run rpf pull');
+        const rq6 = r6.find((x) => x.type === 'tool-approval-request');
+        rec = await trpc('chats.get', { projectId: pid, chatId: cs.id });
+        const p6 = rec.messages[rec.messages.length - 1].parts.find(
+            (p: any) => p.type === 'tool-shell' && p.state === 'approval-requested'
+        );
+        ok(
+            'shell: instance-reaching command asks (instance)',
+            !!rq6 && /^instance:/.test(p6?.approval?.requestReason || '')
+        );
+        const terms = await trpc('terminals.list', { projectId: pid });
+        ok(
+            'shell: commands mirrored as read-only sessions',
+            terms.filter((t: any) => t.kind === 'command' && t.readOnly).length >= 3
+        );
+    }
+
+    // Terminal: a real PTY over the WebSocket (cookie + Origin required), input echoed back through the shell.
+    {
+        const t = await trpc('terminals.create', { projectId: pid, cols: 100, rows: 30 }, true);
+        ok('terminal: native PTY loaded', t.mode === 'pty', t.mode);
+        const wsUrl = srv.url.replace('http', 'ws') + `/api/pty/${t.id}`;
+        const refused = await new Promise<boolean>((r) => {
+            const w = new WsClient(wsUrl, {
+                headers: { cookie: `forge_run=${state.run}`, origin: 'https://evil.test' },
+            });
+            w.on('open', () => r(false));
+            w.on('error', () => r(true));
+            w.on('unexpected-response', () => r(true));
+        });
+        ok('terminal: foreign Origin refused', refused);
+        const noCookie = await new Promise<boolean>((r) => {
+            const w = new WsClient(wsUrl, { headers: { origin: srv.url } });
+            w.on('open', () => r(false));
+            w.on('error', () => r(true));
+            w.on('unexpected-response', () => r(true));
+        });
+        ok('terminal: no run cookie refused', noCookie);
+        const out = await new Promise<string>((resolve) => {
+            const w = new WsClient(wsUrl, { headers: { cookie, origin: srv.url } });
+            let buf = '';
+            const done = setTimeout(() => (w.close(), resolve(buf)), 12_000);
+            w.on('open', () =>
+                setTimeout(() => w.send(JSON.stringify({ t: 'i', d: 'echo forge-pty-$((6*7))\r' })), 1500)
+            );
+            w.on('message', (m) => {
+                const f = JSON.parse(String(m));
+                if (f.t === 'o') buf += f.d;
+                if (/forge-pty-42/.test(buf)) {
+                    clearTimeout(done);
+                    w.close();
+                    resolve(buf);
+                }
+            });
+        });
+        ok('terminal: typed command runs in the shell', /forge-pty-42/.test(out), out.slice(-200));
+        await trpc('terminals.close', { id: t.id }, true);
+        ok('terminal: closed', !(await trpc('terminals.list', { projectId: pid })).some((x: any) => x.id === t.id));
     }
 
     // An edit run

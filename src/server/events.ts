@@ -11,6 +11,7 @@ export type ForgeEvent =
     | { type: 'chats'; projectId: string }
     | { type: 'projects' }
     | { type: 'settings' }
+    | { type: 'terminals'; projectId: string }
     | { type: 'agent'; projectId: string; running: boolean; headless?: boolean }
     | {
           type: 'browserWrite';

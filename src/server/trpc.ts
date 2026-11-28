@@ -253,6 +253,24 @@ export const router = t.router({
             }),
     }),
 
+    /** Terminal sessions: the user's shells and read-only mirrors of the agent's commands. */
+    terminals: t.router({
+        list: proc.input(z.object({ projectId: z.string() })).query(({ ctx, input }) => ctx.ptys.list(input.projectId)),
+        create: proc
+            .input(
+                z.object({
+                    projectId: z.string(),
+                    cols: z.number().int().optional(),
+                    rows: z.number().int().optional(),
+                })
+            )
+            .mutation(({ ctx, input }) => {
+                projectOr404(ctx, input.projectId);
+                return ctx.ptys.createShell(input.projectId, input.cols, input.rows);
+            }),
+        close: proc.input(z.object({ id: z.string() })).mutation(({ ctx, input }) => ctx.ptys.close(input.id)),
+    }),
+
     /** The project tree, one folder level per call, with git badges. */
     files: t.router({
         tree: proc.input(z.object({ projectId: z.string(), path: z.string() })).query(async ({ ctx, input }) => {

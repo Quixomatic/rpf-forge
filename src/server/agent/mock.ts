@@ -64,6 +64,12 @@ export function nextStep(prompt: LanguageModelV4Prompt, toolNames: string[] = []
     const edit = /\bedit\s+(\S+)/i.exec(user);
     const del = /\bdelete\s+(\S+)/i.exec(user);
     if (/^list tools$/i.test(user)) return { text: 'Tools: ' + toolNames.slice().sort().join(', ') };
+    const run = /^run (.+)$/i.exec(user);
+    if (run) {
+        if (done.length === 0) return { calls: [{ name: 'shell', input: { command: run[1]! } }] };
+        const o = done[0]!.output;
+        return { text: o?.denied ? 'The command was not run.' : `Exit code ${o?.exitCode ?? '?'}.` };
+    }
     if (/^ask me$/i.test(user)) {
         if (done.length === 0)
             return {

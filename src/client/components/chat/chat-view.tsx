@@ -6,7 +6,7 @@ import { useNavigate } from '@tanstack/react-router';
 import { PanelBottomIcon, PanelLeftIcon, PanelRightIcon, UploadIcon, CircleCheckIcon } from 'lucide-react';
 import { useTRPC } from '@/lib/trpc';
 import { setUi, useUi } from '@/lib/ui-state';
-import { csrfToken } from '@/lib/utils';
+import { csrfToken, isMac } from '@/lib/utils';
 import { Button } from '../ui/button';
 import { WorkspaceBar } from '../workspace-bar';
 import { Tip } from '../ui/primitives';
@@ -31,6 +31,7 @@ function approvalSummary(p: ToolPart): string {
     const name = toolName(p);
     const i = p.input || {};
     if (name === 'delete_path') return `delete ${i.path}`;
+    if (name === 'shell') return `run ${String(i.command || '').slice(0, 80)}`;
     return `${name.replace(/_/g, ' ')} ${i.path || ''}`.trim();
 }
 
@@ -142,13 +143,18 @@ function ChatInner({
         return (last.parts as any[]).find((p) => p.state === 'approval-requested') as ToolPart | undefined;
     }, [c.messages]);
     const pending: PendingApproval | null = pendingPart?.approval
-        ? { id: pendingPart.approval.id, summary: approvalSummary(pendingPart) }
+        ? {
+              id: pendingPart.approval.id,
+              summary: approvalSummary(pendingPart),
+              always: toolName(pendingPart) === 'shell' && /^command:/.test(pendingPart.approval.requestReason || ''),
+          }
         : null;
 
-    const answer = (approvalId: string, approved: boolean) => {
+    /** Answers an approval; `always` asks the server to remember the command's prefix for this chat. */
+    const answer = (approvalId: string, approved: boolean, always?: boolean) => {
         setError(undefined);
         setRunStarted(Date.now());
-        c.addToolApprovalResponse({ id: approvalId, approved });
+        c.addToolApprovalResponse({ id: approvalId, approved, ...(always ? { reason: 'always' } : {}) });
     };
 
     const usage = c.messages.reduce(
@@ -208,7 +214,7 @@ function ChatInner({
                         safetyMut.mutate({ projectId, chatId, safety: s });
                     }}
                     pending={running ? null : pending}
-                    onAnswer={(ok) => pending && answer(pending.id, ok)}
+                    onAnswer={(ok, always) => pending && answer(pending.id, ok, always)}
                     cost={tokens ? (tokens >= 1000 ? `${(tokens / 1000).toFixed(1)}k` : String(tokens)) : ''}
                     banner={
                         serverRunning && !running
@@ -261,8 +267,15 @@ export function ChatHeader({
                     </Button>
                 </Tip>
                 <span className="mx-1 h-4 w-px bg-border" aria-hidden />
-                <Tip label="Terminal (F2b)">
-                    <Button variant="ghost" size="icon-sm" disabled aria-label="Toggle terminal">
+                <Tip label={`Terminal (${isMac ? '⌘' : 'Ctrl'}+\`)`}>
+                    <Button
+                        variant="ghost"
+                        size="icon-sm"
+                        aria-label="Toggle terminal"
+                        aria-pressed={ui.drawerOpen}
+                        onClick={() => setUi({ drawerOpen: !ui.drawerOpen })}
+                        className={ui.drawerOpen ? 'bg-accent [&_svg]:text-foreground' : ''}
+                    >
                         <PanelBottomIcon />
                     </Button>
                 </Tip>

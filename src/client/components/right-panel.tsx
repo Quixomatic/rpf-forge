@@ -14,6 +14,7 @@ import { cn } from '@/lib/utils';
 import { Empty } from './empty';
 import { FilesTab } from './files-tab';
 import { AgentTab } from './agent-tab';
+import { TerminalPanel } from './terminal-panel';
 import { Preview, type DevInfo } from './preview';
 
 /**
@@ -91,6 +92,8 @@ export function RightPanel({ projectId, dev, onRestart }: { projectId: string; d
                     <Preview dev={dev} onRestart={onRestart} />
                 ) : ui.panelTab === 'agent' ? (
                     <AgentTab projectId={projectId} />
+                ) : ui.panelTab === 'terminal' ? (
+                    <TerminalPanel projectId={projectId} />
                 ) : ui.panelTab === 'files' ? (
                     <FilesTab projectId={projectId} />
                 ) : later ? (

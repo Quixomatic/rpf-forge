@@ -33,6 +33,9 @@ export function useLiveEvents(): void {
                     case 'browserWrite':
                         qc.invalidateQueries({ queryKey: trpc.agent.writes.queryKey({ chatId: e.chatId }) });
                         break;
+                    case 'terminals':
+                        qc.invalidateQueries({ queryKey: trpc.terminals.list.queryKey({ projectId: e.projectId }) });
+                        break;
                     case 'agent':
                         qc.invalidateQueries({ queryKey: trpc.agent.info.queryKey({ projectId: e.projectId }) });
                         break;

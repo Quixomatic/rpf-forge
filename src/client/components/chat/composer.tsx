@@ -30,6 +30,8 @@ export interface ModelChoice {
 export interface PendingApproval {
     id: string;
     summary: string;
+    /** "Always allow this session" is available (an ordinary command, not an instance-reaching one). */
+    always?: boolean;
 }
 
 /** A compact chip in the composer footer (h-6, muted until hover). */
@@ -222,7 +224,7 @@ export function Composer({
     model: ModelChoice | null;
     onModel: (m: ModelChoice) => void;
     pending?: PendingApproval | null;
-    onAnswer?: (approved: boolean) => void;
+    onAnswer?: (approved: boolean, always?: boolean) => void;
     cost?: string;
     autoFocus?: boolean;
     placeholder?: string;
@@ -280,6 +282,11 @@ export function Composer({
                         <Button size="xs" variant="outline" onClick={() => onAnswer?.(false)}>
                             Decline
                         </Button>
+                        {pending.always && (
+                            <Button size="xs" variant="outline" onClick={() => onAnswer?.(true, true)}>
+                                Always allow this session
+                            </Button>
+                        )}
                         <Button size="xs" onClick={() => onAnswer?.(true)}>
                             Approve
                         </Button>

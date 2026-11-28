@@ -24,9 +24,11 @@ import {
     MousePointerClickIcon,
     ScanSearchIcon,
     UploadIcon,
+    TerminalIcon,
     type LucideIcon,
 } from 'lucide-react';
 import { cn, clock } from '@/lib/utils';
+import { setUi } from '@/lib/ui-state';
 
 /**
  * Work rows (design §3.5): one line per tool call (icon, label, trailing timestamp, a chevron when expandable), no
@@ -48,7 +50,7 @@ export interface ToolPart {
     input?: any;
     output?: any;
     errorText?: string;
-    approval?: { id: string; approved?: boolean; reason?: string };
+    approval?: { id: string; approved?: boolean; reason?: string; requestReason?: string };
 }
 
 /** The tool name of a tool part (`tool-read_file` → `read_file`). */
@@ -148,6 +150,35 @@ export function describe(p: ToolPart): RowView {
                 stat: o.removed ? { added: 0, removed: o.removed } : undefined,
                 meta: p.state === 'output-denied' ? 'declined' : o.error,
             };
+        case 'shell': {
+            const secs =
+                typeof o.durationMs === 'number'
+                    ? ` · ${(o.durationMs / 1000).toFixed(o.durationMs < 10_000 ? 1 : 0)}s`
+                    : '';
+            return {
+                icon: TerminalIcon,
+                label: (
+                    <>
+                        {p.state === 'approval-requested'
+                            ? 'Run'
+                            : running
+                              ? 'Running'
+                              : p.state === 'output-denied'
+                                ? 'Not run:'
+                                : 'Ran'}{' '}
+                        <span className="font-mono text-[12.5px]">{String(i.command || '').slice(0, 120)}</span>
+                    </>
+                ),
+                meta:
+                    p.state === 'output-denied'
+                        ? p.approval?.reason || 'declined'
+                        : o.timedOut
+                          ? 'timed out'
+                          : typeof o.exitCode === 'number'
+                            ? `exit ${o.exitCode}${secs}`
+                            : undefined,
+            };
+        }
         default:
             return describeMcp(p, running);
     }
@@ -216,6 +247,31 @@ function describeMcp(p: ToolPart, running: boolean): RowView {
             ? 'declined'
             : undefined;
     return { icon, label, meta };
+}
+
+/** A command's output under its row (T3's command block): the tail of the output, and a link to its live terminal. */
+function CommandOutput({ part }: { part: ToolPart }) {
+    const o = part.output || {};
+    return (
+        <div onClick={(e) => e.stopPropagation()} className="ms-7 mt-0.5 mb-1.5 flex cursor-auto flex-col gap-1.5">
+            {o.output ? (
+                <pre className="max-h-64 overflow-auto rounded-lg border bg-muted px-3 py-2 font-mono text-2xs leading-relaxed whitespace-pre-wrap text-secondary-label select-text">
+                    {o.truncated ? `… ${o.truncated}\n` : ''}
+                    {String(o.output).slice(-6000)}
+                </pre>
+            ) : part.state === 'input-available' ? (
+                <div className="text-xs text-muted-foreground">Running…</div>
+            ) : null}
+            {o.sessionId && (
+                <button
+                    className="self-start text-xs text-muted-foreground hover:text-foreground hover:underline"
+                    onClick={() => setUi({ drawerOpen: true, activeTerminal: o.sessionId })}
+                >
+                    Open in terminal
+                </button>
+            )}
+        </div>
+    );
 }
 
 /** Screenshot thumbnails of a tool result (blob ids served by the Forge server). */
@@ -309,8 +365,11 @@ export function AskCard({ part }: { part: ToolPart }) {
     );
 }
 
-/** True when a tool call ended in an error (thrown, or an `error` field in its result). */
-export const failed = (p: ToolPart) => p.state === 'output-error' || !!p.output?.error;
+/** True when a tool call ended in an error (thrown, an `error` field in its result, or a command's non-zero exit). */
+export const failed = (p: ToolPart) =>
+    p.state === 'output-error' ||
+    !!p.output?.error ||
+    (toolName(p) === 'shell' && typeof p.output?.exitCode === 'number' && p.output.exitCode !== 0);
 
 /** The +N −M stat in diff colors. */
 export function DiffStat({ added, removed }: { added: number; removed: number }) {
@@ -464,10 +523,12 @@ export function ToolRow({
 }: {
     part: ToolPart;
     at?: string;
-    onApprove?: (approved: boolean) => void;
+    onApprove?: (approved: boolean, always?: boolean) => void;
 }) {
     const [open, setOpen] = React.useState(false);
     const view = describe(part);
+    // "Always allow this session" is offered only for ordinary commands, never for instance-reaching ones.
+    const canAlways = toolName(part) === 'shell' && /^command:/.test(part.approval?.requestReason || '');
     const live = part.state === 'input-streaming' || part.state === 'input-available';
     return (
         <RowLine
@@ -491,6 +552,17 @@ export function ToolRow({
                         >
                             Decline
                         </button>
+                        {canAlways && (
+                            <>
+                                <span className="text-muted-foreground">·</span>
+                                <button
+                                    className="text-muted-foreground hover:text-foreground"
+                                    onClick={() => onApprove?.(true, true)}
+                                >
+                                    Always allow this session
+                                </button>
+                            </>
+                        )}
                         <span className="text-muted-foreground">·</span>
                         <button
                             className="font-medium text-foreground hover:underline"
@@ -501,10 +573,11 @@ export function ToolRow({
                     </div>
                 </div>
             )}
+            {toolName(part) === 'shell' && (open || part.state === 'input-available') && <CommandOutput part={part} />}
             {Array.isArray(part.output?.screenshots) && part.output.screenshots.length > 0 && (
                 <Shots ids={part.output.screenshots} />
             )}
-            {open && <Details part={part} />}
+            {open && toolName(part) !== 'shell' && <Details part={part} />}
         </RowLine>
     );
 }

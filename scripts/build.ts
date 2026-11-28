@@ -119,8 +119,9 @@ await build({
         sourcemap: false,
         rollupOptions: {
             // Node built-ins stay imports; everything else is bundled (native and proprietary packages join later as
-            // explicit externals: node-pty for the terminal, the Claude Agent SDK loaded only when installed).
-            external: (id) => builtins.has(id),
+            // explicit externals: the Claude Agent SDK is loaded only when installed).
+            // @lydell/node-pty is native: it stays a runtime import, resolved from rpf's own dependencies.
+            external: (id) => builtins.has(id) || id === '@lydell/node-pty' || id.startsWith('@lydell/node-pty/'),
             output: { entryFileNames: 'server.mjs', format: 'es', codeSplitting: false } as any,
         },
     },
