@@ -72,6 +72,31 @@ export interface ForgeCore {
     ): Promise<DevServerHandle>;
     /** The machine's Chrome / Edge / Chromium executable for the agent browser (forge-core/dev/agent.ts). */
     findBrowser?(): string;
+    /**
+     * The workspace engine (forge-core/workspace): status, check, push (dry run, or the real run with its planHash) and
+     * resolve, returning the same objects as `rpf status / check / push / resolve --json`.
+     */
+    workspace?: {
+        status(dir: string): Promise<Record<string, any>>;
+        check(dir: string): Promise<Record<string, any>>;
+        push(
+            dir: string,
+            args: {
+                dryRun: boolean;
+                planHash?: string;
+                force?: boolean;
+                /** Real pushes: called before each chunk is written and once when all are written. */
+                onProgress?: (p: { phase: 'chunk' | 'finishing'; chunk: number; of: number }) => void;
+            }
+        ): Promise<Record<string, any>>;
+        /** `rpf diff`: base / local / instance diffs of entries (conflicts show both sides against the base). */
+        diff?(dir: string, keys: string[]): Promise<Record<string, any>>;
+        resolve(
+            dir: string,
+            keys: string[],
+            action: 'take-instance' | 'take-local' | 'merge'
+        ): Promise<Record<string, any>>;
+    };
     /** The rpf profile a workspace folder resolves to ('' when none). */
     profileFor?(dir: string): string;
     /** How to run `rpf mcp` for a project (the CLI's own entry, so the same tools and gates apply). */

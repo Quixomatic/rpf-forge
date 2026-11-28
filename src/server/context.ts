@@ -6,6 +6,7 @@ import type { WriteGate } from './agent/write-gate.ts';
 import type { PtyManager } from './pty.ts';
 import type { Ledger } from './ledger.ts';
 import type { FileWatchers } from './diffs.ts';
+import type { PushManager } from './push.ts';
 import type { EventBus } from './events.ts';
 import type { SettingsStore } from './settings.ts';
 import type { Store } from './store.ts';
@@ -36,6 +37,8 @@ export interface ForgeContext {
     ledger: Ledger;
     /** File watchers per open project. */
     watch: FileWatchers;
+    /** Status, check, plans and pushes. */
+    push: PushManager;
     /** Forge's own origin (http://127.0.0.1:<port>), known once listening; dev servers allow it to frame them. */
     origin(): string;
 }

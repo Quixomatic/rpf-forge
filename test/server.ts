@@ -13,6 +13,8 @@ import { resolveInRoot } from '../src/server/agent/sandbox.ts';
 import { scrubSecrets } from '../src/server/settings.ts';
 import { WriteGate } from '../src/server/agent/write-gate.ts';
 import { WebSocket as WsClient } from 'ws';
+import { createRequire } from 'node:module';
+const require = createRequire(import.meta.url);
 
 process.env.FORGE_MOCK_DELAY_MS = '0';
 let frameSeen = '';
@@ -476,6 +478,150 @@ try {
         await trpc('dev.stop', { projectId: pid }, true);
         rmSync(join(PROJ, '.forge'), { recursive: true, force: true });
         rmSync(join(PROJ, 'portal.mjs'), { force: true });
+    }
+
+    // F4: pushes through a fake engine: the dialog's dry run, the reviewed hash only, force needs the slug, commit.
+    {
+        const calls: any[] = [];
+        let counter = 0;
+        core.workspaceFacts = () => ({ portal: 'demo', instances: ['https://x.service-now.com'] });
+        core.workspace = {
+            status: async () => ({
+                clean: false,
+                counts: { clean: 3, local: 1, instance: 0, conflicts: 0, converged: 0 },
+                local: [{ key: 'component:demo/kpi' }],
+            }),
+            check: async () => ({ ok: true, problems: [] }),
+            push: async (_dir, args) => {
+                calls.push(args);
+                if (args.dryRun)
+                    return {
+                        dryRun: true,
+                        planHash: `hash${String(++counter).padStart(8, '0')}`,
+                        chunks: [{ updates: [{ key: 'component:demo/kpi' }] }],
+                        app: 'x_demo',
+                        updateSet: 'Demo',
+                    };
+                args.onProgress?.({ phase: 'chunk', chunk: 1, of: 2 });
+                progressSeen.push(JSON.stringify((await trpc('push.state', { projectId: pid })).progress));
+                args.onProgress?.({ phase: 'chunk', chunk: 2, of: 2 });
+                return { dryRun: false, pushed: 1, planHash: args.planHash, status: { clean: true, counts: {} } };
+            },
+            diff: async (_dir, keys) => ({
+                entries: keys.map((id) => ({ id, diffs: [{ from: 'base', to: 'local', diff: '+x' }] })),
+            }),
+            resolve: async (_dir, keys, action) => ({ resolved: keys, action }),
+        };
+        const progressSeen: string[] = [];
+        const st = await trpc('push.status', { projectId: pid }, true);
+        ok('push: status from the engine', st.counts.local === 1);
+        const plan = await trpc('push.plan', { projectId: pid, force: false }, true);
+        ok('push: dialog dry run', plan.result.planHash === 'hash00000001' && calls.at(-1).dryRun === true);
+        const wrong = await fetch(`${srv.url}/api/trpc/push.run`, {
+            method: 'POST',
+            headers: H,
+            body: JSON.stringify({ projectId: pid, planHash: 'hash99999999', force: false }),
+        });
+        ok('push: a hash that is not the latest plan is refused', wrong.status === 409 && calls.length === 1);
+        await trpc('push.plan', { projectId: pid, force: true }, true);
+        const noSlug = await fetch(`${srv.url}/api/trpc/push.run`, {
+            method: 'POST',
+            headers: H,
+            body: JSON.stringify({ projectId: pid, planHash: 'hash00000002', force: true, confirm: 'nope' }),
+        });
+        ok('push: force without the slug typed back is refused', noSlug.status === 400 && calls.length === 2);
+        // A project file changing after the dry run makes the plan stale (the watcher's files event).
+        writeFileSync(join(PROJ, 'stale-probe.txt'), String(Date.now()));
+        let staleState: any = {};
+        for (let i = 0; i < 40 && !staleState.plan?.stale; i++) {
+            await new Promise((r) => setTimeout(r, 100));
+            staleState = await trpc('push.state', { projectId: pid });
+        }
+        rmSync(join(PROJ, 'stale-probe.txt'), { force: true });
+        await new Promise((r) => setTimeout(r, 500));
+        const staleRun = await fetch(`${srv.url}/api/trpc/push.run`, {
+            method: 'POST',
+            headers: H,
+            body: JSON.stringify({ projectId: pid, planHash: 'hash00000002', force: true, confirm: 'demo' }),
+        });
+        ok(
+            'push: a file change makes the plan stale',
+            staleState.plan.stale === true && staleRun.status === 409 && calls.length === 2
+        );
+        await trpc('push.plan', { projectId: pid, force: true }, true);
+        // Commit after push: make the project a git repository first.
+        const g = (args: string[]) =>
+            require('node:child_process').execFileSync('git', args, { cwd: PROJ, stdio: 'ignore' });
+        let gitOk = true;
+        try {
+            g(['init', '-q']);
+            g(['-c', 'user.email=t@t', '-c', 'user.name=t', 'commit', '-q', '--allow-empty', '-m', 'init']);
+            g(['config', 'user.email', 't@t']);
+            g(['config', 'user.name', 't']);
+        } catch {
+            gitOk = false;
+        }
+        const pushed = await trpc(
+            'push.run',
+            {
+                projectId: pid,
+                planHash: 'hash00000003',
+                force: true,
+                confirm: 'demo',
+                commit: { message: 'feat: demo' },
+            },
+            true
+        );
+        ok(
+            'push: the reviewed plan is pushed with its hash',
+            pushed.result.pushed === 1 && calls.at(-1).planHash === 'hash00000003' && calls.at(-1).dryRun === false
+        );
+        ok(
+            'push: chunk progress is visible while pushing',
+            progressSeen[0] === JSON.stringify({ phase: 'chunk', chunk: 1, of: 2 }),
+            progressSeen[0]
+        );
+        const done = await trpc('push.state', { projectId: pid });
+        ok(
+            'push: progress clears after the push',
+            done.running === false && done.progress === null && done.push.result.pushed === 1
+        );
+        if (gitOk)
+            ok(
+                'push: commit after push',
+                pushed.commit?.ok === true && /Committed/.test(pushed.commit.message),
+                JSON.stringify(pushed.commit)
+            );
+        const after = await fetch(`${srv.url}/api/trpc/push.run`, {
+            method: 'POST',
+            headers: H,
+            body: JSON.stringify({ projectId: pid, planHash: 'hash00000003', force: true, confirm: 'demo' }),
+        });
+        ok('push: a spent plan can not be pushed again', after.status === 409);
+        const df = await trpc('push.diff', { projectId: pid, keys: ['page:home'] });
+        ok('push: the conflicts view reads the engine diff', df.entries[0].id === 'page:home');
+        // vs instance: the files against .forge/base (local reads only).
+        mkdirSync(join(PROJ, '.forge', 'base'), { recursive: true });
+        writeFileSync(join(PROJ, '.forge', 'base', 'portal.mjs'), 'export default {};\n');
+        writeFileSync(join(PROJ, '.forge', 'base', 'only-base.txt'), 'gone\n');
+        writeFileSync(join(PROJ, 'portal.mjs'), 'export default { title: 1 };\n');
+        const inst = await trpc('diffs.files', { projectId: pid, scope: 'instance' });
+        const instFile = await trpc('diffs.file', { projectId: pid, scope: 'instance', path: 'portal.mjs' });
+        ok(
+            'diff: vs instance base',
+            inst.some((f: any) => f.path === 'portal.mjs' && f.status === 'modified') &&
+                inst.some((f: any) => f.path === 'only-base.txt' && f.status === 'deleted') &&
+                !inst.some((f: any) => f.path === 'forge.workspace.json') &&
+                instFile.old === 'export default {};\n',
+            JSON.stringify(inst.map((f: any) => f.path))
+        );
+        rmSync(join(PROJ, '.forge', 'base'), { recursive: true, force: true });
+        rmSync(join(PROJ, 'portal.mjs'), { force: true });
+        const rs = await trpc('push.resolve', { projectId: pid, keys: ['page:home'], action: 'take-instance' }, true);
+        ok('push: resolve passes through', rs.action === 'take-instance');
+        rmSync(join(PROJ, '.git'), { recursive: true, force: true });
+        core.workspaceFacts = () => null;
+        delete core.workspace;
     }
 
     // No key → clear error

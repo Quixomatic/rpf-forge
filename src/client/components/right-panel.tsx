@@ -18,6 +18,7 @@ import { AgentTab } from './agent-tab';
 import { TerminalPanel } from './terminal-panel';
 import { DiffTab } from './diff-tab';
 import { FileTab } from './file-tab';
+import { PlanTab } from './plan-tab';
 import { Preview, type DevInfo } from './preview';
 
 /**
@@ -102,6 +103,8 @@ export function RightPanel({ projectId, dev, onRestart }: { projectId: string; d
                     <DiffTab projectId={projectId} />
                 ) : ui.panelTab === 'file' ? (
                     <FileTab projectId={projectId} />
+                ) : ui.panelTab === 'plan' ? (
+                    <PlanTab projectId={projectId} />
                 ) : ui.panelTab === 'files' ? (
                     <FilesTab projectId={projectId} />
                 ) : later ? (

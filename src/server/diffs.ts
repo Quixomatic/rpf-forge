@@ -1,10 +1,11 @@
 import { execFileSync } from 'node:child_process';
-import { existsSync, readFileSync, statSync, watch, type FSWatcher } from 'node:fs';
-import { join } from 'node:path';
+import { existsSync, readdirSync, readFileSync, statSync, watch, type FSWatcher } from 'node:fs';
+import { join, relative, sep } from 'node:path';
 import type { ForgeContext } from './context.ts';
 import { sha, type EditRecord } from './ledger.ts';
 import { lineStat } from './agent/file-tools.ts';
 import { gitInfo } from './project-info.ts';
+import { resolveInRoot } from './agent/sandbox.ts';
 
 /**
  * The Diff tab's scopes (design §6): what changed in a chat's latest turn, in the chat's session (since its first edit,
@@ -13,7 +14,39 @@ import { gitInfo } from './project-info.ts';
  * as such, never reverted automatically.
  */
 
-export type DiffScope = 'turn' | 'session' | 'head';
+export type DiffScope = 'turn' | 'session' | 'head' | 'instance';
+
+/** Files the workspace engine keeps local (never pushed), so they never differ from the instance base. */
+const LOCAL_ONLY = new Set(['README.md', 'forge.workspace.json', '.gitignore', '.prettierrc.json']);
+
+/** Every file under a folder (relative, forward slashes), skipping .git, .forge, node_modules and .claude. */
+function listTree(dir: string): string[] {
+    const out: string[] = [];
+    if (!existsSync(dir)) return out;
+    const walk = (d: string) => {
+        for (const name of readdirSync(d)) {
+            const full = join(d, name);
+            if (statSync(full).isDirectory()) {
+                if (name === '.forge' || name === 'node_modules' || name === '.git' || name === '.claude') continue;
+                walk(full);
+            } else out.push(relative(dir, full).split(sep).join('/'));
+        }
+    };
+    walk(dir);
+    return out;
+}
+
+/**
+ * The instance base (the workspace engine's `.forge/base/`, the files as of the last pull or push): path → text, for
+ * the "vs instance" scope. Read locally, so the scope never calls the instance. Empty when the folder has no base yet.
+ */
+function instanceBase(root: string): Map<string, string | null> {
+    const baseDir = join(root, '.forge', 'base');
+    const out = new Map<string, string | null>();
+    if (!existsSync(join(baseDir, 'portal.mjs'))) return out;
+    for (const p of listTree(baseDir)) if (!LOCAL_ONLY.has(p)) out.set(p, readCurrent(baseDir, p));
+    return out;
+}
 
 export interface ChangedFile {
     path: string;
@@ -105,6 +138,15 @@ export async function changedFiles(
     if (scope === 'head') {
         const git = await gitInfo(root);
         for (const path of Object.keys(git.changes)) push(path, gitHead(root, path), readCurrent(root, path), 'git');
+    } else if (scope === 'instance') {
+        const base = instanceBase(root);
+        if (!base.size) return [];
+        const paths = new Set([...base.keys(), ...listTree(root).filter((p) => !LOCAL_ONLY.has(p))]);
+        for (const path of paths) {
+            const cur = readCurrent(root, path);
+            const curHash = cur === null ? null : sha(cur);
+            push(path, base.get(path) ?? null, cur, written.get(path) === curHash ? 'agent' : 'outside');
+        }
     } else {
         const recs = all.filter((r) => r.chatId === chatId);
         for (const [path, base] of bases(ctx, projectId, recs, scope, turnId)) {
@@ -127,8 +169,16 @@ export function fileDiff(
 ) {
     const project = ctx.store.project(projectId);
     if (!project) throw new Error('Unknown project');
+    // The path comes from the browser: keep it inside the project (and so inside .forge/base for the instance scope).
+    resolveInRoot(project.path, path);
     const cur = readCurrent(project.path, path);
     if (scope === 'head') return { path, old: gitHead(project.path, path) ?? '', new: cur ?? '' };
+    if (scope === 'instance')
+        return {
+            path,
+            old: (!LOCAL_ONLY.has(path) && readCurrent(join(project.path, '.forge', 'base'), path)) || '',
+            new: cur ?? '',
+        };
     const recs = ctx.ledger.all(projectId).filter((r) => r.chatId === chatId);
     const base = bases(ctx, projectId, recs, scope, turnId).get(path);
     return { path, old: base ?? '', new: cur ?? '' };

@@ -20,11 +20,13 @@ export interface UiState {
     /** The terminal session shown in the drawer and the Terminal tab. */
     activeTerminal: string;
     /** The Diff tab's scope, layout and selected file. */
-    diffScope: 'turn' | 'session' | 'head';
+    diffScope: 'turn' | 'session' | 'head' | 'instance';
     diffSplit: boolean;
     diffPath: string;
     /** The file open in the File tab. */
     openFile: string;
+    /** The push dialog is open (it re-plans every time it opens). */
+    pushOpen: boolean;
     theme: Theme;
     /** The sidebar's view: chats by recency (cards) or grouped under their projects. */
     sidebarView: 'recent' | 'projects';
@@ -43,6 +45,7 @@ const DEFAULTS: UiState = {
     diffSplit: false,
     diffPath: '',
     openFile: '',
+    pushOpen: false,
     theme: 'system',
     sidebarView: 'projects',
 };
@@ -52,7 +55,12 @@ const KEY = 'forge.ui';
 function load(): UiState {
     try {
         const v = JSON.parse(localStorage.getItem(KEY) || '{}');
-        return { ...DEFAULTS, ...v, theme: (localStorage.getItem('forge.theme') as Theme) || DEFAULTS.theme };
+        return {
+            ...DEFAULTS,
+            ...v,
+            pushOpen: false,
+            theme: (localStorage.getItem('forge.theme') as Theme) || DEFAULTS.theme,
+        };
     } catch {
         return DEFAULTS;
     }

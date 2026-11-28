@@ -16,6 +16,21 @@ import { dirname } from 'node:path';
  */
 
 const t = initTRPC.context<ForgeContext>().create();
+
+/** Runs an engine call, turning its errors (no profile, stale plan, refusals) into readable tRPC errors. */
+async function wrap<T>(fn: () => Promise<T>): Promise<T> {
+    try {
+        return await fn();
+    } catch (e: any) {
+        const code =
+            e?.code === 'stale' || e?.code === 'running'
+                ? 'CONFLICT'
+                : e?.code === 'confirm'
+                  ? 'BAD_REQUEST'
+                  : 'PRECONDITION_FAILED';
+        throw new TRPCError({ code, message: String(e?.message || e) });
+    }
+}
 const proc = t.procedure;
 
 /** The connection as the browser may see it: no key, only whether one is set and its last four characters. */
@@ -383,7 +398,7 @@ export const router = t.router({
                 z.object({
                     projectId: z.string(),
                     chatId: z.string().default(''),
-                    scope: z.enum(['turn', 'session', 'head']),
+                    scope: z.enum(['turn', 'session', 'head', 'instance']),
                     turnId: z.string().optional(),
                 })
             )
@@ -393,7 +408,7 @@ export const router = t.router({
                 z.object({
                     projectId: z.string(),
                     chatId: z.string().default(''),
-                    scope: z.enum(['turn', 'session', 'head']),
+                    scope: z.enum(['turn', 'session', 'head', 'instance']),
                     path: z.string(),
                     turnId: z.string().optional(),
                 })
@@ -433,6 +448,58 @@ export const router = t.router({
                 ctx.ledger.record(p.id, { chatId: input.chatId, turnId: '', path: rel, kind: 'undo' }, cur, next);
                 ctx.bus.emit({ type: 'files', projectId: p.id });
             }),
+    }),
+
+    /**
+     * Pushes (design §3.6): status and check for the Push plan tab; the dialog's dry run and the real push of exactly
+     * the reviewed planHash; resolve. Errors carry the engine's message (no profile, refused, stale plan).
+     */
+    push: t.router({
+        state: proc
+            .input(z.object({ projectId: z.string() }))
+            .query(({ ctx, input }) => ctx.push.state(input.projectId)),
+        status: proc
+            .input(z.object({ projectId: z.string() }))
+            .mutation(({ ctx, input }) => wrap(() => ctx.push.status(input.projectId))),
+        check: proc
+            .input(z.object({ projectId: z.string() }))
+            .mutation(({ ctx, input }) => wrap(() => ctx.push.check(input.projectId))),
+        plan: proc
+            .input(z.object({ projectId: z.string(), force: z.boolean().default(false) }))
+            .mutation(({ ctx, input }) => wrap(() => ctx.push.plan(input.projectId, input.force))),
+        run: proc
+            .input(
+                z.object({
+                    projectId: z.string(),
+                    planHash: z.string().min(8).max(64),
+                    force: z.boolean().default(false),
+                    confirm: z.string().optional(),
+                    commit: z.object({ message: z.string().min(1).max(500) }).optional(),
+                })
+            )
+            .mutation(({ ctx, input }) =>
+                wrap(() =>
+                    ctx.push.run(input.projectId, {
+                        planHash: input.planHash,
+                        force: input.force,
+                        confirm: input.confirm,
+                        commit: input.commit,
+                    })
+                )
+            ),
+        /** Base / local / instance diffs of entries (the conflicts view; read only). */
+        diff: proc
+            .input(z.object({ projectId: z.string(), keys: z.array(z.string()).min(1).max(50) }))
+            .query(({ ctx, input }) => wrap(() => ctx.push.diff(input.projectId, input.keys))),
+        resolve: proc
+            .input(
+                z.object({
+                    projectId: z.string(),
+                    keys: z.array(z.string()).min(1).max(200),
+                    action: z.enum(['take-instance', 'take-local', 'merge']),
+                })
+            )
+            .mutation(({ ctx, input }) => wrap(() => ctx.push.resolve(input.projectId, input.keys, input.action))),
     }),
 
     /** The project tree, one folder level per call, with git badges. */

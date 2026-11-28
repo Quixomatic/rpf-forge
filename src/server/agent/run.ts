@@ -1,4 +1,5 @@
-import { convertToModelMessages, isStepCount, streamText, type ToolSet } from 'ai';
+import { convertToModelMessages, isStepCount, streamText, tool, type ToolSet } from 'ai';
+import { z } from 'zod';
 import type { ForgeContext } from '../context.ts';
 import { scrubSecrets, type ModelSelection } from '../settings.ts';
 import { titleFrom, type ChatRecord, type ForgeMessageMeta, type ForgeUIMessage } from '../store.ts';
@@ -157,6 +158,21 @@ export async function runChat(ctx: ForgeContext, body: ChatRequest): Promise<Res
         ask: askTool,
         shell: shellTool(ctx, project.id),
     };
+    // Development only (replay model + the scripted workspace engine): a dry-run-only workspace_push with the MCP
+    // wrapper's result shape, so the push plan card can be shown and tested without an instance.
+    if (
+        conn.kind === 'mock' &&
+        !tools.workspace_push &&
+        ctx.core.workspace &&
+        process.env.FORGE_DEV_MOCK_PUSH === '1'
+    ) {
+        const engine = ctx.core.workspace;
+        tools.workspace_push = tool({
+            description: 'Dry-run a push of the workspace (development engine).',
+            inputSchema: z.object({ dryRun: z.literal(true).default(true) }),
+            execute: async () => ({ result: await engine.push(project.path, { dryRun: true }) }),
+        });
+    }
     const hosts = (facts?.instances || []).map((u) => {
         try {
             return new URL(u).hostname;

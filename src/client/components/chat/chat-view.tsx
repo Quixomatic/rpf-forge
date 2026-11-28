@@ -283,13 +283,18 @@ export function ChatHeader({
                 <WorkspaceBar projectId={projectId} />
             </div>
             <div className="flex shrink-0 items-center gap-1">
-                <Tip label="Check the workspace (F4)">
-                    <Button variant="ghost" size="icon-sm" disabled aria-label="Check">
+                <Tip label="Check the workspace (Push plan tab)">
+                    <Button
+                        variant="ghost"
+                        size="icon-sm"
+                        aria-label="Check"
+                        onClick={() => setUi({ panelOpen: true, panelTab: 'plan' })}
+                    >
                         <CircleCheckIcon />
                     </Button>
                 </Tip>
-                <Tip label="Plan a push (F4)">
-                    <Button variant="ghost" size="icon-sm" disabled aria-label="Push">
+                <Tip label="Push to the instance (review the plan first)">
+                    <Button variant="ghost" size="icon-sm" aria-label="Push" onClick={() => setUi({ pushOpen: true })}>
                         <UploadIcon />
                     </Button>
                 </Tip>

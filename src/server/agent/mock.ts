@@ -70,6 +70,14 @@ export function nextStep(prompt: LanguageModelV4Prompt, toolNames: string[] = []
         const o = done[0]!.output;
         return { text: o?.denied ? 'The command was not run.' : `Exit code ${o?.exitCode ?? '?'}.` };
     }
+    if (/^plan a push$/i.test(user)) {
+        if (done.length === 0)
+            return {
+                text: 'I’ll dry-run the push so you can review it.',
+                calls: [{ name: 'workspace_push', input: { dryRun: true } }],
+            };
+        return { text: 'The plan is ready: review it in the push dialog. Only you can push.' };
+    }
     if (/^ask me$/i.test(user)) {
         if (done.length === 0)
             return {

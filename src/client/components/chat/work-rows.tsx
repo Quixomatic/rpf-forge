@@ -279,6 +279,80 @@ function CommandOutput({ part }: { part: ToolPart }) {
     );
 }
 
+/**
+ * The agent's push plan (design §3.5): a card with the plan's counts and hash, and "Review and push…", which opens the
+ * push dialog. The dialog runs its own dry run: what the agent planned is a hint, the dialog's plan is what's pushed.
+ * The card's frame follows the reference UI's proposed-plan card (rounded-2xl, border/80, card/70).
+ */
+export function PlanCard({ part }: { part: ToolPart }) {
+    const r = part.output?.result || {};
+    if (part.output?.refused || part.output?.error) return null;
+    const chunks: any[] = r.chunks || [];
+    const n = (k: string) => chunks.reduce((a, c) => a + (Array.isArray(c[k]) ? c[k].length : 0), 0);
+    const compiles = chunks.reduce((a, c) => a + (c.compile?.components?.length || 0), 0);
+    const reprocess = chunks.some((c) => c.compile?.finalize?.reprocess);
+    const counts = [
+        n('creates') && `${n('creates')} create${n('creates') === 1 ? '' : 's'}`,
+        n('updates') && `${n('updates')} update${n('updates') === 1 ? '' : 's'}`,
+        n('deactivates') && `${n('deactivates')} deactivation${n('deactivates') === 1 ? '' : 's'}`,
+        n('deletes') && `${n('deletes')} file deletion${n('deletes') === 1 ? '' : 's'}`,
+        compiles && `${compiles} compile${compiles === 1 ? '' : 's'}`,
+        reprocess && '1 reprocess',
+    ].filter(Boolean);
+    const records = chunks.flatMap((c) => [...(c.creates || []), ...(c.updates || [])]).map((x: any) => x.display);
+    const warnings = [...new Set(chunks.flatMap((c) => c.warnings || []))] as string[];
+    return (
+        <div
+            onClick={(e) => e.stopPropagation()}
+            className="ms-7 mt-1 mb-2 cursor-auto rounded-2xl border border-border/80 bg-card/70 p-4 text-sm"
+        >
+            <div className="flex min-w-0 items-center gap-2">
+                <span className="inline-flex h-[18px] shrink-0 items-center gap-1 rounded-sm bg-foreground/8 px-1.5 text-xs font-medium whitespace-nowrap">
+                    <UploadIcon className="size-3" /> Push plan
+                </span>
+                <span className="truncate font-medium">
+                    {[r.portal?.slug, r.app].filter(Boolean).join(' · ') || 'Workspace'}
+                    {r.updateSet ? ` · ${r.updateSet}` : ''}
+                </span>
+                {r.planHash && (
+                    <span className="ms-auto shrink-0 font-mono text-xs text-muted-foreground">{r.planHash}</span>
+                )}
+            </div>
+            <div className="mt-2 text-xs text-muted-foreground">
+                {r.refused
+                    ? `Refused: ${r.reason}`
+                    : r.nothingToPush
+                      ? 'Nothing to push: the instance has everything.'
+                      : counts.join(' · ') || 'Planned changes'}
+            </div>
+            {records.length > 0 && (
+                <div className="mt-1 truncate font-mono text-xs text-foreground/80">
+                    {records.slice(0, 4).join(', ')}
+                    {records.length > 4 ? ` +${records.length - 4}` : ''}
+                </div>
+            )}
+            {warnings.slice(0, 2).map((w) => (
+                <div key={w} className="mt-1 truncate text-xs text-warning-foreground">
+                    ⚠ {w}
+                </div>
+            ))}
+            {!r.nothingToPush && !r.refused && (
+                <div className="mt-3 flex items-center gap-1.5 text-xs">
+                    <ShieldIcon className="size-3.5 text-warning-foreground" />
+                    <span className="text-warning-foreground">Waiting for your review</span>
+                    <span className="text-icon-muted">·</span>
+                    <button
+                        className="font-medium text-foreground underline-offset-4 hover:underline"
+                        onClick={() => setUi({ pushOpen: true })}
+                    >
+                        Review and push…
+                    </button>
+                </div>
+            )}
+        </div>
+    );
+}
+
 /** Screenshot thumbnails of a tool result (blob ids served by the Forge server). */
 function Shots({ ids }: { ids: string[] }) {
     const { projectId } = React.useContext(ChatContext);
@@ -653,6 +727,7 @@ export function ToolRow({
                 </div>
             )}
             {toolName(part) === 'shell' && (open || part.state === 'input-available') && <CommandOutput part={part} />}
+            {toolName(part) === 'workspace_push' && part.state === 'output-available' && <PlanCard part={part} />}
             {Array.isArray(part.output?.screenshots) && part.output.screenshots.length > 0 && (
                 <Shots ids={part.output.screenshots} />
             )}

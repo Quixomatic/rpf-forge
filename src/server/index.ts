@@ -13,6 +13,8 @@ import { WriteGate } from './agent/write-gate.ts';
 import { PtyManager } from './pty.ts';
 import { Ledger } from './ledger.ts';
 import { FileWatchers } from './diffs.ts';
+import { PushManager } from './push.ts';
+import { mockWorkspaceEngine } from './mock-engine.ts';
 import { WebSocketServer } from 'ws';
 import { CSRF_COOKIE, RUN_COOKIE, cookie, safeEqual } from './security.ts';
 import { newKeys, type Keys } from './security.ts';
@@ -76,6 +78,7 @@ export async function startForge(o: ForgeOptions): Promise<ForgeServer> {
         ptys: null as unknown as PtyManager,
         ledger: new Ledger(o.core.home),
         watch: null as unknown as FileWatchers,
+        push: null as unknown as PushManager,
         origin: () => `http://127.0.0.1:${bound}`,
     };
     ctx.dev = new DevManager(ctx);
@@ -84,6 +87,10 @@ export async function startForge(o: ForgeOptions): Promise<ForgeServer> {
     ctx.writes = new WriteGate(ctx);
     ctx.ptys = new PtyManager(ctx);
     ctx.watch = new FileWatchers(ctx);
+    ctx.push = new PushManager(ctx);
+    // The replay workspace engine (development only): the push UI without an instance.
+    if (o.devMock && process.env.FORGE_DEV_MOCK_PUSH === '1')
+        ctx.core = { ...ctx.core, workspace: mockWorkspaceEngine() };
     let projectId: string | undefined;
     if (o.open) projectId = ctx.store.openProject(o.open).id;
 

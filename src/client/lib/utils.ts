@@ -26,6 +26,12 @@ export function relTime(iso: string | undefined, now = Date.now()): string {
     return new Date(iso).toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
 }
 
+/** "just now", "5m ago", "Nov 21" in a sentence (relTime with its suffix). */
+export function ago(iso: string | undefined, now = Date.now()): string {
+    const r = relTime(iso, now);
+    return r === 'now' ? 'just now' : /\d[mhd]$/.test(r) ? `${r} ago` : r;
+}
+
 /** Clock time for a row's trailing timestamp ("14:05"). */
 export function clock(iso: string | undefined): string {
     if (!iso) return '';

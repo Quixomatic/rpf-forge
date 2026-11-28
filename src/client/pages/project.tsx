@@ -7,6 +7,7 @@ import { Composer, type ModelChoice } from '@/components/chat/composer';
 import { RightPanel } from '@/components/right-panel';
 import { useDevServer } from '@/components/workspace-bar';
 import { TerminalDrawer } from '@/components/terminal-panel';
+import { PushDialog } from '@/components/push-dialog';
 
 /**
  * A project's workspace screen: the chat (or the new-chat draft hero) and the right panel.
@@ -31,6 +32,7 @@ export function ProjectPage({ projectId, chatId }: { projectId: string; chatId?:
                 <TerminalDrawer projectId={projectId} />
             </div>
             {ui.panelOpen && <RightPanel projectId={projectId} dev={dev.status} onRestart={dev.restart} />}
+            <PushDialog projectId={projectId} />
         </div>
     );
 }

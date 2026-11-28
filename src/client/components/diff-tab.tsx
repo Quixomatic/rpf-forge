@@ -14,7 +14,7 @@ import { Tip } from './ui/primitives';
 const DiffView = React.lazy(() => import('./diff-view'));
 
 /**
- * The Diff tab (design §6): a scope switcher (this turn · session · git HEAD), unified / split, the changed files (agent
+ * The Diff tab (design §6): a scope switcher (this turn · session · instance base · git HEAD), unified / split, the changed files (agent
  * edits ✎, outside edits ✋, new / deleted) with Accept and Revert in the session scope, and the selected file's diff.
  * Diffs are read-only; Edit opens the file in a file tab.
  */
@@ -35,6 +35,7 @@ export function DiffTab({ projectId }: { projectId: string }) {
     const scopes: { id: typeof scope; label: string }[] = [
         { id: 'turn', label: 'This turn' },
         { id: 'session', label: 'Session' },
+        { id: 'instance', label: 'vs instance' },
         { id: 'head', label: 'vs git HEAD' },
     ];
     return (
@@ -82,9 +83,11 @@ export function DiffTab({ projectId }: { projectId: string }) {
                 <Empty icon={FileDiffIcon} title="No changes">
                     {scope === 'head'
                         ? 'Nothing differs from git HEAD (or this folder isn’t a git repository).'
-                        : chatId
-                          ? 'The agent’s edits in this chat show here, with undo.'
-                          : 'Open a chat to see its changes.'}
+                        : scope === 'instance'
+                          ? 'The files match the instance base (the last pull or push), or this folder has no base yet.'
+                          : chatId
+                            ? 'The agent’s edits in this chat show here, with undo.'
+                            : 'Open a chat to see its changes.'}
                 </Empty>
             ) : (
                 <>

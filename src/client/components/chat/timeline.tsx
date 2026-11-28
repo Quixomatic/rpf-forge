@@ -6,6 +6,7 @@ import { Markdown } from './markdown';
 import {
     AskCard,
     ChatContext,
+    PlanCard,
     ThinkingRow,
     ToolGroup,
     ToolRow,
@@ -194,6 +195,9 @@ function AssistantMessage({
     );
     // Fold only a finished turn that did some work and ended with text (nothing waiting on the user).
     const foldable = !streaming && !pending && lastText >= 0 && list.some((b, i) => i !== lastText);
+    const planPart = [...(m.parts as any[])]
+        .reverse()
+        .find((p) => p.type === 'tool-workspace_push' && p.state === 'output-available') as ToolPart | undefined;
     const createdAt = m.metadata?.createdAt;
     const finishedAt = m.metadata?.finishedAt;
     const label =
@@ -241,6 +245,8 @@ function AssistantMessage({
             <div className="pt-2">
                 {open && list.filter((_, i) => i !== lastText).map(render)}
                 {render(list[lastText]!)}
+                {/* A push plan stays in view under a folded turn (as the reference UI's proposed-plan card does). */}
+                {!open && planPart && <PlanCard part={planPart} />}
             </div>
         </div>
     );

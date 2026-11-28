@@ -13,6 +13,7 @@ export type ForgeEvent =
     | { type: 'settings' }
     | { type: 'terminals'; projectId: string }
     | { type: 'files'; projectId: string }
+    | { type: 'push'; projectId: string; state: 'planned' | 'pushing' | 'done' }
     | { type: 'agent'; projectId: string; running: boolean; headless?: boolean }
     | {
           type: 'browserWrite';
@@ -51,6 +52,16 @@ export class EventBus {
         this.backlog.push(s);
         if (this.backlog.length > 500) this.backlog.shift();
         this.emitter.emit('event', s);
+    }
+
+    /**
+     * Calls `fn` for every event published from now on (server-side reactions, e.g. a push plan going stale when files
+     * change). Returns the unsubscribe function.
+     */
+    on(fn: (event: ForgeEvent) => void): () => void {
+        const h = (s: Stamped) => fn(s.event);
+        this.emitter.on('event', h);
+        return () => this.emitter.off('event', h);
     }
 
     /**
