@@ -492,7 +492,6 @@ export async function modelRequest(
 ): Promise<ModelRequest> {
     const facts = ctx.core.workspaceFacts(project.path);
     const safety = chat.safety || { remoteWrites: false, browserWrites: false };
-    const mcp = await ctx.mcp.tools(project.id, safety, chat.id);
     // Cleared tool outputs and loaded tools carry over between turns, so the request prefix stays stable.
     const cleared = new Set(chat.context?.cleared || []);
     const loaded = new Set(chat.context?.tools || []);
@@ -500,6 +499,10 @@ export async function modelRequest(
     const turnId = [...chat.messages].reverse().find((m) => m.role === 'user')?.id || '';
     const onWrite = (rel: string, before: string | null, after: string | null) =>
         ctx.ledger.record(project.id, { chatId: chat.id, turnId, path: rel, kind: 'agent' }, before, after).editId;
+    // rpf's local creates (scaffold_component) land in the same ledger as creations.
+    const mcp = await ctx.mcp.tools(project.id, safety, chat.id, (rel, text) => {
+        onWrite(rel, null, text);
+    });
     // The current content hash of a project file (for "unchanged since your last read").
     const fileHash = (rel: string) => {
         try {
@@ -549,8 +552,11 @@ export async function modelRequest(
     const activeTools = () => Object.keys(tools).filter((n) => CORE_TOOLS.has(n) || loaded.has(n));
 
     const summary = chat.compactions?.filter((x) => x.source !== 'claude').at(-1)?.summary;
+    // Layer 2 (rpf's orientation): cached by rpf per workspace, so it is byte-identical across runs unless the
+    // instance or the catalog changed.
+    const orientation = ctx.core.orientation ? await ctx.core.orientation(project.path).catch(() => '') : '';
     const systemText =
-        systemPrompt(project.path, facts, ctx.core.agentGuide(), { deferred }) +
+        systemPrompt(project.path, facts, ctx.core.agentGuide(), { deferred, orientation }) +
         (mcp.error ? `\n\nInstance tools are unavailable in this run (${mcp.error}). Work with the files only.` : '') +
         // Layer 5 (design §4): the summary of compacted turns, last so the stable layers above stay cacheable.
         (summary ? `\n\n# Summary of earlier turns (compacted)\n\n${summary}` : '');

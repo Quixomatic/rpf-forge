@@ -10,7 +10,7 @@ import { resolveInRoot } from '../agent/sandbox.ts';
 import { systemPrompt } from '../agent/prompt.ts';
 import { recordUsage } from '../usage.ts';
 import { CLAUDE_TOOLS, DISALLOWED_TOOLS, RPF_SERVER, WRITE_TOOLS, makeGate, uiTool } from './gate.ts';
-import { rpfEnv } from '../agent/mcp.ts';
+import { LOCAL_CREATE_TOOLS, recordCreated, rpfEnv } from '../agent/mcp.ts';
 import { compileEffort } from './model-catalog.ts';
 import { expandSkillsForClaude, listSkills } from '../skills.ts';
 import type { ChatSession } from './provider.ts';
@@ -110,6 +110,16 @@ function toolOutput(name: string, input: Record<string, unknown>, text: string, 
  * @param p the work
  * @param fallback what to use when it takes too long
  */
+/**
+ * Whether an SDK tool name is one of rpf's local-create tools (mcp__rpf__scaffold_component).
+ * @param sdkName the tool name as Claude Code reports it
+ * @returns true for a local create
+ */
+function localCreate(sdkName: string): boolean {
+    const prefix = `mcp__${RPF_SERVER}__`;
+    return sdkName.startsWith(prefix) && LOCAL_CREATE_TOOLS.has(sdkName.slice(prefix.length));
+}
+
 async function withTimeout<T>(p: Promise<T>, ms: number, fallback: T): Promise<T> {
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
@@ -191,6 +201,14 @@ export function runClaudeTurn(
         // rpf's tools as Forge classifies them (the same CLI entry Claude Code starts below lists the same tools).
         const defs = await withTimeout(ctx.mcp.definitions(project.id), 20_000, null);
         const info = new Map((defs || []).map((d) => [d.name, d]));
+        // Layer 2 of the append (rpf's orientation): built once per session, so the cached prefix stays fixed.
+        const orientation = ctx.core.orientation
+            ? await withTimeout(
+                  ctx.core.orientation(project.path).catch(() => ''),
+                  20_000,
+                  ''
+              )
+            : '';
         // rpf tools that don't apply in this chat are left out of Claude's list rather than refused after the call.
         const hidden = (defs || [])
             .filter((d) => d.effect === 'never' || (d.effect === 'remote-write' && !safety.remoteWrites))
@@ -237,7 +255,7 @@ export function runClaudeTurn(
                 type: 'preset',
                 preset: 'claude_code',
                 // Fixed for the session (part of Claude Code's cached prefix): no per-turn text goes in.
-                append: systemPrompt(project.path, facts, ctx.core.agentGuide(), { claude: true }),
+                append: systemPrompt(project.path, facts, ctx.core.agentGuide(), { claude: true, orientation }),
             },
             tools: CLAUDE_TOOLS,
             settingSources: [],
@@ -315,6 +333,20 @@ export function runClaudeTurn(
         (cs: ChatSession): HookCallback =>
         async (input: any, toolUseID) => {
             const id = toolUseID || input.tool_use_id || '';
+            // rpf's local creates (scaffold_component): the files it reports go into the ledger as creations.
+            if (input.hook_event_name === 'PostToolUse' && localCreate(String(input.tool_name || ''))) {
+                const resp = input.tool_response;
+                const r = Array.isArray(resp)
+                    ? { content: resp }
+                    : typeof resp === 'string'
+                      ? { content: [{ type: 'text', text: resp }] }
+                      : resp;
+                recordCreated(project.path, r, (rel, text) => {
+                    ctx.ledger.record(project.id, { chatId: chat.id, turnId, path: rel, kind: 'agent' }, null, text);
+                });
+                ctx.bus.emit({ type: 'files', projectId: project.id });
+                return {};
+            }
             const b = before.get(id);
             if (input.hook_event_name !== 'PostToolUse' || !b) return {};
             before.delete(id);

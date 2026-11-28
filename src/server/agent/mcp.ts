@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { isAbsolute, join, relative } from 'node:path';
 import { jsonSchema, tool, type ToolSet } from 'ai';
 import { createMCPClient } from '@ai-sdk/mcp';
 import { StdioMCPTransport } from '@ai-sdk/mcp/mcp-stdio';
@@ -17,7 +17,13 @@ import { projectDir } from '../paths.ts';
  */
 
 /** Effect classes (§5.2) as they apply to MCP tools. */
-export type McpEffect = 'read' | 'workspace-write' | 'remote-write' | 'push' | 'never';
+export type McpEffect = 'read' | 'local-write' | 'workspace-write' | 'remote-write' | 'push' | 'never';
+
+/**
+ * rpf tools that only create new local files in the project (never overwrite, never reach the instance), like Forge's
+ * own write_file: allowed without a click, and their files go into the edit ledger.
+ */
+export const LOCAL_CREATE_TOOLS = new Set(['scaffold_component']);
 
 /**
  * The effect class of an MCP tool.
@@ -29,6 +35,7 @@ export function classifyMcpTool(name: string, readOnly: boolean): McpEffect {
     if (name === 'workspace_push') return 'push';
     // The agent browser is read-only (rpf refuses its instance writes), so driving it is a read.
     if (name.startsWith('dev_')) return 'read';
+    if (LOCAL_CREATE_TOOLS.has(name)) return 'local-write';
     // workspace_pull / resolve / rename rewrite local files from the instance or change the manifest.
     if (name.startsWith('workspace_')) return readOnly ? 'read' : 'workspace-write';
     return readOnly ? 'read' : 'remote-write';
@@ -114,6 +121,30 @@ export function digestDev(result: any): any {
     return out;
 }
 
+/**
+ * Hands the files a local-create tool reported (`files`: paths relative to the project) to the edit ledger as
+ * creations, so undo and the diff views cover them like write_file's.
+ * @param root the project folder
+ * @param r the MCP result
+ * @param onCreate records one created file
+ */
+export function recordCreated(root: string, r: any, onCreate: (rel: string, text: string) => void): void {
+    let json: any;
+    try {
+        json = JSON.parse(String(r?.content?.[0]?.text || ''));
+    } catch {
+        return;
+    }
+    for (const rel of Array.isArray(json?.files) ? json.files : []) {
+        if (typeof rel !== 'string') continue;
+        const abs = join(root, ...rel.split('/'));
+        // Only files inside the project (the tool's paths are relative; anything else is ignored).
+        const back = relative(root, abs);
+        if (!back || back.startsWith('..') || isAbsolute(back) || !existsSync(abs)) continue;
+        onCreate(rel, readFileSync(abs, 'utf8'));
+    }
+}
+
 /** The longest text result handed to the model (F5 replaces this with stored full output + head/tail digest). */
 const MAX_TEXT = 24_000;
 
@@ -188,7 +219,12 @@ export class McpManager {
      * @param safety the chat's switches (remote write tools appear only with remoteWrites)
      * @returns the tools, or an error text explaining why none are available (no profile, start failure)
      */
-    async tools(projectId: string, safety: Safety, chatId = ''): Promise<{ tools: ToolSet; error?: string }> {
+    async tools(
+        projectId: string,
+        safety: Safety,
+        chatId = '',
+        onCreate?: (rel: string, text: string) => void
+    ): Promise<{ tools: ToolSet; error?: string }> {
         const project = this.ctx.store.project(projectId);
         if (!project) return { tools: {}, error: 'Unknown project' };
         let e: Entry;
@@ -231,6 +267,7 @@ export class McpManager {
                         args.dryRun = true;
                     }
                     const r: any = await e.client.callTool({ name: d.name, arguments: args });
+                    if (effect === 'local-write' && onCreate && !r?.isError) recordCreated(project.path, r, onCreate);
                     // The agent browser may have moved: the Preview's "Open <route>" chip follows it.
                     if (d.name.startsWith('dev_')) this.ctx.bus.emit({ type: 'agent', projectId, running: true });
                     return this.convert(projectId, r);

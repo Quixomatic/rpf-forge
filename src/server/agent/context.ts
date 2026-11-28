@@ -498,6 +498,9 @@ export const CORE_TOOLS = new Set([
     'describe_component',
     'read_component_source',
     'lookup_api',
+    // rpf: new components (every file their kind needs) and the component stage
+    'scaffold_component',
+    'dev_stage',
     // rpf: the portal and the agent browser
     'get_portal',
     'get_page',

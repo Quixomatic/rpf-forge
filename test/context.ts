@@ -4,13 +4,14 @@
  *
  *   bun run test/context.ts
  */
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { tool } from 'ai';
 import { z } from 'zod';
 import { Ledger, sha } from '../src/server/ledger.ts';
 import {
+    CORE_TOOLS,
     NO_VISION_NOTE,
     TRIM_CHARS,
     applyCleared,
@@ -32,7 +33,7 @@ import {
 import { costOf, recordUsage, readAllUsage, totals, usageReport } from '../src/server/usage.ts';
 import { overlaps } from '../src/server/diffs.ts';
 import { grepForModel, readForModel } from '../src/server/agent/file-tools.ts';
-import { digestDev } from '../src/server/agent/mcp.ts';
+import { classifyMcpTool, digestDev, recordCreated } from '../src/server/agent/mcp.ts';
 import { systemPrompt } from '../src/server/agent/prompt.ts';
 import { effectiveModel } from '../src/server/agent/providers.ts';
 import { agentPlace } from '../src/client/components/preview.tsx';
@@ -419,6 +420,90 @@ try {
             'prompt: byte-identical between calls (cacheable)',
             systemPrompt('/p', null, guide, { deferred }) === systemPrompt('/p', null, guide, { deferred })
         );
+
+        // Layer 2 is rpf's orientation when Forge has one (forge-core orient, the same text as `rpf orient`).
+        const orientation =
+            '# React Portal orientation (rpf 0.3.2)\n\n## Component anatomy\n\n- serverMode (file) vs server_mode (record)\n\n## Reading list\n\n- concepts/layouts';
+        const facts = { portal: 'hr', scope: 'x_acme_hr', instances: ['https://dev1.example.com'] } as any;
+        const so = systemPrompt('/p', facts, guide, { deferred, orientation });
+        const layers = so.split('\n\n---\n\n');
+        ok(
+            'prompt: the orientation is layer 2, after the rules, replacing the short guide',
+            layers[1]!.startsWith('# React Portal orientation') && !/# React Portal in Forge/.test(so)
+        );
+        ok(
+            'prompt: the anatomy card reaches the agent through the orientation (BYOK and Claude)',
+            /server_mode/.test(so) &&
+                /server_mode/.test(systemPrompt('/p', facts, guide, { claude: true, orientation }))
+        );
+        ok(
+            'prompt: Forge’s loop follows the orientation',
+            /# Working in Forge/.test(layers[1]!) && /dev_stage/.test(layers[1]!)
+        );
+        ok(
+            'prompt: the project layer drops what the orientation already says',
+            /Instances: https:\/\/dev1/.test(layers[2]!) && !/App scope:/.test(layers[2]!)
+        );
+        ok(
+            'prompt: without an orientation the short guide and hard rules stand in',
+            /# React Portal in Forge/.test(sp) && /## Hard rules/.test(sp)
+        );
+        ok(
+            'prompt: new components from scaffold_component; component workspaces preview on the stage before the summary',
+            /scaffold_component/.test(sp) &&
+                /dev_stage/.test(sp) &&
+                /route "stage"/.test(sp) &&
+                /before you write the summary/.test(sp)
+        );
+        ok(
+            'prompt: with an orientation, byte-identical between calls (cacheable)',
+            so === systemPrompt('/p', facts, guide, { deferred, orientation })
+        );
+        ok(
+            'prompt: Claude turns name the preloaded rpf tools (dev_stage, scaffold_component)',
+            /dev_stage, read_doc, scaffold_component and workspace_check are loaded/.test(
+                systemPrompt('/p', null, guide, { claude: true })
+            )
+        );
+
+        // scaffold_component: a local create (no click, like write_file), its files recorded in the ledger.
+        ok(
+            'effects: scaffold_component is a local write; dev_stage a read; workspace tools unchanged',
+            classifyMcpTool('scaffold_component', false) === 'local-write' &&
+                classifyMcpTool('dev_stage', false) === 'read' &&
+                classifyMcpTool('workspace_resolve', false) === 'workspace-write' &&
+                classifyMcpTool('create_component', false) === 'remote-write'
+        );
+        ok(
+            'core tools: scaffold_component and dev_stage are sent up front',
+            CORE_TOOLS.has('scaffold_component') && CORE_TOOLS.has('dev_stage')
+        );
+        const proj = mkdtempSync(join(tmpdir(), 'forge-created-'));
+        mkdirSync(join(proj, 'components', '@x', 'w'), { recursive: true });
+        writeFileSync(join(proj, 'components', '@x', 'w', 'main.tsx'), 'export default 1;\n');
+        const created: [string, string][] = [];
+        recordCreated(
+            proj,
+            {
+                content: [
+                    {
+                        type: 'text',
+                        text: JSON.stringify({
+                            files: ['components/@x/w/main.tsx', 'components/@x/w/gone.js', '../outside'],
+                        }),
+                    },
+                ],
+            },
+            (rel, text) => created.push([rel, text])
+        );
+        ok(
+            'ledger: created files reported by scaffold_component are recorded (missing and outside paths skipped)',
+            created.length === 1 &&
+                created[0]![0] === 'components/@x/w/main.tsx' &&
+                created[0]![1] === 'export default 1;\n',
+            JSON.stringify(created)
+        );
+        rmSync(proj, { recursive: true, force: true });
     }
     // The Preview's follow chip: the agent's page on the same dev server, as a route label.
     {

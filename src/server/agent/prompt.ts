@@ -5,8 +5,10 @@ import type { DeferredTool } from './context.ts';
 
 /**
  * The system prompt, in a stable layer order so provider prompt caches keep hitting (design §4): (1) Forge's agent
- * rules, (2) React Portal in Forge (with the hard rules from the bundled skill), (3) project facts, (4) the project's
- * own AGENTS.md / CLAUDE.md, then the deferred tool list (BYOK runs) and (5) the compaction summary. Nothing volatile
+ * rules, (2) rpf's orientation (hard rules, workspace, instance, the component anatomy card, examples, catalog
+ * summary, reading list) plus Forge's loop, or the short guide with the skill's hard rules when no orientation is
+ * available, (3) project facts, (4) the project's own AGENTS.md / CLAUDE.md, then the deferred tool list (BYOK runs)
+ * and (5) the compaction summary. Nothing volatile
  * (times, ids) goes in, so the prefix stays byte-identical. Claude subscription turns append the same layers to
  * Claude Code's own prompt.
  */
@@ -18,7 +20,8 @@ How you work:
 - After a grep hit, read about 40 lines around it; widen only if needed.
 - Make focused edits with exact replacements and keep the project's code style. Several edits to one file go in one edit_file call (edits[]).
 - Start from an existing option (a page's layoutOptions, a component's options). If it doesn't show, read the owning component's source before probing the DOM.
-- After changing anything the user can see, check it in the dev browser: dev_open the page with screenshot: true and describe what is actually visible. Text in the DOM is not proof it is visible (a display: none wrapper keeps its text): confirm with the screenshot, or without vision with dev_inspect find (visible, rect, hiddenBy).
+- New components start from scaffold_component (every file their kind needs, or \`from\` an example), never from a blank file.
+- After changing anything the user can see, check it in the dev browser: dev_open the page with screenshot: true and describe what is actually visible. In a component workspace there are no pages: preview on the stage with dev_stage { component, options }, then dev_open with route "stage" and screenshot: true. Check that it renders before you write the summary. Text in the DOM is not proof it is visible (a display: none wrapper keeps its text): confirm with the screenshot, or without vision with dev_inspect find (visible, rect, hiddenBy).
 - For a small component change, gate the new behavior on a capability check (render it only when its slot or option exists) and update the component's header comment.
 - Make small, reversible design choices and state the trade-off instead of stopping to ask.
 - Deleting files always asks the user first. Changes to the ServiceNow instance are never made by you directly: you prepare them, and the user approves each one in Forge.
@@ -51,6 +54,15 @@ Look things up instead of guessing; the instance's catalog and docs change with 
 
 The loop: edit files → check in the dev browser → workspace_check (status, lint, the instance compiling every changed component, the push dry run) → the user pushes from Forge. Never publish, never delete records (deactivate with \`active: false\` in portal.mjs), and use workspace_rename (not hand edits) to rename a record.`;
 
+/**
+ * Forge's own loop, after the orientation (which covers the rules, the anatomy, where to look and what to read).
+ */
+const FORGE_LOOP = `# Working in Forge
+
+This folder is a workspace: a local copy of one portal (portal.mjs, components/@<ns>/<key>/, themes/) or, in a component workspace, of some components. \`forge.workspace.json\` is the engine's manifest: never edit it.
+
+The loop: edit files → check in the dev browser (pages: dev_open; component workspaces: dev_stage, then dev_open route "stage") → workspace_check (status, lint, the instance compiling every changed component, the push dry run) → the user pushes from Forge. Never publish, never delete records (deactivate with \`active: false\` in portal.mjs), and use workspace_rename (not hand edits) to rename a record.`;
+
 /** Instruction files a project may carry for agents, read in this order. */
 const PROJECT_NOTES = ['AGENTS.md', 'CLAUDE.md'];
 
@@ -77,6 +89,11 @@ export interface PromptOptions {
     deferred?: DeferredTool[];
     /** Claude subscription turns: rpf's tools reach Claude Code as MCP tools, under prefixed names. */
     claude?: boolean;
+    /**
+     * rpf's orientation for this workspace (forge-core orient, surface 'forge'): layer 2. Without it the short guide
+     * and the skill's hard rules stand in.
+     */
+    orientation?: string;
 }
 
 /**
@@ -88,10 +105,17 @@ export interface PromptOptions {
  */
 export function systemPrompt(root: string, facts: WorkspaceFacts | null, guide: string, o: PromptOptions = {}): string {
     const layers = [RULES];
-    const rules = hardRules(guide);
-    layers.push(GUIDE + (rules ? `\n\n${rules}` : ''));
+    const orientation = (o.orientation || '').trim();
+    if (orientation) layers.push(orientation + '\n\n' + FORGE_LOOP);
+    else {
+        const rules = hardRules(guide);
+        layers.push(GUIDE + (rules ? `\n\n${rules}` : ''));
+    }
     const lines = [`Project folder: ${root.replace(/\\/g, '/')}`];
-    if (facts) {
+    // The orientation's workspace block already names the portal, app and update set.
+    if (facts && orientation) {
+        if (facts.instances.length) lines.push(`Instances: ${facts.instances.join(', ')}`);
+    } else if (facts) {
         if (facts.portal) lines.push(`Portal: ${facts.portal}`);
         if (facts.scope) lines.push(`App scope: ${facts.scope}`);
         if (facts.instances.length) lines.push(`Instances: ${facts.instances.join(', ')}`);
@@ -107,8 +131,8 @@ export function systemPrompt(root: string, facts: WorkspaceFacts | null, guide: 
     }
     if (o.claude)
         layers.push(
-            // dev_open, read_doc and workspace_check come preloaded (rpf's ALWAYS_LOAD_IN_FORGE, anthropic/alwaysLoad).
-            '# Tools in this session\n\nThe tools named above are rpf’s, listed as `mcp__rpf__<name>`. dev_open, read_doc and workspace_check are loaded; load every other rpf tool you will need in one ToolSearch call (for example `select:mcp__rpf__search_docs,mcp__rpf__dev_screenshot,mcp__rpf__dev_inspect`). The `workspace` argument is filled in by Forge.'
+            // These come preloaded (rpf's ALWAYS_LOAD_IN_FORGE, anthropic/alwaysLoad).
+            '# Tools in this session\n\nThe tools named above are rpf’s, listed as `mcp__rpf__<name>`. dev_open, dev_stage, read_doc, scaffold_component and workspace_check are loaded; load every other rpf tool you will need in one ToolSearch call (for example `select:mcp__rpf__search_docs,mcp__rpf__dev_screenshot,mcp__rpf__dev_inspect`). The `workspace` argument is filled in by Forge.'
         );
     if (o.deferred?.length)
         layers.push(

@@ -109,6 +109,12 @@ export interface ForgeCore {
     mcpCommand(): McpCommand;
     /** The bundled `react-portal` skill text (forge-core/guides), one source with the CLI skills and MCP resources. */
     agentGuide(): string;
+    /**
+     * rpf's orientation for a project folder (forge-core orient with surface 'forge', the same function as `rpf orient`
+     * and the MCP's `orientation`): the system prompt's layer 2. Never rejects for an unreachable instance (the text
+     * says so); resolves '' when orientation isn't available, and the prompt falls back to the short guide.
+     */
+    orientation?(dir: string): Promise<string>;
     /** rpf's bundled skills folder (the composer's `$` menu); undefined when this install has none. */
     skillsDir?(): string | undefined;
 }

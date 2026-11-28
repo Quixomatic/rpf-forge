@@ -162,7 +162,8 @@ export function makeGate(g: GateContext) {
                     );
                 return allow({ ...pinned, dryRun: true });
             }
-            if (effect === 'read') return allow(pinned);
+            // Local creates (scaffold_component) are like write_file: new files only, recorded in the ledger by the hook.
+            if (effect === 'read' || effect === 'local-write') return allow(pinned);
             if (effect === 'remote-write' && !g.safety.remoteWrites)
                 return deny('Remote write tools are off for this chat (Safety › Remote writes)');
             const a = await g.ask({
