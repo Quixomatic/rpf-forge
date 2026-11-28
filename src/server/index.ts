@@ -24,6 +24,7 @@ import { SettingsStore } from './settings.ts';
 import { Store } from './store.ts';
 import { ClaudeProvider } from './claude/provider.ts';
 import { loadApprovalSecret } from './approvals.ts';
+import { Updater } from './updater.ts';
 
 /**
  * The Forge server entry: `rpf forge` imports this file (assets/forge-app/server.mjs) and calls startForge.
@@ -90,6 +91,7 @@ export async function startForge(o: ForgeOptions): Promise<ForgeServer> {
         origin: () => `http://127.0.0.1:${bound}`,
         appDir: o.appDir,
         create: null as unknown as CreateManager,
+        updater: null as unknown as Updater,
     };
     ctx.dev = new DevManager(ctx);
     ctx.browsers = new BrowserManager(ctx);
@@ -100,6 +102,18 @@ export async function startForge(o: ForgeOptions): Promise<ForgeServer> {
     ctx.push = new PushManager(ctx);
     ctx.claude = new ClaudeProvider(ctx);
     ctx.create = new CreateManager(ctx);
+    ctx.updater = new Updater(o.core.update, (e) => ctx.bus.emit(e), {
+        log: o.log,
+        // What Forge started from the install folder: npm can't replace those files while they run (Windows).
+        beforeInstall: async () => {
+            const notes: string[] = [];
+            if (await ctx.dev.stopAll()) notes.push('Stopped the preview servers for the update.');
+            await ctx.mcp.closeAll();
+            // Idle sessions resume by session id on the next turn; a chat mid-turn keeps its session.
+            for (const id of [...ctx.claude.sessions.keys()]) if (!ctx.runs.has(id)) ctx.claude.closeSession(id);
+            return notes;
+        },
+    });
     // The replay workspace engine (development only): the push UI without an instance.
     if (o.devMock && process.env.FORGE_DEV_MOCK_PUSH === '1')
         ctx.core = { ...ctx.core, workspace: mockWorkspaceEngine() };
@@ -150,6 +164,8 @@ export async function startForge(o: ForgeOptions): Promise<ForgeServer> {
             if (!ctx.ptys.attach(ws, m![1]!)) ws.close(4404, 'unknown session');
         });
     });
+    // The periodic update checks start once Forge is listening.
+    ctx.updater.start();
     const url = `http://127.0.0.1:${bound}`;
     const to = projectId ? `/p/${projectId}` : '/';
     return {
@@ -158,6 +174,7 @@ export async function startForge(o: ForgeOptions): Promise<ForgeServer> {
         projectId,
         ctx,
         async close() {
+            ctx.updater.stop();
             for (const a of ctx.runs.values()) a.abort();
             ctx.claude.closeAll();
             ctx.writes.closeAll();
@@ -167,7 +184,11 @@ export async function startForge(o: ForgeOptions): Promise<ForgeServer> {
             await ctx.mcp.closeAll();
             await ctx.browsers.closeAll();
             await ctx.dev.closeAll();
-            await new Promise<void>((r) => server.close(() => r()));
+            await new Promise<void>((r) => {
+                server.close(() => r());
+                // Open event streams (one per tab) would hold close() forever; a restart needs the port back now.
+                (server as { closeAllConnections?: () => void }).closeAllConnections?.();
+            });
         },
     };
 }

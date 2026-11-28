@@ -1,4 +1,5 @@
 import { EventEmitter } from 'node:events';
+import type { UpdaterState } from './core.ts';
 
 /**
  * The live event bus behind the one tRPC SSE subscription (design §1b): run state, approvals, chat list changes,
@@ -11,7 +12,8 @@ export type ForgeEvent =
     | { type: 'chats'; projectId: string }
     | { type: 'projects' }
     | { type: 'settings' }
-    | { type: 'update'; line?: string; done?: { code: number } }
+    /** The updater: its new state on every change, an installer output line, or the installer's exit. */
+    | { type: 'update'; state?: UpdaterState; line?: string; done?: { code: number } }
     | { type: 'create'; id: string; line?: string; state: string }
     /** Profiles changed; `login` reports how a sign-in started from Settings ended. */
     | { type: 'profiles'; login?: { id: string; ok: boolean; user?: string; error?: string } }

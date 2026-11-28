@@ -327,26 +327,35 @@ export const router = t.router({
 
     /** Settings › About and updates, and Open-source licenses. */
     about: t.router({
-        /** rpf's version state from the CLI's update cache (no network). */
-        update: proc.query(({ ctx }) => ctx.core.update?.state() ?? null),
-        /** Check for updates: asks the registry now (the user pressed the button). */
+        /** The updater's state (no network); later changes arrive as `update` events. Null without rpf's update API. */
+        update: proc.query(({ ctx }) => (ctx.core.update ? ctx.updater.state() : null)),
+        /**
+         * Check for updates (the user clicked): always asks the registry. `checked: false` when no check could run
+         * (updates are off, or another update step is running); a failed check is the `error` state.
+         */
         checkUpdate: proc.mutation(async ({ ctx }) => {
             if (!ctx.core.update)
                 throw new TRPCError({ code: 'PRECONDITION_FAILED', message: 'Updates are checked by rpf update here' });
-            const st = await ctx.core.update.check();
-            ctx.bus.emit({ type: 'update' });
-            return st;
+            const r = await ctx.updater.check('manual');
+            return { ...r.state, checked: r.checked };
         }),
         /**
-         * Update: runs `rpf update`'s install command, streaming its lines as `update` events; the caller then asks
-         * the user to restart Forge (the running process keeps the old code).
+         * Update: runs `rpf update`'s install command, streaming its lines as `update` events; then the state is
+         * `installed` and the button offers the restart (the running process keeps the old code until then).
          */
         runUpdate: proc.mutation(async ({ ctx }) => {
             if (!ctx.core.update)
                 throw new TRPCError({ code: 'PRECONDITION_FAILED', message: 'Update rpf with rpf update here' });
-            const r = await ctx.core.update.run((line) => ctx.bus.emit({ type: 'update', line }));
-            ctx.bus.emit({ type: 'update', done: r });
-            return r;
+            return ctx.updater.install();
+        }),
+        /**
+         * Restart into the installed version. `restarted: false` with a message when Forge can't restart itself: the
+         * message says how to restart by hand.
+         */
+        restart: proc.mutation(async ({ ctx }) => {
+            if (!ctx.core.update)
+                throw new TRPCError({ code: 'PRECONDITION_FAILED', message: 'Restart rpf forge in its terminal' });
+            return ctx.updater.restart();
         }),
         /** The bundled packages' notices (THIRD_PARTY_NOTICES.txt next to the client). */
         notices: proc.query(({ ctx }) => {

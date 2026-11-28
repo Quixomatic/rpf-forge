@@ -206,6 +206,17 @@ export class DevManager {
             if (now - e.lastSeen > IDLE_MS && (e.state === 'running' || e.state === 'attached')) void this.stop(id);
     }
 
+    /**
+     * Stops every server Forge runs, keeping the manager usable (an update: npm can't replace the compiler's
+     * esbuild.exe while a server runs it). A preview starts again the next time it is opened.
+     * @returns how many of them were running in this process (an attached `rpf dev` elsewhere doesn't count)
+     */
+    async stopAll(): Promise<number> {
+        const own = [...this.entries.values()].filter((e) => e.state === 'running' || e.state === 'starting').length;
+        await Promise.all([...this.entries.keys()].map((id) => this.stop(id)));
+        return own;
+    }
+
     /** Stops everything (Forge exiting). */
     async closeAll(): Promise<void> {
         clearInterval(this.timer);

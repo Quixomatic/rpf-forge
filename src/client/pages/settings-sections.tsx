@@ -15,7 +15,7 @@ import {
     SearchIcon,
     TriangleAlertIcon,
 } from 'lucide-react';
-import { useTRPC } from '@/lib/trpc';
+import { useTRPC, type RouterOutputs } from '@/lib/trpc';
 import { cn, relTime } from '@/lib/utils';
 import { useOpenSettings } from '@/lib/settings-nav';
 import { KEY_COMMANDS, conflicts, keyFor, keyFromEvent, keyLabel, keyParts, type KeyCommand } from '@/lib/keybindings';
@@ -677,16 +677,21 @@ export function AboutSettings() {
     const nav = useNavigate();
     const [copied, setCopied] = React.useState(false);
     const version = meta.data?.version || '';
-    const st = check.data || upd.data;
+    // The updater's state is pushed live (lib/live.ts), so the query is always current.
+    const st = upd.data;
     const description = !st
         ? 'Current version of rpf.'
-        : st.disabled
-          ? `Update checks are off: ${st.disabled}.`
-          : st.newer
-            ? `rpf ${st.latest} is available.${st.command ? ` Update with: ${st.command}` : ''}`
-            : st.checkedAt
-              ? `Up to date · checked ${relTime(st.checkedAt) === 'now' ? 'just now' : `${relTime(st.checkedAt)} ago`}.`
-              : 'Current version of rpf.';
+        : st.status === 'disabled'
+          ? st.message
+          : st.status === 'error'
+            ? `Couldn't check for updates: ${st.message}`
+            : st.status === 'installed' || st.status === 'restarting'
+              ? `rpf ${st.installedVersion ?? st.latest} is installed. Restart Forge to run it.`
+              : st.newer
+                ? `rpf ${st.latest} is available.${st.command ? ` Update with: ${st.command}` : ''}`
+                : st.checkedAt
+                  ? `Up to date · checked ${relTime(st.checkedAt) === 'now' ? 'just now' : `${relTime(st.checkedAt)} ago`}.`
+                  : 'Current version of rpf.';
     return (
         <>
             <SettingsSection title="App">
@@ -724,14 +729,19 @@ export function AboutSettings() {
                         <Button
                             size="sm"
                             variant="outline"
-                            disabled={check.isPending || !upd.data || !!st?.disabled}
+                            disabled={
+                                check.isPending ||
+                                !st ||
+                                !st.enabled ||
+                                ['checking', 'installing', 'restarting'].includes(st.status)
+                            }
                             onClick={() => check.mutate()}
                         >
-                            {check.isPending ? (
+                            {check.isPending || st?.status === 'checking' ? (
                                 <>
                                     <Spinner size="xs" /> Checking…
                                 </>
-                            ) : check.data && !check.data.newer && check.data.latest ? (
+                            ) : st?.status === 'up-to-date' ? (
                                 'Up to date'
                             ) : (
                                 'Check for updates'
@@ -756,7 +766,9 @@ export function AboutSettings() {
                         Open
                     </Button>
                 </SettingsRow>
-                {st?.newer && <UpdateRow st={st} />}
+                {st && ['available', 'installing', 'installed', 'restarting'].includes(st.status) && (
+                    <UpdateRow st={st} />
+                )}
             </SettingsSection>
             <SettingsSection title="Legal">
                 <SettingsRow title="Open-source licenses" description="Notices for the libraries bundled in Forge.">
@@ -1151,13 +1163,16 @@ export function SkillsSettings() {
 /* ================================ Update ================================ */
 
 /**
- * The update itself (design §3.8 "Update", in About as the reference app has it): the installer, the exact command,
- * Update (runs it and streams its output), then a note to restart Forge.
+ * The update itself (design §3.8 "Update", in About as the reference app has it): the installer and the exact command,
+ * Update (runs it and streams its output, the same step as the sidebar's update button), then Restart Forge.
+ * @param st the updater state
  */
-function UpdateRow({ st }: { st: { latest: string | null; command: string; installer: string } }) {
+function UpdateRow({ st }: { st: RouterOutputs['about']['update'] & {} }) {
     const trpc = useTRPC();
     const run = useMutation(trpc.about.runUpdate.mutationOptions());
-    const [lines, setLines] = React.useState<string[]>([]);
+    const restart = useMutation(trpc.about.restart.mutationOptions());
+    // The installer's output so far comes with the state; new lines stream in as events.
+    const [lines, setLines] = React.useState<string[]>(st.log);
     React.useEffect(() => {
         const on = (e: Event) => {
             const d = (e as CustomEvent).detail as { line?: string };
@@ -1166,51 +1181,71 @@ function UpdateRow({ st }: { st: { latest: string | null; command: string; insta
         window.addEventListener('forge:update', on);
         return () => window.removeEventListener('forge:update', on);
     }, []);
+    React.useEffect(() => {
+        if (st.status === 'installing' && !st.log.length) setLines([]);
+    }, [st.status, st.log.length]);
+    const version = st.installedVersion ?? st.latest;
+    const note =
+        st.status === 'installed'
+            ? st.errorContext === 'restart'
+                ? st.message
+                : st.canRestart
+                  ? `Installed. Restart Forge to run rpf ${version}.`
+                  : `Installed. ${restart.data?.message || 'Restart Forge (Ctrl+C in its terminal, then rpf forge) to run the new version.'}`
+            : st.status === 'restarting'
+              ? 'Restarting Forge…'
+              : st.errorContext === 'install'
+                ? st.message
+                : '';
     return (
         <SettingsRow
-            title={`Update to rpf ${st.latest}`}
+            title={`Update to rpf ${version}`}
             description={
                 <>
-                    {st.command ? (
-                        <>
-                            Runs <code className="font-mono">{st.command}</code> ({st.installer}).
-                        </>
-                    ) : (
-                        "Couldn't tell how rpf was installed: update it in a terminal."
-                    )}
+                    Runs <code className="font-mono">{st.command}</code> ({st.installer}).
                     {lines.length > 0 && (
                         <pre className="mt-2 max-h-48 overflow-auto rounded-md bg-muted p-2 font-mono text-2xs whitespace-pre-wrap text-foreground/80">
                             {lines.join('\n')}
                         </pre>
                     )}
-                    {run.data && (
+                    {note && (
                         <span
                             className={cn(
                                 'mt-1 block',
-                                run.data.code === 0 ? 'text-success-foreground' : 'text-destructive-foreground'
+                                st.errorContext ? 'text-destructive-foreground' : 'text-success-foreground'
                             )}
                         >
-                            {run.data.code === 0
-                                ? 'Updated. Restart Forge (Ctrl+C in its terminal, then rpf forge) to run the new version.'
-                                : `The update failed (exit ${run.data.code}).`}
+                            {note}
                         </span>
                     )}
                 </>
             }
         >
-            <Button
-                size="sm"
-                disabled={!st.command || run.isPending || run.data?.code === 0}
-                onClick={() => run.mutate()}
-            >
-                {run.isPending ? (
-                    <>
-                        <Spinner size="xs" /> Updating…
-                    </>
-                ) : (
-                    'Update'
-                )}
-            </Button>
+            {st.status === 'installed' || st.status === 'restarting' ? (
+                <Button
+                    size="sm"
+                    disabled={st.status === 'restarting' || restart.isPending}
+                    onClick={() => restart.mutate()}
+                >
+                    {st.status === 'restarting' ? (
+                        <>
+                            <Spinner size="xs" /> Restarting…
+                        </>
+                    ) : (
+                        'Restart Forge'
+                    )}
+                </Button>
+            ) : (
+                <Button size="sm" disabled={st.status === 'installing' || run.isPending} onClick={() => run.mutate()}>
+                    {st.status === 'installing' ? (
+                        <>
+                            <Spinner size="xs" /> Updating…
+                        </>
+                    ) : (
+                        'Update'
+                    )}
+                </Button>
+            )}
         </SettingsRow>
     );
 }

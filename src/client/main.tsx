@@ -20,9 +20,10 @@ import { handleChunkLoadErrors } from './lib/chunk-reload';
 import { TRPCProvider, trpcClient, useTRPC } from './lib/trpc';
 import { KEY_COMMANDS, keyFor, keyFromEvent, type KeyOverrides } from './lib/keybindings';
 import { useLiveEvents } from './lib/live';
-import { applyTheme, setUi, useUi } from './lib/ui-state';
+import { applyTheme, setUi, useIsDark, useUi } from './lib/ui-state';
 import { Sidebar } from './components/sidebar';
 import { TooltipProvider } from './components/ui/primitives';
+import { Toaster } from 'sonner';
 import { HomePage } from './pages/home';
 import { ProjectPage } from './pages/project';
 import { SettingsModal } from './pages/settings';
@@ -147,6 +148,7 @@ function Shell() {
             </main>
             <NewProjectDialog />
             <CommandPalette />
+            <ForgeToaster />
             {search.settings === 'usage' ? (
                 <UsageModal onClose={() => openSettings(null)} />
             ) : (
@@ -160,6 +162,12 @@ function Shell() {
             )}
         </div>
     );
+}
+
+/** The toasts (update results, copy failures), following the theme. */
+function ForgeToaster() {
+    const dark = useIsDark();
+    return <Toaster theme={dark ? 'dark' : 'light'} position="bottom-right" closeButton />;
 }
 
 const root = createRootRoute({

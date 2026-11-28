@@ -199,10 +199,56 @@ export interface UpdateState {
 export interface UpdateApi {
     /** The cached state (no network). */
     state(): UpdateState;
-    /** Asks the registry now (Check for updates) and returns the new state. */
-    check(): Promise<UpdateState>;
+    /**
+     * Asks the registry and returns the new state. With `maxAgeMs`, a cache answer younger than that is used instead,
+     * so Forge's periodic checks and the CLI's daily notice share one registry call.
+     * @throws when the registry can't be reached (the attempt is still cached)
+     */
+    check(o?: { maxAgeMs?: number }): Promise<UpdateState>;
     /** Runs the update command, streaming its output lines; resolves with its exit code. */
     run(onLine: (line: string) => void): Promise<{ code: number }>;
+    /**
+     * Before installing: releases what this process holds in the install folder (esbuild's service) and returns
+     * notes for the install log (other rpf processes still running from it).
+     */
+    prepare?(): Promise<string[]>;
+    /** After installing: removes npm's leftover old copies (`.rpf-*`) that nothing holds any more. */
+    cleanup?(): { removed: string[]; kept: string[]; skipped?: boolean };
+    /**
+     * Stops this Forge and starts the newly installed `rpf forge` in its place (same port and run key, so open tabs
+     * reconnect). Absent when the process can't restart itself; Forge then tells the user how.
+     * @throws before stopping anything when the restart can't be done
+     */
+    relaunch?(): Promise<void>;
+}
+
+/** Where the in-app updater is (the sidebar's update button and Settings › About). */
+export type UpdaterStatus =
+    | 'disabled'
+    | 'idle'
+    | 'checking'
+    | 'up-to-date'
+    | 'available'
+    | 'installing'
+    | 'installed'
+    | 'restarting'
+    | 'error';
+
+/** The updater's state, pushed to every tab as an `update` event whenever it changes. */
+export interface UpdaterState extends UpdateState {
+    status: UpdaterStatus;
+    /** False when checks are off (an opt-out, or rpf runs from a source checkout). */
+    enabled: boolean;
+    /** Why the last step failed, or why updates are unavailable ('' when neither). */
+    message: string;
+    /** Which step failed, when one did. */
+    errorContext: 'check' | 'install' | 'restart' | null;
+    /** The version the installer put on disk (status `installed`). */
+    installedVersion: string | null;
+    /** Forge can restart itself into the installed version (else it says how). */
+    canRestart: boolean;
+    /** The installer's latest output lines (bounded). */
+    log: string[];
 }
 
 /** A profile as Settings shows it: never a secret, only which secret fields are stored. */

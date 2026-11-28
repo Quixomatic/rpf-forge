@@ -12,6 +12,7 @@ import type { SettingsStore } from './settings.ts';
 import type { Store } from './store.ts';
 import type { ClaudeProvider } from './claude/provider.ts';
 import type { CreateManager } from './create.ts';
+import type { Updater } from './updater.ts';
 
 /** Everything a request handler needs: one instance per `rpf forge` run. */
 export interface ForgeContext {
@@ -47,6 +48,8 @@ export interface ForgeContext {
     claude: ClaudeProvider;
     /** The new-project wizard's runs (create + pull, pull, retry). */
     create: CreateManager;
+    /** The in-app updater (the sidebar's update button, Settings › About): its schedule, install and restart. */
+    updater: Updater;
     /** The built client folder; its parent holds THIRD_PARTY_NOTICES.txt (Settings › Open-source licenses). */
     appDir: string;
     /** Forge's own origin (http://127.0.0.1:<port>), known once listening; dev servers allow it to frame them. */
