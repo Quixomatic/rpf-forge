@@ -38,6 +38,52 @@ export function clock(iso: string | undefined): string {
     return new Date(iso).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit', hour12: false });
 }
 
+/** Whole days since the epoch in local time, so day differences stay whole across DST shifts. */
+function dayIndex(d: Date): number {
+    return Math.floor(Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()) / 86_400_000);
+}
+
+/**
+ * The reference app's day-aware message time: "14:05" today, "yesterday at 14:05", else the numeric date and the
+ * time ("3/14 14:05", with the year when it isn't this year's).
+ * @param iso the timestamp
+ * @param now the current time (tests)
+ */
+export function dayTime(iso: string | undefined, now = Date.now()): string {
+    if (!iso) return '';
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return '';
+    const time = clock(iso);
+    const today = new Date(now);
+    const diff = dayIndex(today) - dayIndex(d);
+    if (diff <= 0) return time;
+    if (diff === 1) return `yesterday at ${time}`;
+    const date = d.toLocaleDateString(undefined, {
+        month: 'numeric',
+        day: 'numeric',
+        ...(d.getFullYear() === today.getFullYear() ? {} : { year: 'numeric' }),
+    });
+    return `${date} ${time}`;
+}
+
+/** English ordinal suffix for a day of the month (1st, 2nd, 3rd, 11th, 22nd). */
+function ordinal(n: number): string {
+    if (n % 100 >= 11 && n % 100 <= 13) return 'th';
+    return ['th', 'st', 'nd', 'rd'][n % 10] || 'th';
+}
+
+/**
+ * The tooltip under a message time, as the reference app writes it: "14:05, 28th November 2026".
+ * @param iso the timestamp
+ */
+export function longTime(iso: string | undefined): string {
+    if (!iso) return '';
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return '';
+    const month = d.toLocaleDateString('en-US', { month: 'long' });
+    return `${clock(iso)}, ${d.getDate()}${ordinal(d.getDate())} ${month} ${d.getFullYear()}`;
+}
+
 /** m:ss for the working timer. */
 export function duration(ms: number): string {
     const s = Math.max(0, Math.floor(ms / 1000));

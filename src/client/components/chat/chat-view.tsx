@@ -52,6 +52,21 @@ export function ChatView({ projectId, chatId }: { projectId: string; chatId: str
     const qc = useQueryClient();
     const chat = useQuery(trpc.chats.get.queryOptions({ projectId, chatId }));
     const project = useQuery(trpc.projects.get.queryOptions({ id: projectId }));
+    const visitMut = useMutation(trpc.chats.visit.mutationOptions());
+    /** Marks the chat seen (the sidebar's Done and Failed clear), then refreshes the sidebar lists. */
+    const visit = React.useCallback(() => {
+        visitMut.mutate(
+            { projectId, chatId },
+            {
+                onSuccess: () => {
+                    qc.invalidateQueries({ queryKey: trpc.chats.list.queryKey({ projectId }) });
+                    qc.invalidateQueries({ queryKey: trpc.chats.recent.pathKey() });
+                },
+            }
+        );
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [projectId, chatId]);
+    React.useEffect(() => visit(), [visit]);
     if (chat.isLoading) return <div className="flex-1" />;
     if (chat.error) return <div className="p-6 text-sm text-muted-foreground">{chat.error.message}</div>;
     return (
@@ -65,7 +80,10 @@ export function ChatView({ projectId, chatId }: { projectId: string; chatId: str
             initialModel={chat.data!.model}
             initialSafety={chat.data!.safety}
             serverRunning={chat.data!.running}
-            onDone={() => qc.invalidateQueries({ queryKey: trpc.chats.get.queryKey({ projectId, chatId }) })}
+            onDone={() => {
+                qc.invalidateQueries({ queryKey: trpc.chats.get.queryKey({ projectId, chatId }) });
+                visit();
+            }}
         />
     );
 }

@@ -67,6 +67,84 @@ export interface TreeEntry {
     git?: string;
 }
 
+export interface SearchEntry {
+    path: string;
+    kind: 'file' | 'directory';
+}
+
+/**
+ * Scores a path against a query for the file search: a match in the file name beats one in the folders, a contiguous
+ * match beats a scattered one (the letters in order), and shorter paths win ties.
+ * @param path the root-relative path (forward slashes)
+ * @param q the lower-cased query (no slashes trimmed)
+ * @returns the score, or -1 when the letters don't all appear in order
+ */
+function scorePath(path: string, q: string): number {
+    const lower = path.toLowerCase();
+    const name = lower.slice(lower.lastIndexOf('/') + 1);
+    if (name.startsWith(q)) return 400 - path.length / 100;
+    if (name.includes(q)) return 300 - path.length / 100;
+    if (lower.includes(q)) return 200 - path.length / 100;
+    // Subsequence: every query character appears in order.
+    let at = 0;
+    for (const ch of q) {
+        at = lower.indexOf(ch, at);
+        if (at < 0) return -1;
+        at += 1;
+    }
+    return 100 - path.length / 100;
+}
+
+/**
+ * Finds files and folders whose path matches a query, for the Files tree's search field. Walks the project (the tree's
+ * hidden folders skipped, at most `scanCap` entries), best matches first.
+ * @param root the project folder
+ * @param query what the user typed
+ * @param limit how many results to return
+ * @param scanCap how many entries to look at before giving up (a huge folder stays responsive)
+ * @returns the matches, and whether more were left out
+ */
+export function searchFiles(
+    root: string,
+    query: string,
+    limit = 200,
+    scanCap = 50_000
+): { entries: SearchEntry[]; truncated: boolean } {
+    const q = query.trim().toLowerCase().split('\\').join('/');
+    if (!q) return { entries: [], truncated: false };
+    const hits: { path: string; kind: SearchEntry['kind']; score: number }[] = [];
+    const stack = [''];
+    let scanned = 0;
+    let capped = false;
+    while (stack.length) {
+        const rel = stack.pop()!;
+        let items;
+        try {
+            items = readdirSync(join(root, rel), { withFileTypes: true });
+        } catch {
+            continue;
+        }
+        for (const e of items) {
+            if (e.isDirectory() && HIDDEN.has(e.name)) continue;
+            if (++scanned > scanCap) {
+                capped = true;
+                break;
+            }
+            const path = rel ? `${rel}/${e.name}` : e.name;
+            const kind = e.isDirectory() ? 'directory' : 'file';
+            if (e.isDirectory()) stack.push(path);
+            const score = scorePath(path, q);
+            if (score >= 0) hits.push({ path, kind, score });
+        }
+        if (capped) break;
+    }
+    hits.sort((a, b) => b.score - a.score || a.path.localeCompare(b.path));
+    return {
+        entries: hits.slice(0, limit).map(({ path, kind }) => ({ path, kind })),
+        truncated: capped || hits.length > limit,
+    };
+}
+
 /**
  * One folder level of the project tree, folders first.
  * @param root the project folder

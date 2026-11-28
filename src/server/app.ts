@@ -23,6 +23,31 @@ const MIME: Record<string, string> = {
     '.txt': 'text/plain; charset=utf-8',
 };
 
+/** Where a project keeps its icon, most specific first (the reference app's list for web projects). */
+const FAVICON_CANDIDATES = [
+    'favicon.svg',
+    'favicon.ico',
+    'favicon.png',
+    'public/favicon.svg',
+    'public/favicon.ico',
+    'public/favicon.png',
+    'app/favicon.ico',
+    'app/favicon.png',
+    'app/icon.svg',
+    'app/icon.png',
+    'src/favicon.ico',
+    'src/favicon.svg',
+    'assets/icon.svg',
+    'assets/icon.png',
+    'assets/logo.svg',
+    'assets/logo.png',
+];
+const FAVICON_TYPES: Record<string, string> = {
+    '.svg': 'image/svg+xml',
+    '.ico': 'image/x-icon',
+    '.png': 'image/png',
+};
+
 /**
  * Builds the app.
  * @param ctx the server context
@@ -69,6 +94,29 @@ export function createApp(ctx: ForgeContext, keys: Keys, appDir: string, port: (
             'Content-Type': type,
             'Cache-Control': 'private, max-age=31536000, immutable',
         });
+    });
+
+    // A project's favicon for the sidebar (the reference app's candidate list, minus the macOS icon bundles). 404 when
+    // the folder has none: the row falls back to the monogram.
+    app.get('/api/projects/:projectId/favicon', (c) => {
+        const project = ctx.store.project(c.req.param('projectId'));
+        if (!project || project.missing) return c.text('not found', 404);
+        for (const rel of FAVICON_CANDIDATES) {
+            const file = join(project.path, rel);
+            try {
+                // A favicon is small; anything over 512 KB isn't one.
+                if (!existsSync(file) || !statSync(file).isFile() || statSync(file).size > 512 * 1024) continue;
+                return c.body(new Uint8Array(readFileSync(file)), 200, {
+                    'Content-Type': FAVICON_TYPES[extname(file)] || 'application/octet-stream',
+                    'Cache-Control': 'private, max-age=300',
+                    // SVGs can carry script; an <img> never runs it, and a direct visit gets a sandbox.
+                    'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'; sandbox",
+                });
+            } catch {
+                // unreadable: try the next candidate
+            }
+        }
+        return c.text('not found', 404);
     });
 
     app.all('/api/trpc/*', (c) =>

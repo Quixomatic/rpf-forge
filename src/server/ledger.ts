@@ -114,6 +114,48 @@ export class Ledger {
         return rec;
     }
 
+    /**
+     * Records a File-tab save. The file tab saves as you type (half a second after the last keystroke), so a burst of
+     * saves to one file folds into the ledger's last record when that record is the same file's human edit, made within
+     * `windowMs`, and this save continues from its `after`. Undo then reverses the whole burst, the way an editor's
+     * save does, instead of one keystroke-sized step per autosave.
+     * @param projectId the project
+     * @param path the root-relative path
+     * @param before the file's text before this save (null: it didn't exist)
+     * @param after the saved text
+     * @param windowMs how old the last record may be and still absorb this save
+     * @returns the new or extended record
+     */
+    recordHuman(
+        projectId: string,
+        path: string,
+        before: string | null,
+        after: string | null,
+        windowMs = 2 * 60_000
+    ): EditRecord {
+        const f = this.file(projectId);
+        if (existsSync(f)) {
+            const text = readFileSync(f, 'utf8');
+            const body = text.endsWith('\n') ? text.slice(0, -1) : text;
+            const cut = body.lastIndexOf('\n');
+            let last: EditRecord | null = null;
+            try {
+                last = JSON.parse(body.slice(cut + 1)) as EditRecord;
+            } catch {
+                last = null;
+            }
+            const fresh = last && Date.now() - Date.parse(last.at) < windowMs;
+            const beforeHash = before === null ? null : sha(before);
+            if (last && fresh && last.kind === 'human' && last.path === path && last.after === beforeHash) {
+                const rec: EditRecord = { ...last, after: this.putText(projectId, after), at: new Date().toISOString() };
+                // Only the final line changes; earlier records keep their bytes.
+                writeFileSync(f, body.slice(0, cut + 1) + JSON.stringify(rec) + '\n');
+                return rec;
+            }
+        }
+        return this.record(projectId, { chatId: '', turnId: '', path, kind: 'human' }, before, after);
+    }
+
     /** Every record of a project, oldest first. */
     all(projectId: string): EditRecord[] {
         const f = this.file(projectId);

@@ -45,7 +45,7 @@ const core: ForgeCore = {
     agentGuide: () => '',
 };
 
-let srv: ForgeServer;
+let srv!: ForgeServer;
 let H: Record<string, string> = {};
 
 /** Starts (or restarts) the server on the same home and refreshes the auth headers. */

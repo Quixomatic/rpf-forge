@@ -1,17 +1,20 @@
 import * as React from 'react';
 import type { UIMessage } from 'ai';
-import {
-    ArrowRightIcon,
-    ChevronDownIcon,
-    ChevronRightIcon,
-    CopyIcon,
-    Minimize2Icon,
-    RotateCcwIcon,
-} from 'lucide-react';
+import { ArrowRightIcon, ChevronDownIcon, ChevronRightIcon, Minimize2Icon, RotateCcwIcon } from 'lucide-react';
 import { ActivityShimmerOverlay } from '../ui/activity';
 import { cn, clock, duration } from '@/lib/utils';
 import { Markdown } from './markdown';
 import { foldPlan } from './fold';
+import { AssistantMessageMeta, UserMessageMeta } from './message-meta';
+import { Minimap, forwardWheel } from './minimap';
+import {
+    MINIMAP_TARGET_OFFSET,
+    deriveMinimapItems,
+    minimapCurrentIndex,
+    minimapHitStrip,
+    minimapPersistent,
+    minimapTurnVisible,
+} from './minimap-items';
 import {
     AskCard,
     ChatContext,
@@ -29,7 +32,7 @@ import {
  * as markdown; tool calls as work rows, consecutive reads folded; a "Working for 0:42" row while a run is active.
  */
 
-type Meta = { createdAt?: string; finishedAt?: string; usage?: { input: number; output: number } };
+type Meta = { createdAt?: string; finishedAt?: string; usage?: { input: number; output: number }; error?: string };
 export type ForgeMessage = UIMessage<Meta>;
 
 /** One rendered block of an assistant message. */
@@ -79,34 +82,16 @@ export function blocks(m: ForgeMessage, streaming: boolean): Block[] {
     return out;
 }
 
-/** The user's message bubble. */
-function UserMessage({ m, canRewind }: { m: ForgeMessage; canRewind: boolean }) {
+/** The user's message bubble with its hover bar (time, Edit from here, Copy). */
+function UserMessage({ m, busy }: { m: ForgeMessage; busy: boolean }) {
     const { onRewind } = React.useContext(ChatContext);
     const text = m.parts.map((p: any) => (p.type === 'text' ? p.text : '')).join('\n');
     return (
-        <div className="group flex flex-col items-end gap-1 pb-4">
+        <div className="group flex flex-col items-end gap-1 pb-4" data-timeline-message={m.id}>
             <div className="max-w-[80%] rounded-2xl bg-message p-3 text-sm leading-relaxed whitespace-pre-wrap text-message-foreground ring-1 ring-[var(--bubble-ring)] ring-inset">
                 {text}
             </div>
-            <div className="flex w-full max-w-[80%] items-center justify-end gap-2 pe-1 text-xs text-muted-foreground tabular-nums opacity-0 transition-opacity duration-200 group-hover:opacity-100 focus-within:opacity-100 pointer-coarse:opacity-100">
-                {clock(m.metadata?.createdAt)}
-                <button
-                    title="Copy"
-                    onClick={() => navigator.clipboard.writeText(text)}
-                    className="hover:text-foreground"
-                >
-                    <CopyIcon className="size-3" />
-                </button>
-                {canRewind && (
-                    <button
-                        title="Rewind to here: undo this turn and the ones after it, and continue from before this message"
-                        onClick={() => onRewind(m.id)}
-                        className="hover:text-foreground"
-                    >
-                        <RotateCcwIcon className="size-3" />
-                    </button>
-                )}
-            </div>
+            <UserMessageMeta at={m.metadata?.createdAt} text={text} busy={busy} onRevert={() => onRewind(m.id)} />
         </div>
     );
 }
@@ -195,10 +180,13 @@ function AssistantMessage({
     streaming,
     onApprove,
     turnId,
+    terminal,
 }: {
     m: ForgeMessage;
     turnId?: string;
     streaming: boolean;
+    /** The turn's final reply with its run done: it gets the reply bar (Copy and the time). */
+    terminal: boolean;
     onApprove: (approvalId: string, approved: boolean, always?: boolean) => void;
 }) {
     const [open, setOpen] = React.useState(false);
@@ -221,9 +209,32 @@ function AssistantMessage({
               ? 'You stopped this response'
               : 'Worked';
 
+    // The reply bar (the reference timeline's assistant meta): under the turn's last text, revealed on hover; when tool
+    // rows of the turn follow that text, below them and always visible.
+    const status: 'stopped' | 'failed' | null = m.metadata?.error
+        ? 'failed'
+        : createdAt && !finishedAt && !streaming
+          ? 'stopped'
+          : null;
+    const replyText = list
+        .filter((b) => b.kind === 'text')
+        .map((b) => (b as { text: string }).text)
+        .join('\n\n');
+    const shown = hidden ? list.filter((_, i) => open || !hidden.has(i)) : list;
+    const lastText = [...shown].reverse().find((b) => b.kind === 'text');
+    const trailing = !!lastText && shown.indexOf(lastText) < shown.length - 1;
+    const meta = terminal && (replyText.trim() || status) ? { at: finishedAt || createdAt, text: replyText } : null;
+
     const render = (b: Block) => {
         switch (b.kind) {
             case 'text':
+                if (meta && b === lastText && !trailing)
+                    return (
+                        <div key={b.key} className="group/assistant relative min-w-0 px-1 py-0.5 pb-2">
+                            <Markdown text={b.text} />
+                            <AssistantMessageMeta className="mt-1.5" at={meta.at} text={meta.text} status={status} />
+                        </div>
+                    );
                 return (
                     <div key={b.key} className="px-1 py-0.5 pb-2">
                         <Markdown text={b.text} />
@@ -246,9 +257,22 @@ function AssistantMessage({
         }
     };
 
-    if (!hidden) return <div className="flex flex-col pb-4">{list.map(render)}</div>;
+    // Below trailing tool rows (or when the turn has no text at all), the bar has no row to hover: always visible.
+    const trailingMeta =
+        meta && (trailing || !lastText) ? (
+            <div className="px-1">
+                <AssistantMessageMeta className="mt-0.5" at={meta.at} text={meta.text} status={status} alwaysVisible />
+            </div>
+        ) : null;
+    if (!hidden)
+        return (
+            <div className="flex flex-col pb-4" data-timeline-message={m.id}>
+                {list.map(render)}
+                {trailingMeta}
+            </div>
+        );
     return (
-        <div className="flex flex-col pb-4">
+        <div className="flex flex-col pb-4" data-timeline-message={m.id}>
             <TurnFold
                 label={label}
                 at={at}
@@ -261,6 +285,7 @@ function AssistantMessage({
                 {list.filter((_, i) => open || !hidden.has(i)).map(render)}
                 {/* A push plan stays in view under a folded turn (as the reference UI's proposed-plan card does). */}
                 {!open && planPart && <PlanCard part={planPart} />}
+                {trailingMeta}
             </div>
         </div>
     );
@@ -393,52 +418,186 @@ export function Timeline({
 }) {
     const ref = React.useRef<HTMLDivElement>(null);
     const stick = React.useRef(true);
+    // Until this time, scroll events come from a minimap jump (a smooth scroll that starts near the bottom), so they
+    // must not re-arm sticking to the end.
+    const jumpUntil = React.useRef(0);
     React.useLayoutEffect(() => {
         const el = ref.current;
         if (el && stick.current) el.scrollTop = el.scrollHeight;
     });
     const last = messages[messages.length - 1];
+    const mm = useMinimap(ref, messages);
     return (
-        <div
-            ref={ref}
-            onScroll={(e) => {
-                const el = e.currentTarget;
-                stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 40;
-            }}
-            className="fade-top min-h-0 flex-1 overflow-y-auto px-3 sm:px-12"
-        >
-            <div className="mx-auto w-full max-w-[var(--chat-max)] pt-4 pb-6">
-                {messages.map((m, i) => (
-                    <React.Fragment key={m.id}>
-                        {m.role === 'user' ? (
-                            <UserMessage m={m} canRewind={!running} />
-                        ) : (
-                            <AssistantMessage
-                                m={m}
-                                streaming={running && m === last}
-                                onApprove={onApprove}
-                                turnId={[...messages.slice(0, i)].reverse().find((x) => x.role === 'user')?.id}
-                            />
-                        )}
-                        {compactions
-                            .filter((c) => c.upTo === m.id)
-                            .map((c) => (
-                                <CompactionDivider key={`c${c.upTo}`} c={c} />
-                            ))}
-                    </React.Fragment>
-                ))}
-                {compacting && <CompactionDivider active />}
-                {running && <WorkingRow since={runStarted} />}
-                {error && (
-                    <div
-                        className={cn(
-                            'mt-2 rounded-lg border border-destructive/30 bg-destructive/8 px-3 py-2 text-sm text-destructive-foreground'
-                        )}
-                    >
-                        {error}
-                    </div>
-                )}
+        <div className="relative flex min-h-0 flex-1 flex-col">
+            <div
+                ref={ref}
+                onScroll={(e) => {
+                    const el = e.currentTarget;
+                    if (Date.now() > jumpUntil.current)
+                        stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 40;
+                    mm.schedule();
+                }}
+                className="fade-top min-h-0 flex-1 overflow-y-auto px-3 sm:px-12"
+            >
+                <div className="mx-auto w-full max-w-[var(--chat-max)] pt-4 pb-6" data-timeline-root>
+                    {messages.map((m, i) => (
+                        <React.Fragment key={m.id}>
+                            {m.role === 'user' ? (
+                                <UserMessage m={m} busy={running} />
+                            ) : (
+                                <AssistantMessage
+                                    m={m}
+                                    streaming={running && m === last}
+                                    terminal={
+                                        !(running && m === last) &&
+                                        (i === messages.length - 1 || messages[i + 1]?.role === 'user')
+                                    }
+                                    onApprove={onApprove}
+                                    turnId={[...messages.slice(0, i)].reverse().find((x) => x.role === 'user')?.id}
+                                />
+                            )}
+                            {compactions
+                                .filter((c) => c.upTo === m.id)
+                                .map((c) => (
+                                    <CompactionDivider key={`c${c.upTo}`} c={c} />
+                                ))}
+                        </React.Fragment>
+                    ))}
+                    {compacting && <CompactionDivider active />}
+                    {running && <WorkingRow since={runStarted} />}
+                    {error && (
+                        <div
+                            className={cn(
+                                'mt-2 rounded-lg border border-destructive/30 bg-destructive/8 px-3 py-2 text-sm text-destructive-foreground'
+                            )}
+                        >
+                            {error}
+                        </div>
+                    )}
+                </div>
             </div>
+            <Minimap
+                items={mm.items}
+                persistent={mm.persistent}
+                hitStrip={mm.hitStrip}
+                currentIndex={mm.current}
+                atEnd={mm.atEnd}
+                stripMap={mm.stripMap}
+                onWheel={(e) => ref.current && forwardWheel(e, ref.current)}
+                onSelect={(item) => {
+                    stick.current = false;
+                    jumpUntil.current = Date.now() + 1000;
+                    mm.select(item.id);
+                }}
+            />
         </div>
     );
+}
+
+/**
+ * The minimap's view of the timeline: its items, which turns are in view (written straight onto the strips, so
+ * scrolling doesn't re-render the rail), the turn being read, whether the bottom is reached, and the gutter the rail
+ * sits in. Measures message rows by their `data-timeline-message` attribute; refreshes once per frame on scroll,
+ * on resize and when the messages change.
+ * @param ref the timeline's scroll container
+ * @param messages the chat's messages
+ */
+function useMinimap(ref: React.RefObject<HTMLDivElement | null>, messages: ForgeMessage[]) {
+    const items = React.useMemo(() => deriveMinimapItems(messages as any), [messages]);
+    const [stripMap] = React.useState(() => new Map<string, HTMLSpanElement>());
+    const [current, setCurrent] = React.useState<number | null>(null);
+    const [atEnd, setAtEnd] = React.useState(false);
+    const [gutter, setGutter] = React.useState(0);
+    const frame = React.useRef<number | null>(null);
+    const itemsRef = React.useRef(items);
+    itemsRef.current = items;
+
+    const refresh = React.useCallback(() => {
+        const el = ref.current;
+        if (!el) return;
+        const lane = el.querySelector<HTMLElement>('[data-timeline-root]');
+        const box = el.getBoundingClientRect();
+        if (lane) setGutter(Math.floor(lane.getBoundingClientRect().left - box.left));
+        const list = itemsRef.current;
+        if (!list.length) return;
+        const rows = [...el.querySelectorAll<HTMLElement>('[data-timeline-message]')];
+        /** Message indices overlapping the viewport, inset from the top by `inset` px. */
+        const range = (inset: number) => {
+            let start: number | null = null;
+            let end: number | null = null;
+            rows.forEach((row, i) => {
+                const r = row.getBoundingClientRect();
+                if (r.top < box.bottom && r.bottom > box.top + inset) {
+                    start ??= i;
+                    end = i;
+                }
+            });
+            return { start, end };
+        };
+        const index = new Map(rows.map((row, i) => [row.dataset.timelineMessage, i]));
+        const starts = list.map((item) => index.get(item.id) ?? item.rowIndex);
+        const visible = range(0);
+        // Strips shared by several turns are lit when any of them is in view.
+        const lit = new Map<HTMLSpanElement, boolean>();
+        list.forEach((item, i) => {
+            const strip = stripMap.get(item.id);
+            if (!strip) return;
+            const on = minimapTurnVisible(starts[i]!, starts[i + 1], visible.start, visible.end);
+            lit.set(strip, on || lit.get(strip) === true);
+        });
+        for (const [strip, on] of lit) if (strip.dataset.inView !== String(on)) strip.dataset.inView = String(on);
+        // Rows ending inside the offset a jump leaves above its target don't count, or Next would retarget them.
+        const reading = range(MINIMAP_TARGET_OFFSET + 1);
+        const next = minimapCurrentIndex({ visibleStart: reading.start, visibleEnd: reading.end, rowIndices: starts });
+        setCurrent((c) => (c === next ? c : next));
+        setAtEnd(el.scrollHeight - el.scrollTop - el.clientHeight <= 1);
+    }, [ref, stripMap]);
+
+    const schedule = React.useCallback(() => {
+        if (frame.current !== null) return;
+        frame.current = requestAnimationFrame(() => {
+            frame.current = null;
+            refresh();
+        });
+    }, [refresh]);
+
+    React.useEffect(() => {
+        schedule();
+    }, [messages, schedule]);
+    React.useEffect(() => {
+        const el = ref.current;
+        if (!el) return;
+        const ro = new ResizeObserver(schedule);
+        ro.observe(el);
+        const lane = el.querySelector('[data-timeline-root]');
+        if (lane) ro.observe(lane);
+        return () => {
+            ro.disconnect();
+            if (frame.current !== null) cancelAnimationFrame(frame.current);
+        };
+    }, [ref, schedule]);
+
+    /** Scrolls a user message to just below the top of the timeline (smoothly, unless reduced motion). */
+    const select = (id: string) => {
+        const el = ref.current;
+        const row = el?.querySelector<HTMLElement>(`[data-timeline-message="${CSS.escape(id)}"]`);
+        if (!el || !row) return;
+        const top =
+            row.getBoundingClientRect().top - el.getBoundingClientRect().top + el.scrollTop - MINIMAP_TARGET_OFFSET;
+        el.scrollTo({
+            top,
+            behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth',
+        });
+    };
+
+    return {
+        items,
+        stripMap,
+        current,
+        atEnd,
+        persistent: minimapPersistent(gutter),
+        hitStrip: minimapHitStrip(gutter),
+        schedule,
+        select,
+    };
 }

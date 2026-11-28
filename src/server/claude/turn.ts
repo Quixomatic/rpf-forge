@@ -642,6 +642,8 @@ export function runClaudeTurn(
                     finishedAt: new Date().toISOString(),
                     usage,
                     runner: 'claude',
+                    // The sidebar's Failed status reads this after the stream is gone.
+                    ...(outcome.state === 'failed' && outcome.error ? { error: outcome.error.slice(0, 500) } : {}),
                 } as ForgeMessageMeta,
             });
         },

@@ -3,7 +3,7 @@ import { z } from 'zod';
 import type { ForgeContext } from './context.ts';
 import { BUILTIN_MODELS, effectiveModel, needsKey } from './agent/providers.ts';
 import { Connection, ModelSelection } from './settings.ts';
-import { gitInfo, listTree } from './project-info.ts';
+import { gitInfo, listTree, searchFiles } from './project-info.ts';
 import { resolveInRoot, writeRefusal } from './agent/sandbox.ts';
 import { sha, undoEdit } from './ledger.ts';
 import { changedFiles, fileDiff, overlaps } from './diffs.ts';
@@ -415,6 +415,18 @@ export const router = t.router({
                 if (!c) throw new TRPCError({ code: 'NOT_FOUND' });
                 c.title = input.title.trim();
                 ctx.store.saveChat(input.projectId, c);
+                ctx.bus.emit({ type: 'chats', projectId: input.projectId });
+            }),
+        /** The user opened the chat: its finished turn is seen (the sidebar's Done clears). */
+        visit: proc.input(z.object({ projectId: z.string(), chatId: z.string() })).mutation(({ ctx, input }) => {
+            ctx.store.patchChatView(input.projectId, input.chatId, { visitedAt: new Date().toISOString() });
+        }),
+        /** Pins or unpins a chat (pinned chats sort first in the sidebar). */
+        setPinned: proc
+            .input(z.object({ projectId: z.string(), chatId: z.string(), pinned: z.boolean() }))
+            .mutation(({ ctx, input }) => {
+                if (!ctx.store.patchChatView(input.projectId, input.chatId, { pinned: input.pinned }))
+                    throw new TRPCError({ code: 'NOT_FOUND' });
                 ctx.bus.emit({ type: 'chats', projectId: input.projectId });
             }),
         setModel: proc
@@ -1201,10 +1213,15 @@ export const router = t.router({
                         message: 'The file changed since you opened it; reload it first',
                     });
                 writeFileSync(abs, input.content);
-                ctx.ledger.record(p.id, { chatId: '', turnId: '', path: rel, kind: 'human' }, cur, input.content);
+                // Autosaves arrive every half second while typing; recordHuman folds a burst into one edit.
+                ctx.ledger.recordHuman(p.id, rel, cur, input.content);
                 ctx.bus.emit({ type: 'files', projectId: p.id });
                 return { hash: sha(input.content) };
             }),
+        /** Paths matching the Files tree's search field (files and folders, best first, capped at 200). */
+        search: proc
+            .input(z.object({ projectId: z.string(), query: z.string().max(256) }))
+            .query(({ ctx, input }) => searchFiles(projectOr404(ctx, input.projectId).path, input.query)),
         tree: proc.input(z.object({ projectId: z.string(), path: z.string() })).query(async ({ ctx, input }) => {
             const p = projectOr404(ctx, input.projectId);
             // The same boundary as the agent's file tools: realpath, no escape from the root.

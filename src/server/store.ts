@@ -30,6 +30,8 @@ export interface ForgeMessageMeta {
     };
     /** 'claude' for Claude subscription turns (their approvals are answered through chats.answerSdk). */
     runner?: 'claude';
+    /** The error a turn ended with (the sidebar shows Failed until the chat is opened). */
+    error?: string;
 }
 
 /**
@@ -82,8 +84,18 @@ export interface ChatRecord {
     compactions?: Compaction[];
     /** BYOK runs: cleared outputs and loaded tools (absent = none). */
     context?: ChatContextState;
+    /** When the user last opened the chat (the sidebar's "Done" is a finished turn after this). */
+    visitedAt?: string;
+    /** Pinned chats sort first in the sidebar. */
+    pinned?: boolean;
     messages: ForgeUIMessage[];
 }
+
+/**
+ * What a chat is waiting on, for the sidebar's status slot (the reference sidebar's statuses that Forge has):
+ * an approval, an answer to the agent's question, or a turn that ended in an error. Working comes from the live run.
+ */
+export type ChatWaitState = 'approval' | 'input' | 'failed' | null;
 
 export interface ChatSummary {
     id: string;
@@ -92,6 +104,30 @@ export interface ChatSummary {
     messages: number;
     /** The chat's model (its picker), for the sidebar's meta line. */
     model: ModelSelection | null;
+    /** What the chat waits on (see ChatWaitState). */
+    waiting: ChatWaitState;
+    /** When its newest turn finished (null while none has). */
+    finishedAt: string | null;
+    visitedAt: string | null;
+    pinned: boolean;
+}
+
+/**
+ * Reads the sidebar state off a chat's newest message: a pending approval or question in the newest assistant
+ * message, or a turn whose stream ended in an error (stored as the message's `error` metadata).
+ * @param c the stored chat
+ */
+export function chatWaitState(c: ChatRecord): { waiting: ChatWaitState; finishedAt: string | null } {
+    const last = c.messages[c.messages.length - 1];
+    if (!last || last.role !== 'assistant') return { waiting: null, finishedAt: null };
+    const parts = last.parts as any[];
+    const meta = (last.metadata || {}) as ForgeMessageMeta;
+    const finishedAt = meta.finishedAt || null;
+    if (parts.some((p) => p.state === 'approval-requested')) return { waiting: 'approval', finishedAt };
+    if (parts.some((p) => p.type === 'tool-ask' && p.state === 'input-available'))
+        return { waiting: 'input', finishedAt };
+    if (meta.error) return { waiting: 'failed', finishedAt };
+    return { waiting: null, finishedAt };
 }
 
 export interface ProjectEntry {
@@ -202,6 +238,9 @@ export class Store {
                         updatedAt: c.updatedAt,
                         messages: c.messages.length,
                         model: c.model,
+                        ...chatWaitState(c),
+                        visitedAt: c.visitedAt || null,
+                        pinned: !!c.pinned,
                     };
                 } catch {
                     return null;
@@ -229,6 +268,19 @@ export class Store {
     saveChat(projectId: string, c: ChatRecord): void {
         c.updatedAt = new Date().toISOString();
         writeJson(this.chatFile(projectId, c.id), c);
+    }
+
+    /**
+     * Changes chat fields that are about the user's view of it (visited, pinned) without bumping `updatedAt`, so
+     * opening or pinning a chat doesn't move it up the recency list.
+     */
+    patchChatView(projectId: string, chatId: string, patch: { visitedAt?: string; pinned?: boolean }): boolean {
+        const c = this.chat(projectId, chatId);
+        if (!c) return false;
+        if (patch.visitedAt !== undefined) c.visitedAt = patch.visitedAt;
+        if (patch.pinned !== undefined) c.pinned = patch.pinned || undefined;
+        writeJson(this.chatFile(projectId, chatId), c);
+        return true;
     }
 
     /** Deletes a chat file (the user asked for it in the UI). */

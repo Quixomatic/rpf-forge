@@ -256,7 +256,10 @@ function ProjectGroup({
     }, [activeProject, project.id]);
     const chats = useQuery({ ...trpc.chats.list.queryOptions({ projectId: project.id }), enabled: open });
     const modelName = useModelNames();
+    const pinChat = usePinChat();
     const running = project.running.length > 0;
+    // Pinned chats first (the reference sidebar's pinned group), each part newest first as the server sorts.
+    const ordered = [...(chats.data || [])].sort((a, b) => Number(b.pinned) - Number(a.pinned));
     return (
         <div className="mt-1 first:mt-0">
             <div
@@ -302,12 +305,13 @@ function ProjectGroup({
             </div>
             {open && (
                 <div className="mt-0.5 flex flex-col gap-px">
-                    {chats.data?.map((c) => (
+                    {ordered.map((c) => (
                         <div key={c.id} className="ps-3.5">
                             <ChatCard
                                 chat={{ ...c, projectId: project.id, modelName: modelName(c.model) }}
                                 active={c.id === activeChat}
                                 showProject={false}
+                                onPin={(pinned) => pinChat(project.id, c.id, pinned)}
                             />
                         </div>
                     ))}
@@ -401,12 +405,16 @@ function useModelNames() {
 function RecentChats({ filter, activeChat }: { filter: string; activeChat?: string }) {
     const trpc = useTRPC();
     const recent = useQuery(trpc.chats.recent.queryOptions({ limit: 60 }));
-    const list = (recent.data || []).filter(
-        (c) =>
-            !filter ||
-            c.title.toLowerCase().includes(filter.toLowerCase()) ||
-            c.projectName.toLowerCase().includes(filter.toLowerCase())
-    );
+    const pinChat = usePinChat();
+    const list = (recent.data || [])
+        .slice()
+        .sort((a, b) => Number(b.pinned) - Number(a.pinned))
+        .filter(
+            (c) =>
+                !filter ||
+                c.title.toLowerCase().includes(filter.toLowerCase()) ||
+                c.projectName.toLowerCase().includes(filter.toLowerCase())
+        );
     if (recent.isLoading) return <SidebarSkeleton />;
     if (!list.length)
         return (
@@ -417,8 +425,21 @@ function RecentChats({ filter, activeChat }: { filter: string; activeChat?: stri
     return (
         <div className="flex flex-col gap-px">
             {list.map((c) => (
-                <ChatCard key={c.id} chat={c} active={c.id === activeChat} showProject />
+                <ChatCard
+                    key={c.id}
+                    chat={c}
+                    active={c.id === activeChat}
+                    showProject
+                    onPin={(pinned) => pinChat(c.projectId, c.id, pinned)}
+                />
             ))}
         </div>
     );
+}
+
+/** Pins or unpins a chat (the row's hover action and pin indicator). */
+function usePinChat() {
+    const trpc = useTRPC();
+    const mut = useMutation(trpc.chats.setPinned.mutationOptions());
+    return (projectId: string, chatId: string, pinned: boolean) => mut.mutate({ projectId, chatId, pinned });
 }

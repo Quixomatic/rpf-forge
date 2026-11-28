@@ -267,6 +267,15 @@ export async function runChat(ctx: ForgeContext, body: ChatRequest): Promise<Res
 
     const done = (state: 'idle' | 'error', error?: string) => {
         ctx.runs.delete(chat.id);
+        // Keep the failure on the turn's message, so the sidebar can say Failed after the stream is gone.
+        if (state === 'error' && error) {
+            const fresh = ctx.store.chat(project.id, chat.id);
+            const last = fresh?.messages.at(-1);
+            if (fresh && last?.role === 'assistant') {
+                last.metadata = { ...(last.metadata || {}), error: error.slice(0, 500) };
+                ctx.store.saveChat(project.id, fresh);
+            }
+        }
         ctx.bus.emit({ type: 'run', projectId: project.id, chatId: chat.id, state, error });
     };
     /** Persists the messages the stream produced so far (after each step and at the end). */
