@@ -554,6 +554,14 @@ export function runClaudeTurn(
             };
         };
 
+    /**
+     * The turn a session-scoped callback (hook, gate, plan capture) belongs to. Those callbacks are created when the
+     * session opens and live across turns, so they must not use this function's own `turnId` (the opening turn's).
+     * @param cs the chat's query session
+     * @returns the id of the turn currently (or most recently) running on the session
+     */
+    const currentTurn = (cs: ChatSession): string => cs.turnId || turnId;
+
     /** File contents before a write, keyed by tool use id (the PostToolUse hook records the edit). */
     const before = new Map<string, { rel: string; text: string | null }>();
     const preWrite: HookCallback = async (input: any, toolUseID) => {
@@ -582,7 +590,12 @@ export function runClaudeTurn(
                       ? { content: [{ type: 'text', text: resp }] }
                       : resp;
                 recordCreated(project.path, r, (rel, text) => {
-                    ctx.ledger.record(project.id, { chatId: chat.id, turnId, path: rel, kind: 'agent' }, null, text);
+                    ctx.ledger.record(
+                        project.id,
+                        { chatId: chat.id, turnId: currentTurn(cs), path: rel, kind: 'agent' },
+                        null,
+                        text
+                    );
                 });
                 ctx.bus.emit({ type: 'files', projectId: project.id });
                 return {};
@@ -601,7 +614,7 @@ export function runClaudeTurn(
                 project.id,
                 kid
                     ? { chatId: kid.childChatId, parentChatId: chat.id, turnId: kid.turnId, path: b.rel, kind: 'agent' }
-                    : { chatId: chat.id, turnId, path: b.rel, kind: 'agent' },
+                    : { chatId: chat.id, turnId: currentTurn(cs), path: b.rel, kind: 'agent' },
                 b.text,
                 after
             );
@@ -615,7 +628,7 @@ export function runClaudeTurn(
             // Sub-agents never write plans (parent-only), so a plan write is always the parent's.
             if (kid) return {};
             // A plan file: record it on the chat, and hand its check problems to Claude with the tool's result.
-            const plan = notePlanWrite(ctx, project.id, chat.id, turnId, b.rel, after);
+            const plan = notePlanWrite(ctx, project.id, chat.id, currentTurn(cs), b.rel, after);
             if (!plan || after === null) return {};
             const problems = await checkPlanText(ctx, project, chat.id, after).catch(() => []);
             const errors = problems.filter((p) => p.severity === 'error').length;
@@ -637,7 +650,7 @@ export function runClaudeTurn(
         const id = toolUseID || randomUUID();
         if (markdown) {
             ensureTool(turn, id, 'ExitPlanMode', input);
-            const saved = saveCapturedPlan(ctx, project, chat.id, turnId, markdown);
+            const saved = saveCapturedPlan(ctx, project, chat.id, turn.turnId, markdown);
             turn.captured.set(id, saved.path);
         }
         return { behavior: 'deny' as const, message: PLAN_CAPTURED };
@@ -910,6 +923,8 @@ export function runClaudeTurn(
                 limit: null,
             };
             cs.turn = turn;
+            // The session's hooks read the current turn from here (they were created with the opening turn).
+            cs.turnId = turnId;
             // Stop: interrupt the turn and close the session (the reference app's interrupt), so the next turn
             // starts fresh from the saved session id.
             const onAbort = () => {

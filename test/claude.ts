@@ -332,6 +332,26 @@ try {
         );
     }
 
+    // multi_turn_writes: the session's hooks are made by its first turn; a write on the second turn must still be
+    // recorded under the second turn (per-turn undo, diffs and rewind read the ledger's turnId).
+    use('multi_turn_writes');
+    c = await trpc('chats.create', { projectId: pid }, true);
+    await trpc('chats.setModel', { projectId: pid, chatId: c.id, model: sel }, true);
+    await send(pid, c.id, 'Write the first note');
+    await waitIdle(c.id);
+    r = await send(pid, c.id, 'Write the second note');
+    ok('multi-turn writes: no replay mismatch', !r.chunks.some((x) => x.type === 'error'));
+    await waitIdle(c.id);
+    {
+        rec = await trpc('chats.get', { projectId: pid, chatId: c.id });
+        const users = rec.messages.filter((m: any) => m.role === 'user').map((m: any) => m.id);
+        const edits = srv.ctx.ledger.all(pid).filter((e) => e.chatId === c.id);
+        const turnOf = (path: string) => edits.find((e) => e.path === path)?.turnId;
+        ok('multi-turn writes: two ledger records', edits.length === 2, JSON.stringify(edits));
+        ok('multi-turn writes: turn 1 write under turn 1', turnOf('notes-a.md') === users[0], turnOf('notes-a.md'));
+        ok('multi-turn writes: turn 2 write under turn 2', turnOf('notes-b.md') === users[1], turnOf('notes-b.md'));
+    }
+
     // tool_allowed: a read-only command and a write, recorded in the ledger.
     use('tool_allowed');
     c = await trpc('chats.create', { projectId: pid }, true);

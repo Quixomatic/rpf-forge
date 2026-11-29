@@ -224,6 +224,20 @@ export function RightPanel({ projectId, dev, onRestart }: { projectId: string; d
             icon: <BotIcon className="size-3" />,
         })),
     ];
+    // A newly opened or activated tab (an "Agent: …" tab appears at the end of a crowded strip) can sit outside the
+    // scrolled strip: bring it into view (T3's RightPanelTabs). A sub-agent tab renders only once its chat loads, so
+    // its arrival in the strip re-runs this too.
+    const stripRef = React.useRef<HTMLDivElement>(null);
+    const activeShown = tabs.some((t) => t.id === ui.panelTab);
+    React.useEffect(() => {
+        if (!activeShown) return;
+        const strip = stripRef.current;
+        if (!strip || strip.scrollWidth <= strip.clientWidth) return;
+        strip.querySelector<HTMLElement>("[data-active-tab='true']")?.scrollIntoView({
+            block: 'nearest',
+            inline: 'nearest',
+        });
+    }, [ui.panelTab, activeShown]);
     const menuIndex = menu ? order.indexOf(menu.id) : -1;
     const menuItems: PointMenuItem[] = menu
         ? [
@@ -254,7 +268,10 @@ export function RightPanel({ projectId, dev, onRestart }: { projectId: string; d
             )}
             style={sheet ? undefined : { width: ui.panelWidth }}
         >
-            <div className="flex h-[var(--topbar-h)] shrink-0 items-center gap-1 overflow-x-auto pl-2 [scrollbar-width:none]">
+            <div
+                ref={stripRef}
+                className="flex h-[var(--topbar-h)] shrink-0 items-center gap-1 overflow-x-auto pl-2 [scrollbar-width:none]"
+            >
                 {tabs.map((t) => (
                     // The reference app's tab: the icon slot turns into a close X while the tab is hovered; a middle
                     // click closes it too.
@@ -271,6 +288,7 @@ export function RightPanel({ projectId, dev, onRestart }: { projectId: string; d
                             setMenu({ at: { x: e.clientX, y: e.clientY }, id: t.id });
                         }}
                         title={t.title}
+                        data-active-tab={ui.panelTab === t.id}
                         className={cn(
                             'group/tab flex h-6 max-w-36 shrink-0 cursor-pointer items-center gap-0.5 rounded-md pr-2 pl-1.5 text-xs',
                             ui.panelTab === t.id

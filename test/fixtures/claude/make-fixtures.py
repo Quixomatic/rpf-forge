@@ -430,6 +430,22 @@ SCENARIOS = {
         result(2, cost=0.03),
         EXIT,
     ],
+    # Two turns on one session, each with a write: the session's hooks (made by the first turn) must record each
+    # write under the turn that made it, not the turn that opened the session.
+    'multi_turn_writes': [
+        start('multi_turn_writes', ['Write the first note', 'Write the second note']),
+        out('query.open', OPEN),
+        prompt(1, 'Write the first note'),
+        init(),
+        *write_file('msg_w1', 'toolu_wa', 'notes-a.md', 'First note.\n'),
+        *text_message('msg_w2', 'Wrote the first note.'),
+        result(1),
+        prompt(2, 'Write the second note'),
+        *write_file('msg_w3', 'toolu_wb', 'notes-b.md', 'Second note.\n'),
+        *text_message('msg_w4', 'Wrote the second note.'),
+        result(2, cost=0.03),
+        EXIT,
+    ],
     # A read-only command and a file write: both pass the gate without asking; the write lands in the ledger.
     # Sub-agents (§8.2): two Agent calls in one message, a frame before its task_started (buffered), SubagentStart
     # context, a builder's write inside its paths and its refused write to portal.mjs, a command that needs approval

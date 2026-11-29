@@ -64,6 +64,11 @@ export interface ChatSession {
     sessionId: string;
     /** The turn currently reading this session (the gate and hooks write into it). */
     turn: any | null;
+    /**
+     * The id of the turn that last started on this session. Set at each turn start and kept after the turn ends: the
+     * session's hooks outlive the turn that opened it, so they read the current turn here, never a captured one.
+     */
+    turnId?: string;
     idle?: ReturnType<typeof setTimeout>;
     /** The Safety switches the session's tool list was built for (a change reopens the session). */
     safetyKey?: string;
