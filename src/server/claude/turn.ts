@@ -7,6 +7,7 @@ import type { Connection, ModelSelection } from '../settings.ts';
 import type { ChatRecord, ForgeMessageMeta, ForgeUIMessage, ProjectEntry } from '../store.ts';
 import { lineStat } from '../agent/file-tools.ts';
 import { resolveInRoot } from '../agent/sandbox.ts';
+import { attachmentsDir, claudeAttachmentContent } from '../attachments.ts';
 import { systemPrompt } from '../agent/prompt.ts';
 import { recordUsage } from '../usage.ts';
 import { CLAUDE_TOOLS, DISALLOWED_TOOLS, RPF_SERVER, WRITE_TOOLS, claudePlanTools, makeGate, uiTool } from './gate.ts';
@@ -175,7 +176,10 @@ export function runClaudeTurn(
 ): Response {
     const provider = ctx.claude;
     const last = chat.messages[chat.messages.length - 1]!;
-    const promptText = last.parts.map((p: any) => (p.type === 'text' ? p.text : '')).join('\n');
+    const promptText = (last.parts as any[])
+        .filter((p) => p.type === 'text')
+        .map((p) => p.text)
+        .join('\n');
     const turnId = last.id;
     const startedAt = new Date().toISOString();
     const facts = ctx.core.workspaceFacts(project.path);
@@ -250,6 +254,7 @@ export function runClaudeTurn(
             mcpPinned: (name) => !!info.get(name)?.pinned,
             ask: (req) => askUser(cs, req),
             planMode,
+            readRoots: [attachmentsDir(ctx.core.home, project.id)],
             remember: (prefix) => {
                 const c = ctx.store.chat(project.id, chat.id);
                 if (c && !(c.allowPrefixes || []).includes(prefix)) {
@@ -324,6 +329,8 @@ export function runClaudeTurn(
                 // rpf's MCP instructions drop the remote-authoring workflow ("get_context first"), which contradicts
                 // Forge's own (forge-mcp serverInstructions).
                 RPFORGE_MCP_HOST: 'forge',
+                // ref_add may copy chat attachments from this project's store (and only from there and the workspace).
+                FORGE_ATTACHMENTS_DIR: attachmentsDir(ctx.core.home, project.id),
                 ...(browser ? { FORGE_DEV_ATTACH: browser } : {}),
             },
         };
@@ -497,21 +504,30 @@ export function runClaudeTurn(
                 messageMetadata: { model: selection, createdAt: startedAt, runner: 'claude' },
             });
             const effort = compileEffort(selection.model, selection.effort);
+            // Attachments and `@ref:` mentions (T3's Claude message): image blocks first, then the text with each
+            // attachment's saved-path line and the reference envelope.
+            const shaped = claudeAttachmentContent(last, {
+                home: ctx.core.home,
+                projectId: project.id,
+                dir: project.path,
+            });
             // `$skill` mentions from the composer: installed skills go to Claude Code's own loader as `/name`.
             const prompt = expandSkillsForClaude(
-                promptText,
+                shaped ? shaped.text : promptText,
                 listSkills(project.path, ctx.core.skillsDir?.(), conn.homePath || undefined)
             );
             // The effort prefix ("Ultrathink:") goes first; a skill command keeps its own block so it still starts one.
             const skillCommand = !Array.isArray(prompt) && prompt !== promptText && prompt.startsWith('/');
+            const text = !effort.promptPrefix
+                ? prompt
+                : skillCommand
+                  ? [effort.promptPrefix.trim(), prompt as string]
+                  : Array.isArray(prompt)
+                    ? [effort.promptPrefix + prompt[0], ...prompt.slice(1)]
+                    : effort.promptPrefix + prompt;
+            // Images must precede the text blocks (a skill command still starts its own block after them).
             cs.session.offer(
-                !effort.promptPrefix
-                    ? prompt
-                    : skillCommand
-                      ? [effort.promptPrefix.trim(), prompt as string]
-                      : Array.isArray(prompt)
-                        ? [effort.promptPrefix + prompt[0], ...prompt.slice(1)]
-                        : effort.promptPrefix + prompt
+                shaped?.images.length ? [...shaped.images, ...(Array.isArray(text) ? text : [text])] : text
             );
 
             /** Open stream blocks of the current message: index → { id, kind }. */

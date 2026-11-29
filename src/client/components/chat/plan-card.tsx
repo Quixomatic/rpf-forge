@@ -201,7 +201,15 @@ export function ProposedPlanCard({
                     <div className={cn('relative', collapsed && 'max-h-104 overflow-hidden')}>
                         <Markdown text={shown} headingOffset={3} />
                         {collapsed && (
-                            <div className="pointer-events-none absolute inset-x-0 bottom-0 h-24 bg-linear-to-t from-card/95 via-card/80 to-transparent" />
+                            // The fade is the card's own visible color (card at 70% over the page): the reference
+                            // app's from-card/95 is lighter than that in Forge's dark theme and showed as a band.
+                            <div
+                                className="pointer-events-none absolute inset-x-0 bottom-0 h-24"
+                                style={{
+                                    background:
+                                        'linear-gradient(to top, color-mix(in srgb, var(--card) 70%, var(--background)) 5%, color-mix(in srgb, color-mix(in srgb, var(--card) 70%, var(--background)) 80%, transparent) 50%, transparent)',
+                                }}
+                            />
                         )}
                     </div>
                     {canCollapse && (

@@ -5,7 +5,17 @@ import { useSyncExternalStore } from 'react';
  * terminal drawer, the theme. A tiny external store instead of a state library: a handful of keys, read everywhere.
  */
 
-export type PanelTab = 'build' | 'preview' | 'agent' | 'diff' | 'files' | 'file' | 'terminal' | 'problems' | 'plan';
+export type PanelTab =
+    | 'build'
+    | 'preview'
+    | 'agent'
+    | 'diff'
+    | 'files'
+    | 'file'
+    | 'refs'
+    | 'terminal'
+    | 'problems'
+    | 'plan';
 /** A right panel tab: one of the fixed tabs, or an open file's own tab (`file:<root-relative path>`). */
 export type PanelTabId = PanelTab | `file:${string}`;
 export type Theme = 'system' | 'light' | 'dark';

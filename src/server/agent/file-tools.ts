@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, s
 import { dirname, join } from 'node:path';
 import { tool, type ToolSet } from 'ai';
 import { z } from 'zod';
-import { MAX_WRITE_BYTES, SKIP_DIRS, SandboxError, resolveInRoot, writeRefusal } from './sandbox.ts';
+import { MAX_WRITE_BYTES, SKIP_DIRS, SandboxError, resolveInRoot, resolveReadable, writeRefusal } from './sandbox.ts';
 
 /**
  * Forge's own file tools (design §5.1), scoped to the project folder. Reads run freely; writes run and report a line
@@ -147,8 +147,9 @@ export function grepForModel(o: any): { type: 'text'; value: string } | { type: 
  * The file tool set for a project.
  * @param root the project folder (absolute)
  * @param onWrite ledger hook
+ * @param readRoots folders read_file may also read (absolute paths only): the chat attachment store
  */
-export function fileTools(root: string, onWrite: WriteHook = () => {}): ToolSet {
+export function fileTools(root: string, onWrite: WriteHook = () => {}, readRoots: string[] = []): ToolSet {
     /** Writes a file inside the root after the refusal checks, creating folders. */
     const write = (path: string, content: string) => {
         const { abs, rel } = resolveInRoot(root, path);
@@ -172,7 +173,7 @@ export function fileTools(root: string, onWrite: WriteHook = () => {}): ToolSet 
                 limit: z.number().int().min(1).max(MAX_READ_LINES).optional(),
             }),
             execute: async ({ path, offset, limit }) => {
-                const { abs, rel } = resolveInRoot(root, path);
+                const { abs, rel } = resolveReadable(root, path, readRoots);
                 if (!existsSync(abs)) return { path: rel, error: 'not found' };
                 const st = statSync(abs);
                 if (st.isDirectory()) return { path: rel, error: 'is a folder (use list_dir)' };

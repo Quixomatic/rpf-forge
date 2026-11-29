@@ -20,7 +20,9 @@ export interface Trigger {
 export type Segment =
     | { type: 'text'; text: string }
     | { type: 'mention'; path: string; source: string }
-    | { type: 'skill'; name: string; source: string };
+    | { type: 'skill'; name: string; source: string }
+    /** `@ref:<id>`: a design reference (references/<id>), sent with a context envelope. */
+    | { type: 'reference'; id: string; source: string };
 
 const isSpace = (c: string | undefined) => !!c && /\s/.test(c);
 
@@ -107,6 +109,7 @@ export function serializeFileLink(path: string): string {
 // A token must be followed by whitespace (or, for the end-of-prompt variants, the end) to become a chip, so typing
 // `$skil` or `@src/Ca` doesn't chip half a word.
 const FILE_LINK = /(^|\s)\[((?:\\.|&#9[13];|&(?!#9[13];)|[^[\]\\&]){0,512})\]\(([^)\s]+)\)(?=\s|$)/g;
+const REF_MENTION = /(^|\s)@ref:([a-z0-9][a-z0-9-]{0,63})(?=\s)/g;
 const AT_MENTION = /(^|\s)@(?:"((?:\\.|[^"\\])*)"|([^\s@"]+))(?=\s)/g;
 const SKILL =
     /(^|\s)\p{Sc}(?![0-9][0-9_]*(?:[kKmMbBtT]|[eE][0-9]+)?(?:\s|$))(?=[a-zA-Z0-9:_-]*[a-zA-Z])([a-zA-Z0-9][a-zA-Z0-9:_-]*)(?=\s)/gu;
@@ -146,6 +149,12 @@ export function collectTokens(text: string, skillNames?: ReadonlySet<string>): T
         const start = (m.index ?? 0) + pre.length;
         const end = (m.index ?? 0) + m[0].length;
         out.push({ start, end, seg: { type: 'mention', path, source: text.slice(start, end) } });
+    }
+    // `@ref:<id>` first: it would otherwise read as a mention of a file named "ref:<id>".
+    for (const m of text.matchAll(REF_MENTION)) {
+        const start = (m.index ?? 0) + (m[1]?.length ?? 0);
+        const end = (m.index ?? 0) + m[0].length;
+        out.push({ start, end, seg: { type: 'reference', id: m[2]!, source: text.slice(start, end) } });
     }
     for (const m of text.matchAll(AT_MENTION)) {
         const pre = m[1] || '';

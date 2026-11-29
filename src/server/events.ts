@@ -21,6 +21,8 @@ export type ForgeEvent =
     | { type: 'claude' }
     | { type: 'terminals'; projectId: string }
     | { type: 'files'; projectId: string }
+    /** The project's references changed (added, captured, described, removed). */
+    | { type: 'refs'; projectId: string }
     | { type: 'push'; projectId: string; state: 'planned' | 'pushing' | 'done' }
     | { type: 'agent'; projectId: string; running: boolean; headless?: boolean }
     | {

@@ -104,14 +104,18 @@ function isImagePart(p: any): boolean {
 
 /**
  * Keeps only the newest screenshots as images (design §4.1): older image parts in tool results become one text line,
- * so long browser sessions don't fill the window with pictures. Returns new message objects; the input is unchanged.
+ * so long browser sessions don't fill the window with pictures. The newest user message's attachments are exempt.
+ * Returns new message objects; the input is unchanged.
  */
 export function pruneImages(messages: ModelMessage[], keep = KEEP_IMAGES): ModelMessage[] {
     let seen = 0;
     const out = messages.slice();
+    // The images the user attached to the newest message always go whole (the turn is about them); older
+    // attachments count with the screenshots, and their saved-path lines stay in the text.
+    const newestUser = out.findLastIndex((m) => m.role === 'user');
     for (let i = out.length - 1; i >= 0; i--) {
         const m: any = out[i];
-        if (!Array.isArray(m.content)) continue;
+        if (!Array.isArray(m.content) || i === newestUser) continue;
         let changed = false;
         const content = m.content.map((c: any) => {
             if (c.type === 'tool-result' && c.output?.type === 'content' && Array.isArray(c.output.value)) {

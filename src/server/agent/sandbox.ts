@@ -61,6 +61,31 @@ export function resolveInRoot(root: string, p: string): { abs: string; rel: stri
 }
 
 /**
+ * Resolves a path for a read: inside the project (resolveInRoot), or inside one of the extra read-only roots (the
+ * chat attachment store, whose saved paths the model is given). Writes never use this.
+ * @param root the project root
+ * @param p the model's path
+ * @param extra absolute folders readable besides the project
+ * @returns `{ abs, rel }`; rel is the absolute path (forward slashes) for a file under an extra root
+ * @throws SandboxError when the path is in none of them
+ */
+export function resolveReadable(root: string, p: string, extra: string[] = []): { abs: string; rel: string } {
+    try {
+        return resolveInRoot(root, p);
+    } catch (e) {
+        const raw = String(p ?? '').trim();
+        if (!isAbsolute(raw)) throw e;
+        for (const x of extra) {
+            if (!existsSync(x)) continue;
+            const base = realpathSync.native(x);
+            const abs = realish(resolve(raw));
+            if (inside(base, abs)) return { abs, rel: abs.split(sep).join('/') };
+        }
+        throw e;
+    }
+}
+
+/**
  * Whether the agent may write a root-relative path. Returns the reason when it may not.
  * @param rel root-relative path (forward slashes)
  */

@@ -22,7 +22,10 @@ import { cn } from '@/lib/utils';
 import { useOpenSettings } from '@/lib/settings-nav';
 import { setUi } from '@/lib/ui-state';
 import { detectTrigger, replaceRange, sameTrigger, serializeFileLink, type Trigger } from '@/lib/composer-triggers';
-import { PromptEditor, rememberFolder, type PromptEditorHandle } from './prompt-editor';
+import { PromptEditor, referenceTitles, rememberFolder, type PromptEditorHandle } from './prompt-editor';
+import { AttachmentStrip } from './attachment-strip';
+import { useComposerAttachments, type AttachmentFilePart } from '@/lib/attachments';
+import { MAX_INPUT_CHARS, foldsPaste, nextPastedTextName } from '../../../shared/attachments';
 import {
     ComposerMenu,
     optionId,
@@ -370,7 +373,8 @@ export function Composer({
     mode = 'build',
     onMode,
 }: {
-    onSend: (text: string) => void;
+    /** Sends the text and the uploaded attachments (file parts naming the store's ids). */
+    onSend: (text: string, files: AttachmentFilePart[]) => void;
     onStop?: () => void;
     running?: boolean;
     model: ModelChoice | null;
@@ -401,6 +405,12 @@ export function Composer({
     // File comments made in the File tab wait here as chips and go out with the next message.
     const { projectId } = useParams({ strict: false }) as { projectId?: string };
     const comments = useReviewComments(projectId);
+    // T3's attachments: paste, drop and the picker, uploaded to the project's store as they arrive.
+    const attachments = useComposerAttachments(projectId);
+    const picker = React.useRef<HTMLInputElement>(null);
+    // Ctrl/Cmd+Shift+V keeps a long paste inline (T3's paste-as-text shortcut): the keydown comes before the paste.
+    const pasteInline = React.useRef(false);
+    const [dragging, setDragging] = React.useState(false);
     // "Add to chat" in the Files tree appends a mention to whichever composer is on screen.
     React.useEffect(
         () =>
@@ -415,6 +425,9 @@ export function Composer({
     const nav = useNavigate();
     const openSettings = useOpenSettings();
     const groups = useQuery(trpc.models.queryOptions());
+    // Reference titles for the `@ref:` chips' tooltips.
+    const refList = useQuery({ ...trpc.refs.list.queryOptions({ projectId: projectId || '' }), enabled: !!projectId });
+    for (const r of refList.data?.refs || []) referenceTitles.set(r.id, r.title);
     const claude = groups.data?.find((g) => g.connectionId === model?.connectionId)?.kind === 'claude-subscription';
     const skills = useComposerSkills(projectId);
     // Descriptions by name: the chips draw only names that exist and show the description as their tooltip.
@@ -463,6 +476,7 @@ export function Composer({
             if (item.kind === 'directory') rememberFolder(item.path);
             return replaceTrigger(`${serializeFileLink(item.path)} `);
         }
+        if (item.type === 'reference') return replaceTrigger(`@ref:${item.refId} `);
         if (item.type === 'skill') return replaceTrigger(`$${item.skill.name} `);
         if (item.type === 'provider-command') return replaceTrigger(`/${item.name} `);
         if (item.command === 'compact') return replaceTrigger('/compact ');
@@ -477,7 +491,7 @@ export function Composer({
 
     const send = () => {
         const t = text.trim();
-        if ((!t && !comments.length) || running) return;
+        if ((!t && !comments.length && !attachments.ready) || running || attachments.uploading) return;
         // /plan is ours: it switches the mode instead of going to the model.
         if (/^\/plan$/i.test(t) && onMode) {
             onMode(mode === 'plan' ? 'build' : 'plan');
@@ -492,7 +506,7 @@ export function Composer({
             triggers.reset(null);
             return;
         }
-        onSend(projectId ? withReviewComments(t, takeReviewComments(projectId)) : t);
+        onSend(projectId ? withReviewComments(t, takeReviewComments(projectId)) : t, attachments.take());
         setText('');
         triggers.reset(null);
     };
@@ -500,6 +514,7 @@ export function Composer({
     /** Menu keys first (move, pick, dismiss), then Enter sends. */
     const onKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
         if (e.nativeEvent.isComposing) return;
+        pasteInline.current = e.key.toLowerCase() === 'v' && e.shiftKey && (e.ctrlKey || e.metaKey) && !e.altKey;
         if (menuOpen && menu.items.length > 0) {
             const i = Math.max(
                 0,
@@ -550,7 +565,34 @@ export function Composer({
                         onSelect={select}
                     />
                 )}
-                <div className="composer-surface relative isolate z-10 rounded-2xl shadow-[var(--shadow-composer)]">
+                <div
+                    className={cn(
+                        'composer-surface relative isolate z-10 rounded-2xl shadow-[var(--shadow-composer)]',
+                        dragging && 'ring-2 ring-primary/40'
+                    )}
+                    // Files dropped on the composer attach (T3's composer drop).
+                    onDragOver={(e) => {
+                        if (!projectId || !e.dataTransfer.types.includes('Files')) return;
+                        e.preventDefault();
+                        setDragging(true);
+                    }}
+                    onDragLeave={(e) => {
+                        if (!e.currentTarget.contains(e.relatedTarget as Node)) setDragging(false);
+                    }}
+                    onDrop={(e) => {
+                        setDragging(false);
+                        if (!projectId || !e.dataTransfer.files.length) return;
+                        e.preventDefault();
+                        attachments.add(Array.from(e.dataTransfer.files));
+                        editor.current?.focus();
+                    }}
+                >
+                    <AttachmentStrip
+                        items={attachments.list}
+                        projectId={projectId}
+                        onRemove={attachments.remove}
+                        error={attachments.error}
+                    />
                     {comments.length > 0 && projectId && (
                         <div className="flex flex-wrap gap-x-3 gap-y-1 px-4 pt-3">
                             {comments.map((c) => (
@@ -578,6 +620,20 @@ export function Composer({
                             menuOpen={menuOpen}
                             ariaControls={listId}
                             ariaActiveDescendant={menuOpen && activeId ? optionId(listId, activeId) : undefined}
+                            onPasteIntake={(data, pasted) => {
+                                const inline = pasteInline.current;
+                                pasteInline.current = false;
+                                if (!projectId) return false;
+                                // Pasted images and files attach (screenshots from the clipboard).
+                                const files = Array.from(data.files || []);
+                                if (files.length) return attachments.add(files) || true;
+                                // A long paste folds into pasted-text.txt unless kept inline (T3's foldPastedText).
+                                if (inline || !foldsPaste(pasted, text.length + pasted.length > MAX_INPUT_CHARS))
+                                    return false;
+                                const name = nextPastedTextName(attachments.list.map((a) => a.name));
+                                attachments.add([new File([pasted], name, { type: 'text/plain' })], 'pasted-text');
+                                return true;
+                            }}
                             placeholder={pending ? 'Answer the approval first, or type to send after it' : placeholder}
                             className="block max-h-52 min-h-[2lh] w-full overflow-y-auto bg-transparent text-sm leading-relaxed break-words whitespace-pre-wrap text-foreground outline-none data-[empty]:before:pointer-events-none data-[empty]:before:text-muted-foreground data-[empty]:before:content-[attr(data-placeholder)]"
                         />
@@ -621,11 +677,31 @@ export function Composer({
                         </div>
                     ) : (
                         <div className="flex items-center gap-0.5 px-2 pb-2">
-                            <Tip label="Attach files (coming soon)">
-                                <Button variant="ghost" size="icon-sm" disabled>
-                                    <PaperclipIcon />
+                            <Tip label="Attach files">
+                                <Button
+                                    variant="ghost"
+                                    size="icon-sm"
+                                    aria-label="Attach files"
+                                    disabled={!projectId}
+                                    onPointerDown={(e) => e.preventDefault()}
+                                    onClick={() => picker.current?.click()}
+                                >
+                                    {/* The clip's weight sits in its upper loop; 1px down reads as centered. */}
+                                    <PaperclipIcon className="translate-y-px" />
                                 </Button>
                             </Tip>
+                            <input
+                                ref={picker}
+                                type="file"
+                                multiple
+                                className="hidden"
+                                onChange={(e) => {
+                                    const files = Array.from(e.currentTarget.files ?? []);
+                                    e.currentTarget.value = '';
+                                    attachments.add(files);
+                                    editor.current?.focus();
+                                }}
+                            />
                             {context && (
                                 <Tip
                                     label={
@@ -685,9 +761,13 @@ export function Composer({
                             ) : (
                                 <button
                                     onClick={send}
-                                    disabled={(!text.trim() && !comments.length) || !model}
+                                    disabled={
+                                        (!text.trim() && !comments.length && !attachments.ready) ||
+                                        !model ||
+                                        attachments.uploading
+                                    }
                                     aria-label="Send"
-                                    title="Send (Enter)"
+                                    title={attachments.uploading ? 'Waiting for attachments to upload' : 'Send (Enter)'}
                                     className="relative isolate flex size-9 items-center justify-center overflow-hidden rounded-full bg-primary text-primary-foreground shadow-xs transition-all duration-150 enabled:cursor-pointer enabled:shadow-primary/24 enabled:inset-shadow-[0_1px_rgb(255_255_255/16%)] hover:scale-105 hover:bg-[color-mix(in_srgb,var(--primary)_90%,var(--background))] active:shadow-none active:inset-shadow-[0_1px_rgb(0_0_0/8%)] disabled:pointer-events-none disabled:bg-foreground/12 disabled:text-muted-foreground disabled:shadow-none sm:size-8"
                                 >
                                     <svg width="14" height="14" viewBox="0 0 14 14" fill="none" aria-hidden="true">

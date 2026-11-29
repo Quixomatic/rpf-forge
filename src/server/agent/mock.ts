@@ -21,6 +21,9 @@ import type { LanguageModelV4, LanguageModelV4Prompt, LanguageModelV4StreamPart 
  *   from the plan text in the message), then report the phase done (tests: auto-continue);
  * - `keep todos`: one todo call with three steps (tests: the todo row);
  * - `review comments?`: say how many review comments the message carried (tests: comments reach the model);
+ * - `attachments?`: say how many images and saved-path lines and reference entries the message carried (tests:
+ *   attachments and `@ref:` mentions reach the model);
+ * - the vision helper's describe prompt: a fixed caption naming how many images it got (tests: captions, no network);
  * - anything else: list the project root, read a README if there is one, then summarize.
  */
 
@@ -64,6 +67,16 @@ function lastUserText(prompt: LanguageModelV4Prompt): string {
                 .trim();
     }
     return '';
+}
+
+/** Image parts in the last user message. */
+function lastUserImages(prompt: LanguageModelV4Prompt): number {
+    for (let i = prompt.length - 1; i >= 0; i--) {
+        const m = prompt[i]!;
+        if (m.role === 'user')
+            return m.content.filter((p: any) => p.type === 'file' && /^image\//.test(String(p.mediaType))).length;
+    }
+    return 0;
 }
 
 /** The tool results since the last user message, in order (name + output value). */
@@ -206,6 +219,18 @@ export function nextStep(prompt: LanguageModelV4Prompt, toolNames: string[] = []
                 ],
             };
         return { text: 'Working through the list.' };
+    }
+    if (user.startsWith('Describe this reference image')) {
+        const n = lastUserImages(prompt);
+        return { text: `Replay caption: a page with a dark header, a centered search and three cards (${n} image).` };
+    }
+    if (/^attachments\?/i.test(user)) {
+        const images = lastUserImages(prompt);
+        const saved = (user.match(/\[Attached (?:image|file) "[^"]+" is saved at: /g) || []).length;
+        const refs = (user.match(/<context kind="reference" id="[^"]+">/g) || []).length;
+        return {
+            text: `I see ${images} image${images === 1 ? '' : 's'}, ${saved} saved path${saved === 1 ? '' : 's'} and ${refs} reference${refs === 1 ? '' : 's'}.`,
+        };
     }
     if (/^review comments\?/i.test(user)) {
         const n = (user.match(/<review_comment /g) || []).length;

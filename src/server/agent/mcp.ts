@@ -6,6 +6,9 @@ import { createMCPClient } from '@ai-sdk/mcp';
 import { StdioMCPTransport } from '@ai-sdk/mcp/mcp-stdio';
 import type { ForgeContext } from '../context.ts';
 import { projectDir } from '../paths.ts';
+import type { ModelSelection } from '../settings.ts';
+import { describeReferenceImage } from '../describe.ts';
+import { attachmentsDir } from '../attachments.ts';
 
 /**
  * rpf's MCP tools for the agent (design §5.1): one `rpf mcp --profile <p>` child per open project (stdio, the CLI's
@@ -17,13 +20,31 @@ import { projectDir } from '../paths.ts';
  */
 
 /** Effect classes (§5.2) as they apply to MCP tools. */
-export type McpEffect = 'read' | 'local-write' | 'workspace-write' | 'remote-write' | 'push' | 'never';
+export type McpEffect = 'read' | 'local-write' | 'workspace-write' | 'remote-write' | 'push' | 'capture' | 'never';
 
 /**
  * rpf tools that only create new local files in the project (never overwrite, never reach the instance), like Forge's
  * own write_file: allowed without a click, and their files go into the edit ledger.
  */
 export const LOCAL_CREATE_TOOLS = new Set(['scaffold_component']);
+
+/**
+ * The reference tools that write (references/ only, .plans/forge-portal-builder.md §7): allowed in plan mode too,
+ * since studying references is part of planning. ref_capture of an external URL still asks each time.
+ */
+export const REF_WRITE_TOOLS = new Set(['ref_add', 'ref_capture']);
+
+/**
+ * Whether a call needs the user's click before it runs: instance and workspace writes always; ref_capture when it
+ * opens an external URL (egress beyond Forge's list, §7.4: an approval row each time, never "always allow"), not for
+ * a page of the instance.
+ * @param effect the tool's effect class
+ * @param input the call's input
+ */
+export function mcpNeedsApproval(effect: McpEffect, input: any): boolean {
+    if (effect === 'capture') return !input?.instance;
+    return effect === 'remote-write' || effect === 'workspace-write';
+}
 
 /**
  * The effect class of an MCP tool.
@@ -35,6 +56,9 @@ export function classifyMcpTool(name: string, readOnly: boolean): McpEffect {
     if (name === 'workspace_push') return 'push';
     // The agent browser is read-only (rpf refuses its instance writes), so driving it is a read.
     if (name.startsWith('dev_')) return 'read';
+    // A capture opens a page in the capture browser; keeping files as a reference only writes references/.
+    if (name === 'ref_capture') return 'capture';
+    if (name === 'ref_add') return 'local-write';
     if (LOCAL_CREATE_TOOLS.has(name)) return 'local-write';
     // workspace_pull / resolve / rename rewrite local files from the instance or change the manifest.
     if (name.startsWith('workspace_')) return readOnly ? 'read' : 'workspace-write';
@@ -178,6 +202,8 @@ export class McpManager {
         Object.assign(env, {
             FORGE_WORKSPACE_ROOTS: project.path,
             FORGE_DEV_HEADLESS: '1',
+            // ref_add may copy chat attachments from this project's store (and only from there and the workspace).
+            FORGE_ATTACHMENTS_DIR: attachmentsDir(this.ctx.core.home, projectId),
             ...(browser ? { FORGE_DEV_ATTACH: browser } : {}),
         });
         const transport = new StdioMCPTransport({
@@ -225,7 +251,8 @@ export class McpManager {
         safety: Safety,
         chatId = '',
         onCreate?: (rel: string, text: string) => void,
-        readOnly = false
+        readOnly = false,
+        model: { vision?: boolean; chatModel?: ModelSelection } = {}
     ): Promise<{ tools: ToolSet; error?: string }> {
         const project = this.ctx.store.project(projectId);
         if (!project) return { tools: {}, error: 'Unknown project' };
@@ -240,7 +267,7 @@ export class McpManager {
             const effect = classifyMcpTool(d.name, d.annotations?.readOnlyHint !== false);
             if (effect === 'never') continue;
             if (effect === 'remote-write' && !safety.remoteWrites) continue;
-            if (readOnly && effect !== 'read') continue;
+            if (readOnly && effect !== 'read' && !REF_WRITE_TOOLS.has(d.name)) continue;
             const schema = structuredClone(d.inputSchema || { type: 'object', properties: {} });
             const pinned = !!schema.properties?.workspace;
             if (pinned) {
@@ -253,7 +280,7 @@ export class McpManager {
                 inputSchema: jsonSchema(schema),
                 // Instance and workspace writes always wait for a click (§5.2: never automatic, never "always allow").
                 // A real push is refused below: pushes go through the push dialog (F4), never the model.
-                needsApproval: effect === 'remote-write' || effect === 'workspace-write',
+                needsApproval: (input: any) => mcpNeedsApproval(effect, input),
                 execute: async (input: any) => {
                     const args = { ...(input || {}) };
                     // The chat driving the browser decides about its writes (Browser writes, write-gate.ts).
@@ -273,12 +300,40 @@ export class McpManager {
                     if (effect === 'local-write' && onCreate && !r?.isError) recordCreated(project.path, r, onCreate);
                     // The agent browser may have moved: the Preview's "Open <route>" chip follows it.
                     if (d.name.startsWith('dev_')) this.ctx.bus.emit({ type: 'agent', projectId, running: true });
+                    if (REF_WRITE_TOOLS.has(d.name) && !r?.isError) this.ctx.bus.emit({ type: 'refs', projectId });
+                    // A model without vision gets ref_view's description instead of the image: made once by the
+                    // vision helper and cached in ref.json (§10).
+                    if (d.name === 'ref_view' && model.vision === false && !r?.isError)
+                        return this.describeView(project, r, model.chatModel);
                     return this.convert(projectId, r);
                 },
                 toModelOutput: ({ output }: { output: any }) => this.forModel(projectId, output, d.name),
             });
         }
         return { tools: out };
+    }
+
+    /**
+     * ref_view for a model without vision: the image is left out, and its description is made with the vision helper
+     * when the reference has none yet (then cached). A failed description says why instead.
+     */
+    private async describeView(project: { id: string; path: string }, r: any, chatModel?: ModelSelection) {
+        const text = (r?.content || []).find((c: any) => c.type === 'text')?.text || '{}';
+        let json: any = {};
+        try {
+            json = JSON.parse(text);
+        } catch {
+            json = {};
+        }
+        if (!json.description && json.id) {
+            try {
+                json.description = await describeReferenceImage(this.ctx, project, json.id, json.file, chatModel);
+            } catch (e) {
+                json.descriptionError = String((e as Error)?.message || e).slice(0, 300);
+            }
+        }
+        json.note = "This model can't view images: this is the reference image's description.";
+        return { result: json };
     }
 
     /** MCP result → our tool output: parsed JSON (or text), screenshots as blob ids, the error flag. */

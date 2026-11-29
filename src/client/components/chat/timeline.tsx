@@ -30,6 +30,7 @@ import {
     type ToolPart,
 } from './work-rows';
 import { PlanRevisedRow, ProposedPlanCard } from './plan-card';
+import { MessageAttachments, messageAttachments } from './message-attachments';
 
 /**
  * The chat timeline (design §3.4): centered at 46rem; user messages in a tinted bubble on the right; assistant text
@@ -89,7 +90,11 @@ export function blocks(m: ForgeMessage, streaming: boolean): Block[] {
 /** The user's message bubble with its hover bar (time, Edit from here, Copy). */
 function UserMessage({ m, busy }: { m: ForgeMessage; busy: boolean }) {
     const { onRewind } = React.useContext(ChatContext);
-    const text = m.parts.map((p: any) => (p.type === 'text' ? p.text : '')).join('\n');
+    // Text parts only: file parts (attachments) would otherwise add blank lines.
+    const text = (m.parts as any[])
+        .filter((p) => p.type === 'text')
+        .map((p) => p.text)
+        .join('\n');
     // File links and `$skill` names show as the composer's chips.
     const { projectId } = useParams({ strict: false }) as { projectId?: string };
     const skills = useComposerSkills(projectId);
@@ -101,9 +106,15 @@ function UserMessage({ m, busy }: { m: ForgeMessage; busy: boolean }) {
     // folds the plan, which the card above already shows (Forge's deviation: the reference app shows the text raw).
     const build = /^(PLEASE IMPLEMENT (?:PHASE \S+ OF )?THIS PLAN \([^)]+\)):\n/.exec(text);
     const [planOpen, setPlanOpen] = React.useState(false);
+    // Attachments show above the bubble (T3's user message media); a message of only attachments has no bubble.
+    const attachments = messageAttachments(m.parts as any[]);
     return (
         <div className="group flex flex-col items-end gap-1 pb-4" data-timeline-message={m.id}>
-            <div className="max-w-[80%] rounded-2xl bg-message p-3 text-sm leading-relaxed break-words whitespace-pre-wrap text-message-foreground ring-1 ring-[var(--bubble-ring)] ring-inset">
+            {projectId && attachments.length > 0 && <MessageAttachments items={attachments} projectId={projectId} />}
+            <div
+                hidden={!text.trim() && attachments.length > 0}
+                className="max-w-[80%] rounded-2xl bg-message p-3 text-sm leading-relaxed break-words whitespace-pre-wrap text-message-foreground ring-1 ring-[var(--bubble-ring)] ring-inset"
+            >
                 {build ? (
                     <>
                         {build[1]}

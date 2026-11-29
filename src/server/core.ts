@@ -123,6 +123,22 @@ export interface ForgeCore {
      * references/index.json. Never rejects for an unreachable instance.
      */
     planContext?(dir: string): Promise<{ patternIds: string[] | null; referenceIds: string[] }>;
+    /**
+     * Captures a page into references/ with rpf's capture browser (forge-core refs/capture.ts, the same function as
+     * `rpf refs capture` and the MCP's ref_capture). `instance: true` uses the workspace profile's UI session.
+     * Resolves the saved reference entry; rejects with a readable message (and a `code`).
+     */
+    captureReference?(
+        dir: string,
+        input: {
+            url: string;
+            widths?: number[];
+            modes?: ('light' | 'dark')[];
+            instance?: boolean;
+            id?: string;
+            title?: string;
+        }
+    ): Promise<Record<string, any>>;
 }
 
 /** The local extras the wizard offers (rpf init's "Also write"). */

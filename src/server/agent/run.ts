@@ -39,6 +39,13 @@ import { runClaudeTurn } from '../claude/turn.ts';
 import { reissueExpiredApprovals } from '../approvals.ts';
 import { expandSkillsInline, listSkills } from '../skills.ts';
 import { proposePlanTool, todoTool, withPlanChecks } from './plan-tools.ts';
+import { attachmentsDir, readAttachment, shapeUserMessages } from '../attachments.ts';
+import {
+    ATTACHMENT_SCHEME,
+    attachmentIdOf,
+    attachmentLimitError,
+    type AttachmentMeta,
+} from '../../shared/attachments.ts';
 import { PLAN_CAPTURED, PLAN_MODE_INSTRUCTIONS, checkPlanText, notePlanWrite, saveCapturedPlan } from '../plans.ts';
 
 /**
@@ -169,19 +176,35 @@ export function settleOpenToolCalls(chat: ChatRecord, keepLast: boolean): number
  * Merges the browser's message into the stored chat.
  * @throws RunError for a message that is neither a new user turn nor an approval answer
  */
-export function mergeIncoming(chat: ChatRecord, msg: ForgeUIMessage): void {
+export function mergeIncoming(
+    chat: ChatRecord,
+    msg: ForgeUIMessage,
+    attachment: (id: string) => AttachmentMeta | null = () => null
+): void {
     // Calls left open in earlier messages (or in the newest one, when a new turn starts) get a result first.
     settleOpenToolCalls(chat, msg.role !== 'user');
     const last = chat.messages[chat.messages.length - 1];
     if (msg.role === 'user') {
         if (chat.messages.some((m) => m.id === msg.id))
             throw new RunError(409, 'duplicate', 'That message was already sent');
-        // Only text and file parts come from the user; anything else in a user message is dropped.
-        const parts = msg.parts.filter((p) => p.type === 'text' || p.type === 'file');
+        // Only text parts and stored attachments (file parts naming a `forge-attachment:` this project's store has)
+        // come from the user; anything else in a user message, and bytes or URLs in a file part, is dropped.
+        const files: AttachmentMeta[] = [];
+        const parts = (msg.parts as any[]).flatMap((p: any): ForgeUIMessage['parts'] => {
+            if (p.type === 'text') return [{ type: 'text', text: String(p.text ?? '') }];
+            if (p.type !== 'file') return [];
+            const id = attachmentIdOf(p.url);
+            const a = id ? attachment(id) : null;
+            if (!a) return [];
+            files.push(a);
+            return [{ type: 'file', mediaType: a.mimeType, filename: a.name, url: `${ATTACHMENT_SCHEME}${a.id}` }];
+        });
+        const limit = attachmentLimitError(files);
+        if (limit) throw new RunError(400, 'attachments', limit);
         chat.messages.push({ id: msg.id, role: 'user', parts, metadata: { createdAt: new Date().toISOString() } });
         if (chat.title === 'New chat') {
             const t = parts.find((p) => p.type === 'text');
-            chat.title = titleFrom(t && 'text' in t ? t.text : '');
+            chat.title = titleFrom(t && 'text' in t ? t.text : files[0]?.name || '');
         }
         return;
     }
@@ -192,6 +215,15 @@ export function mergeIncoming(chat: ChatRecord, msg: ForgeUIMessage): void {
         return;
     }
     throw new RunError(400, 'bad_message', 'Expected a user message or an approval answer');
+}
+
+/**
+ * The attachment lookup mergeIncoming checks file parts against: this project's store.
+ * @param ctx the server context
+ * @param projectId the project
+ */
+export function attachmentLookup(ctx: ForgeContext, projectId: string): (id: string) => AttachmentMeta | null {
+    return (id) => readAttachment(ctx.core.home, projectId, id);
 }
 
 /**
@@ -222,13 +254,13 @@ export async function runChat(ctx: ForgeContext, body: ChatRequest): Promise<Res
         if (body.message.role !== 'user')
             throw new RunError(409, 'no_pending_approval', 'Claude approvals are answered while the turn runs');
         if (ctx.claude.limit?.blocked) throw new RunError(429, 'usage_limit', ctx.claude.limit.message);
-        mergeIncoming(chat, body.message);
+        mergeIncoming(chat, body.message, attachmentLookup(ctx, project.id));
         chat.model = selection;
         ctx.store.saveChat(project.id, chat);
         ctx.bus.emit({ type: 'chats', projectId: project.id });
         return runClaudeTurn(ctx, project, chat, conn, selection);
     }
-    mergeIncoming(chat, body.message);
+    mergeIncoming(chat, body.message, attachmentLookup(ctx, project.id));
     // An approval signed under a key this server no longer has (the key file was removed or replaced) would fail
     // inside streamText with a raw signature error. Issue it again instead and ask for a fresh answer.
     if (body.message.role === 'assistant' && reissueExpiredApprovals(ctx.approvalSecret, chat.messages.at(-1))) {
@@ -551,6 +583,10 @@ export async function modelRequest(
         notePlanWrite(ctx, project.id, chat.id, turnId, rel, after);
         return id;
     };
+    // The model's vision decides how images reach it (attachments, screenshots, ref_view).
+    const stored = conn.models.find((m) => m.id === selection.model);
+    const info = stored ? effectiveModel(conn.kind, stored) : modelInfo(conn.kind, selection.model);
+    const images = imageMode(conn, info);
     // rpf's local creates (scaffold_component) land in the same ledger as creations.
     const mcp = await ctx.mcp.tools(
         project.id,
@@ -559,7 +595,8 @@ export async function modelRequest(
         (rel, text) => {
             onWrite(rel, null, text);
         },
-        planMode
+        planMode,
+        { vision: images !== 'none', chatModel: selection }
     );
     // The current content hash of a project file (for "unchanged since your last read").
     const fileHash = (rel: string) => {
@@ -573,7 +610,8 @@ export async function modelRequest(
     const tools: ToolSet = trimTools(
         dedupeReads(
             {
-                ...fileTools(project.path, onWrite),
+                // The chat attachment store is readable too (T3 hands agents attachment paths to read).
+                ...fileTools(project.path, onWrite, [attachmentsDir(ctx.core.home, project.id)]),
                 ...mcp.tools,
                 ask: askTool,
                 shell: shellTool(ctx, project.id),
@@ -634,9 +672,6 @@ export async function modelRequest(
         (planMode ? `\n\n---\n\n${PLAN_MODE_INSTRUCTIONS}` : '') +
         // Layer 5 (design §4): the summary of compacted turns, last so the stable layers above stay cacheable.
         (summary ? `\n\n# Summary of earlier turns (compacted)\n\n${summary}` : '');
-    const stored = conn.models.find((m) => m.id === selection.model);
-    const info = stored ? effectiveModel(conn.kind, stored) : modelInfo(conn.kind, selection.model);
-    const images = imageMode(conn, info);
     const store = (full: string) => ctx.ledger.putText(project.id, full)!;
     return {
         // Anthropic caches explicitly: a breakpoint after the system layers, and one on the newest message each step
@@ -651,7 +686,11 @@ export async function modelRequest(
                   }
                 : systemText,
         messages: await convertToModelMessages(
-            withSkillsInline(chat.messages.slice(visibleFrom(chat)), project.path, ctx.core.skillsDir?.()),
+            // Attachments (saved-path lines, images where the model sees them) and `@ref:` context envelopes.
+            shapeUserMessages(
+                withSkillsInline(chat.messages.slice(visibleFrom(chat)), project.path, ctx.core.skillsDir?.()),
+                { home: ctx.core.home, projectId: project.id, dir: project.path, vision: images !== 'none' }
+            ),
             { tools }
         ),
         prepareStep: ({ messages }) => {

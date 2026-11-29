@@ -23,6 +23,7 @@ import { Composer, type InteractionMode, type ModelChoice, type PendingApproval,
 import { Timeline, fmtTokens, fmtUsd, type ForgeMessage } from './timeline';
 import { BrowserWrites } from './browser-writes';
 import { ChatContext, describe, toolName, type ToolPart } from './work-rows';
+import type { AttachmentFilePart } from '@/lib/attachments';
 
 /**
  * A chat: header with the workspace bar, the timeline, and the composer. Messages come from disk (tRPC) and runs
@@ -31,12 +32,20 @@ import { ChatContext, describe, toolName, type ToolPart } from './work-rows';
  */
 
 /** First messages typed on a project's draft screen, handed to the chat view that opens next. */
-const drafts = new Map<string, { text: string; model: ModelChoice | null }>();
+const drafts = new Map<string, { text: string; model: ModelChoice | null; files?: AttachmentFilePart[] }>();
 /** Text to put back in a chat's composer when it opens (a rewound message). */
 const prefills = new Map<string, string>();
 
-export const queueDraft = (chatId: string, text: string, model: ModelChoice | null) =>
-    drafts.set(chatId, { text, model });
+export const queueDraft = (chatId: string, text: string, model: ModelChoice | null, files: AttachmentFilePart[] = []) =>
+    drafts.set(chatId, { text, model, files });
+
+/**
+ * A user message for useChat: the text and the stored attachments (file parts naming the store's ids).
+ * @param text the prompt
+ * @param files the attachments
+ */
+const userMessage = (text: string, files: AttachmentFilePart[] = []) =>
+    files.length ? { text, files: files as any } : { text };
 
 /** Plain text of an approval for the composer line. */
 function approvalSummary(p: ToolPart): string {
@@ -235,7 +244,7 @@ function ChatInner({
         if (d.model) setModel(d.model);
         modelRef.current = d.model;
         setRunStarted(Date.now());
-        c.sendMessage({ text: d.text });
+        c.sendMessage(userMessage(d.text, d.files));
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [chatId]);
 
@@ -385,10 +394,10 @@ function ChatInner({
                         setModel(m);
                         setModelMut.mutate({ projectId, chatId, model: m });
                     }}
-                    onSend={(text) => {
+                    onSend={(text, files) => {
                         setError(undefined);
                         setRunStarted(Date.now());
-                        c.sendMessage({ text });
+                        c.sendMessage(userMessage(text, files));
                     }}
                     onStop={() => {
                         c.stop();
@@ -625,9 +634,9 @@ export function useStartChat(projectId: string) {
     const trpc = useTRPC();
     const nav = useNavigate();
     const create = useMutation(trpc.chats.create.mutationOptions());
-    return async (text: string, model: ModelChoice | null) => {
+    return async (text: string, model: ModelChoice | null, files: AttachmentFilePart[] = []) => {
         const chat = await create.mutateAsync({ projectId });
-        queueDraft(chat.id, text, model);
+        queueDraft(chat.id, text, model, files);
         nav({ to: '/p/$projectId/c/$chatId', params: { projectId, chatId: chat.id } });
     };
 }

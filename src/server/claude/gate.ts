@@ -1,6 +1,6 @@
 import { classifyCommand, commandPrefix } from '../agent/commands.ts';
-import { classifyMcpTool, type McpEffect, type Safety } from '../agent/mcp.ts';
-import { resolveInRoot, writeRefusal } from '../agent/sandbox.ts';
+import { REF_WRITE_TOOLS, classifyMcpTool, type McpEffect, type Safety } from '../agent/mcp.ts';
+import { resolveInRoot, resolveReadable, writeRefusal } from '../agent/sandbox.ts';
 import type { PermissionResult } from '@anthropic-ai/claude-agent-sdk';
 
 /**
@@ -97,6 +97,8 @@ export interface GateContext {
      * and every rpf tool that isn't a read are refused; Claude Code's own plan mode stops them first, this is the fence.
      */
     planMode?: boolean;
+    /** Folders the read tools may open besides the project (absolute paths): the chat attachment store. */
+    readRoots?: string[];
 }
 
 /** The refusal a write gets in plan mode. */
@@ -129,7 +131,10 @@ export function makeGate(g: GateContext) {
             if (p === undefined) return READ_TOOLS.has(toolName) ? allow(input) : deny('A file path is required');
             let rel: string;
             try {
-                rel = resolveInRoot(g.root, p).rel;
+                // Reads may also open the chat attachment store (the saved paths the prompt names); writes may not.
+                rel = READ_TOOLS.has(toolName)
+                    ? resolveReadable(g.root, p, g.readRoots || []).rel
+                    : resolveInRoot(g.root, p).rel;
             } catch (e) {
                 return deny(String((e as Error).message));
             }
@@ -173,7 +178,7 @@ export function makeGate(g: GateContext) {
             const ro = g.mcpReadOnly(name);
             const effect: McpEffect = classifyMcpTool(name, ro !== false);
             if (effect === 'never') return deny(`${name} isn't offered in Forge`);
-            if (g.planMode && effect !== 'read') return deny(PLAN_MODE_REFUSAL);
+            if (g.planMode && effect !== 'read' && !REF_WRITE_TOOLS.has(name)) return deny(PLAN_MODE_REFUSAL);
             // Only tools whose schema has `workspace` get it: the others reject unknown fields (additionalProperties).
             const pinned = g.mcpPinned(name) ? { ...input, workspace: g.root } : input;
             if (effect === 'push') {
@@ -182,6 +187,20 @@ export function makeGate(g: GateContext) {
                         'Pushes run from the push dialog: plan with dryRun: true, then ask the user to review and push it'
                     );
                 return allow({ ...pinned, dryRun: true });
+            }
+            // A capture of an external URL is egress beyond Forge's list: the user approves each one (never "always");
+            // a page of the instance runs, like the agent browser.
+            if (effect === 'capture') {
+                if (input.instance) return allow(pinned);
+                const widths = Array.isArray(input.widths) ? input.widths.join(' and ') : '1440 and 390';
+                const a = await g.ask({
+                    toolUseID: opts.toolUseID,
+                    toolName,
+                    input: pinned,
+                    kind: 'capture',
+                    reason: `capture: ${String(input.url || '')} at ${widths}`,
+                });
+                return a.approved ? allow(pinned) : deny('The user declined this capture');
             }
             // Local creates (scaffold_component) are like write_file: new files only, recorded in the ledger by the hook.
             if (effect === 'read' || effect === 'local-write') return allow(pinned);

@@ -381,7 +381,9 @@ export function UsagePage() {
                                                 ? 'Chat runs'
                                                 : k.key === 'compaction'
                                                   ? 'Compactions'
-                                                  : 'Titles',
+                                                  : k.key === 'caption'
+                                                    ? 'Image descriptions'
+                                                    : 'Titles',
                                         value: value(k),
                                         color: COLORS[(i + 3) % COLORS.length]!,
                                     }))}

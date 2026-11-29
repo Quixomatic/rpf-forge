@@ -5,6 +5,7 @@ import {
     CircleAlertIcon,
     FileDiffIcon,
     FolderTreeIcon,
+    LibraryBigIcon,
     ListChecksIcon,
     MousePointerClickIcon,
     PlusIcon,
@@ -23,16 +24,17 @@ import { TerminalPanel } from './terminal-panel';
 import { DiffTab } from './diff-tab';
 import { PointMenu, type PointMenuItem } from './files/surface';
 import { PlanTab } from './plan-tab';
+import { ReferencesTab } from './references-tab';
 import { BuildPlanTab, usePanelPlans } from './build-plan-tab';
 import { Preview, type DevInfo } from './preview';
 import { Button } from './ui/button';
 import { MenuContent, MenuItem, MenuRoot, MenuTrigger } from './ui/primitives';
 
 /**
- * The right panel (design §3.4): tabs for Preview, Agent browser, Diff, Files, Terminal, Problems and Push plan,
- * resizable from its left edge. Tabs fill in phase by phase; each shows what it will hold until then. While the chat
- * (or the project) has plans, a Build plan tab is pinned first (.plans/forge-portal-builder.md §6.4): it has no close
- * button and goes away with the plans.
+ * The right panel (design §3.4): tabs for Preview, Agent browser, Diff, Files, References, Terminal, Problems and
+ * Push plan, resizable from its left edge. Tabs fill in phase by phase; each shows what it will hold until then.
+ * While the chat (or the project) has plans, a Build plan tab is pinned first (.plans/forge-portal-builder.md §6.4):
+ * it has no close button and goes away with the plans.
  */
 
 /** The pinned Build plan tab (shown only while there are plans). */
@@ -43,6 +45,7 @@ const TABS: { id: PanelTab; label: string; icon: LucideIcon }[] = [
     { id: 'agent', label: 'Agent', icon: MousePointerClickIcon },
     { id: 'diff', label: 'Diff', icon: FileDiffIcon },
     { id: 'files', label: 'Files', icon: FolderTreeIcon },
+    { id: 'refs', label: 'References', icon: LibraryBigIcon },
     { id: 'terminal', label: 'Terminal', icon: SquareTerminalIcon },
     { id: 'problems', label: 'Problems', icon: CircleAlertIcon },
     { id: 'plan', label: 'Push plan', icon: UploadIcon },
@@ -307,6 +310,8 @@ export function RightPanel({ projectId, dev, onRestart }: { projectId: string; d
                     <React.Suspense fallback={null}>
                         <FilePanel key={ui.panelTab} projectId={projectId} path={fileOfTab(ui.panelTab)} />
                     </React.Suspense>
+                ) : ui.panelTab === 'refs' ? (
+                    <ReferencesTab projectId={projectId} />
                 ) : ui.panelTab === 'plan' ? (
                     <PlanTab projectId={projectId} />
                 ) : ui.panelTab === 'files' ? (

@@ -8,6 +8,8 @@ import { CSRF_COOKIE, RUN_COOKIE, guard, safeEqual, type Keys } from './security
 import { router } from './trpc.ts';
 import { readBlob } from './agent/mcp.ts';
 import { resolveInRoot } from './agent/sandbox.ts';
+import { AttachmentError, readAttachment, saveAttachment } from './attachments.ts';
+import { getRef, REF_IMAGE_TYPES, resolveInRef } from '../../../forge-core/src/refs/refs.ts';
 
 /**
  * The Hono app (design §1b): the guard, the enter link, the AI SDK chat endpoint, tRPC, and the prebuilt client.
@@ -107,6 +109,67 @@ export function createApp(ctx: ForgeContext, keys: Keys, appDir: string, port: (
         return c.body(new Uint8Array(b), 200, {
             'Content-Type': type,
             'Cache-Control': 'private, max-age=31536000, immutable',
+        });
+    });
+
+    // Chat attachments (T3's attachment store): the composer uploads each file as it is attached and sends only its
+    // id with the message. The body is the raw file; its name and the pasted-text source ride in headers.
+    app.post('/api/attachments/:projectId', async (c) => {
+        const project = ctx.store.project(c.req.param('projectId'));
+        if (!project) return c.json({ code: 'no_project', message: 'Unknown project' }, 404);
+        let name = 'file';
+        try {
+            name = decodeURIComponent(c.req.header('x-forge-name') || 'file');
+        } catch {
+            // keep the default
+        }
+        try {
+            const bytes = new Uint8Array(await c.req.arrayBuffer());
+            const meta = saveAttachment(ctx.core.home, project.id, {
+                name,
+                mimeType: c.req.header('content-type') || 'application/octet-stream',
+                bytes,
+                source: c.req.header('x-forge-source') === 'pasted-text' ? 'pasted-text' : undefined,
+            });
+            return c.json(meta);
+        } catch (e) {
+            if (e instanceof AttachmentError) return c.json({ code: 'refused', message: e.message }, e.status as 400);
+            return c.json({ code: 'failed', message: (e as Error).message }, 500);
+        }
+    });
+
+    // An attachment's bytes (composer tiles, the user bubble): images inline, anything else as a download.
+    app.get('/api/attachments/:projectId/:id', (c) => {
+        const project = ctx.store.project(c.req.param('projectId'));
+        const a = project ? readAttachment(ctx.core.home, project.id, c.req.param('id')) : null;
+        if (!a) return c.text('not found', 404);
+        const inline = a.type === 'image' && c.req.query('download') !== '1';
+        return c.body(new Uint8Array(readFileSync(a.path)), 200, {
+            'Content-Type': inline ? a.mimeType : 'application/octet-stream',
+            'Cache-Control': 'private, max-age=31536000, immutable',
+            'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'; sandbox",
+            ...(inline ? {} : { 'Content-Disposition': `attachment; filename*=UTF-8''${encodeURIComponent(a.name)}` }),
+        });
+    });
+
+    // A reference's image (the References tab's thumbnails), through the reference read rules (no escape).
+    app.get('/api/refs/:projectId/:id/file', (c) => {
+        const project = ctx.store.project(c.req.param('projectId'));
+        if (!project || project.missing) return c.text('not found', 404);
+        const r = getRef(project.path, c.req.param('id'));
+        if (!r) return c.text('not found', 404);
+        let abs: string;
+        try {
+            abs = resolveInRef(project.path, r, c.req.query('path') || '').abs;
+        } catch {
+            return c.text('not found', 404);
+        }
+        const type = REF_IMAGE_TYPES[extname(abs).toLowerCase()];
+        if (!type || !statSync(abs).isFile()) return c.text('not an image', 415);
+        return c.body(new Uint8Array(readFileSync(abs)), 200, {
+            'Content-Type': type,
+            'Cache-Control': 'no-store',
+            'Content-Security-Policy': "default-src 'none'; sandbox",
         });
     });
 

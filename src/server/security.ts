@@ -59,14 +59,18 @@ export function guard(keys: Keys, port: () => number): MiddlewareHandler {
             if (origin && c.req.method !== 'GET' && !hosts.has(origin.replace(/^https?:\/\//, '')))
                 return c.text('rpf forge: foreign origin', 403);
             // SSE (EventSource) can't set headers: the subscription is a GET and read-only, and the cookie gates it.
-            // The agent frames subscription and blob images are read-only GETs too, and so are the File tab's raw file
-            // bytes (image previews in an <img>, downloads through a link); the SameSite=Strict run cookie still gates
-            // them, so another site can't make the browser send it.
+            // The agent frames subscription, blob images, chat attachments and reference images are read-only GETs too,
+            // and so are the File tab's raw file bytes (image previews in an <img>, downloads through a link); the
+            // SameSite=Strict run cookie still gates them, so another site can't make the browser send it.
             const sse =
                 c.req.method === 'GET' &&
                 (path.startsWith('/api/trpc/events') ||
                     path.startsWith('/api/trpc/agent.frames') ||
                     path.startsWith('/api/blob/') ||
+                    /^\/api\/attachments\/[^/]+\/[^/]+$/.test(path) ||
+                    /^\/api\/refs\/[^/]+\/[^/]+\/file$/.test(path) ||
+                    /^\/api\/attachments\/[^/]+\/[^/]+$/.test(path) ||
+                    /^\/api\/refs\/[^/]+\/[^/]+\/file$/.test(path) ||
                     /^\/api\/files\/[^/]+\/raw$/.test(path));
             if (!sse && !safeEqual(c.req.header(CSRF_HEADER) || '', keys.csrf))
                 return c.text('rpf forge: missing token', 403);

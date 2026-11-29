@@ -28,11 +28,35 @@ export interface QuerySession extends AsyncIterable<SDKMessage> {
      * Offers the next user prompt to the session: one text, or the text blocks of one message (a skill command must
      * start its own block for Claude Code to expand it).
      */
-    offer(text: string | string[]): void;
+    offer(text: PromptInput): void;
     /** Interrupts the current turn (the session stays usable). */
     interrupt(): Promise<void>;
     /** Ends the session (closes the prompt stream and the process). */
     close(): void;
+}
+
+/** A Claude user content block Forge sends besides text: a base64 image (chat attachments). */
+export interface PromptImage {
+    type: 'image';
+    source: { type: 'base64'; media_type: string; data: string };
+}
+
+/** One prompt: a text, or the blocks of one message (texts and images). */
+export type PromptInput = string | (string | PromptImage | { type: 'text'; text: string })[];
+
+/**
+ * A prompt as a transcript lists it: texts as strings, an image as `{ type: 'image', media_type }` (no bytes).
+ * @param p the prompt
+ */
+export function promptForTranscript(p: PromptInput): string | (string | { type: 'image'; media_type: string })[] {
+    if (!Array.isArray(p)) return p;
+    return p.map((b) =>
+        typeof b === 'string'
+            ? b
+            : b.type === 'image'
+              ? { type: 'image' as const, media_type: b.source.media_type }
+              : b.text
+    );
 }
 
 /** The query's options as Forge sets them (a subset of the SDK's own Options). */
@@ -53,10 +77,12 @@ class PromptQueue implements AsyncIterable<SDKUserMessage> {
 
     /**
      * Adds one user message (resolves a waiting reader at once).
-     * @param text the prompt, or its text blocks
+     * @param text the prompt, or its blocks (strings become text blocks)
      */
-    push(text: string | string[]): void {
-        const content = Array.isArray(text) ? text.map((t) => ({ type: 'text', text: t })) : text;
+    push(text: PromptInput): void {
+        const content = Array.isArray(text)
+            ? text.map((t) => (typeof t === 'string' ? { type: 'text', text: t } : t))
+            : text;
         const m = {
             type: 'user',
             message: { role: 'user', content },
@@ -147,7 +173,10 @@ export type TranscriptFrame =
 /** What Forge must send at this point of a transcript. */
 export type OutboundFrame =
     | { type: 'query.open'; options: Record<string, unknown> }
-    | { type: 'prompt.offer'; message: { type: 'user'; message: { role: 'user'; content: string | string[] } } }
+    | {
+          type: 'prompt.offer';
+          message: { type: 'user'; message: { role: 'user'; content: ReturnType<typeof promptForTranscript> } };
+      }
     | {
           type: 'permission.response';
           /**
@@ -226,7 +255,7 @@ export function replayRunner(file: string, opts: { delayMs?: number } = {}): Que
         kind: `replay:${file}`,
         open(options) {
             const frames = readTranscript(file);
-            const prompts: (string | string[])[] = [];
+            const prompts: PromptInput[] = [];
             let promptWaiter: (() => void) | null = null;
             let interrupted = false;
             let interruptWaiter: (() => void) | null = null;
@@ -275,8 +304,8 @@ export function replayRunner(file: string, opts: { delayMs?: number } = {}): Que
                             if (o.type === 'prompt.offer') {
                                 while (!prompts.length && !closed) await new Promise<void>((r) => (promptWaiter = r));
                                 if (closed) return;
-                                const got = prompts.shift()!;
-                                const want: string | string[] = o.message.message.content;
+                                const got = promptForTranscript(prompts.shift()!);
+                                const want = o.message.message.content;
                                 // A transcript prompt of "*" accepts any text (fixtures shared by several tests); text
                                 // blocks are listed as an array of their texts.
                                 if (want !== '*' && JSON.stringify(got) !== JSON.stringify(want))

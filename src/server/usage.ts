@@ -33,7 +33,7 @@ export interface UsageRow extends Tokens {
     chatId: string;
     /** The assistant message the run produced ('' for compactions and titles). */
     messageId: string;
-    kind: 'run' | 'compaction' | 'title';
+    kind: 'run' | 'compaction' | 'title' | 'caption';
     connectionId: string;
     connectionKind: string;
     model: string;

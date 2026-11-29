@@ -21,6 +21,17 @@ import { runRpfJson } from './rpf-cli.ts';
 import { settleOpenToolCalls } from './agent/run.ts';
 import { listSkills } from './skills.ts';
 import { PlanError, approvePlan, buildPhase, nextPhase, viewPlan } from './plans.ts';
+import {
+    RefError,
+    addFiles,
+    linkFolder,
+    listRefs,
+    mainImage,
+    removeRef,
+    updateRef,
+} from '../../../forge-core/src/refs/refs.ts';
+import { readAttachment } from './attachments.ts';
+import { describeReferenceImage, visionHelper } from './describe.ts';
 
 /** A Claude turn's approval or question whose waiting turn is gone (it ended, or Forge restarted). */
 export const SDK_ANSWER_EXPIRED =
@@ -113,6 +124,20 @@ async function planned<T>(fn: () => T | Promise<T>): Promise<T> {
 }
 
 /** Throws NOT_FOUND for an unknown project id. */
+/** The licenses as a zod enum tuple. */
+const REF_LICENSE_VALUES = ['study-only', 'own', 'permissive'] as const;
+
+/** Runs a reference operation, turning its errors (bad path, unknown id) into readable tRPC errors. */
+function refCall<T>(fn: () => T): T {
+    try {
+        return fn();
+    } catch (e: any) {
+        if (e instanceof RefError)
+            throw new TRPCError({ code: e.code === 'not_found' ? 'NOT_FOUND' : 'BAD_REQUEST', message: e.message });
+        throw e;
+    }
+}
+
 function projectOr404(ctx: ForgeContext, id: string) {
     const p = ctx.store.project(id);
     if (!p) throw new TRPCError({ code: 'NOT_FOUND', message: 'Unknown project' });
@@ -660,6 +685,148 @@ export const router = t.router({
         usage: proc
             .input(z.object({ projectId: z.string(), chatId: z.string() }))
             .query(({ ctx, input }) => chatUsage(ctx.core.home, input.projectId, input.chatId)),
+    }),
+
+    /**
+     * References (.plans/forge-portal-builder.md §7): the References tab's list, folder links, license and notes,
+     * the user's own URL captures (no approval: the user started them), image descriptions with the vision helper,
+     * "Save to references" from chat attachments, and Remove. The same forge-core functions as `rpf refs` and the MCP.
+     */
+    refs: t.router({
+        /** The references with their main image (thumbnails) and whether capture and descriptions can run here. */
+        list: proc.input(z.object({ projectId: z.string() })).query(({ ctx, input }) => {
+            const p = projectOr404(ctx, input.projectId);
+            const helper = visionHelper(ctx, p.id);
+            return {
+                refs: listRefs(p.path).map((r) => ({ ...r, mainImage: mainImage(r) })),
+                canCapture: !!ctx.core.captureReference,
+                describeHelper: 'error' in helper ? { error: helper.error } : { model: helper.selection.model },
+            };
+        }),
+        link: proc
+            .input(
+                z.object({
+                    projectId: z.string(),
+                    path: z.string().min(1).max(1000),
+                    title: z.string().max(120).optional(),
+                    license: z.enum(REF_LICENSE_VALUES).optional(),
+                })
+            )
+            .mutation(({ ctx, input }) => {
+                const p = projectOr404(ctx, input.projectId);
+                const r = refCall(() =>
+                    linkFolder(p.path, { path: input.path, title: input.title, license: input.license })
+                );
+                ctx.bus.emit({ type: 'refs', projectId: p.id });
+                return r;
+            }),
+        update: proc
+            .input(
+                z.object({
+                    projectId: z.string(),
+                    id: z.string(),
+                    title: z.string().max(120).optional(),
+                    license: z.enum(REF_LICENSE_VALUES).optional(),
+                    notes: z.string().max(8000).optional(),
+                })
+            )
+            .mutation(({ ctx, input }) => {
+                const p = projectOr404(ctx, input.projectId);
+                const r = refCall(() =>
+                    updateRef(p.path, input.id, { title: input.title, license: input.license, notes: input.notes })
+                );
+                ctx.bus.emit({ type: 'refs', projectId: p.id });
+                return r;
+            }),
+        /** Remove: the user's own click (the agent tools never delete); a linked folder itself is never touched. */
+        remove: proc.input(z.object({ projectId: z.string(), id: z.string() })).mutation(({ ctx, input }) => {
+            const p = projectOr404(ctx, input.projectId);
+            refCall(() => removeRef(p.path, input.id));
+            ctx.bus.emit({ type: 'refs', projectId: p.id });
+            return { removed: input.id };
+        }),
+        capture: proc
+            .input(
+                z.object({
+                    projectId: z.string(),
+                    url: z.string().min(1).max(2000),
+                    widths: z.array(z.number().int().min(320).max(2560)).min(1).max(4).optional(),
+                    modes: z
+                        .array(z.enum(['light', 'dark']))
+                        .min(1)
+                        .max(2)
+                        .optional(),
+                    instance: z.boolean().optional(),
+                    title: z.string().max(120).optional(),
+                    id: z.string().max(64).optional(),
+                })
+            )
+            .mutation(async ({ ctx, input }) => {
+                const p = projectOr404(ctx, input.projectId);
+                if (!ctx.core.captureReference)
+                    throw new TRPCError({
+                        code: 'PRECONDITION_FAILED',
+                        message: 'Capture needs rpf forge (this build has no capture browser)',
+                    });
+                const { projectId: _p, ...rest } = input;
+                try {
+                    const r = await ctx.core.captureReference(p.path, rest);
+                    ctx.bus.emit({ type: 'refs', projectId: p.id });
+                    return r;
+                } catch (e: any) {
+                    throw new TRPCError({ code: 'BAD_REQUEST', message: String(e?.message || e) });
+                }
+            }),
+        /** Describes an image with the vision helper and caches it (a described image is returned as it is). */
+        describe: proc
+            .input(
+                z.object({
+                    projectId: z.string(),
+                    id: z.string(),
+                    file: z.string().optional(),
+                    force: z.boolean().optional(),
+                })
+            )
+            .mutation(async ({ ctx, input }) => {
+                const p = projectOr404(ctx, input.projectId);
+                try {
+                    const description = await describeReferenceImage(
+                        ctx,
+                        p,
+                        input.id,
+                        input.file,
+                        undefined,
+                        !!input.force
+                    );
+                    return { description };
+                } catch (e: any) {
+                    throw new TRPCError({ code: 'BAD_REQUEST', message: String(e?.message || e) });
+                }
+            }),
+        /** "Save to references": copies chat attachments into a new reference (or into an existing one). */
+        fromAttachments: proc
+            .input(
+                z.object({
+                    projectId: z.string(),
+                    attachmentIds: z.array(z.string()).min(1).max(100),
+                    title: z.string().max(120).optional(),
+                    into: z.string().optional(),
+                    license: z.enum(REF_LICENSE_VALUES).optional(),
+                })
+            )
+            .mutation(({ ctx, input }) => {
+                const p = projectOr404(ctx, input.projectId);
+                const files = input.attachmentIds.map((id) => {
+                    const a = readAttachment(ctx.core.home, p.id, id);
+                    if (!a) throw new TRPCError({ code: 'NOT_FOUND', message: 'That attachment is gone' });
+                    return { name: a.name, path: a.path };
+                });
+                const r = refCall(() =>
+                    addFiles(p.path, { files, title: input.title, into: input.into, license: input.license })
+                );
+                ctx.bus.emit({ type: 'refs', projectId: p.id });
+                return r;
+            }),
     }),
 
     /**

@@ -5,6 +5,7 @@ import {
     BotIcon,
     ListChecksIcon,
     FolderIcon,
+    LibraryBigIcon,
     Minimize2Icon,
     PackageIcon,
     SquarePenIcon,
@@ -38,7 +39,9 @@ export type MenuItem =
     | { id: string; type: 'path'; path: string; kind: 'file' | 'directory'; label: string; description: string }
     | { id: string; type: 'skill'; skill: SkillItem; label: string; description: string; viaSlash?: boolean }
     | { id: string; type: 'command'; command: ForgeCommand; label: string; description: string }
-    | { id: string; type: 'provider-command'; name: string; label: string; description: string };
+    | { id: string; type: 'provider-command'; name: string; label: string; description: string }
+    /** A design reference (references/<id>): picking it inserts `@ref:<id>`, a context chip. */
+    | { id: string; type: 'reference'; refId: string; label: string; description: string };
 
 /** The commands Forge offers, with the reference app's wording where the command is the same. */
 const COMMANDS: { command: ForgeCommand; description: string; startOnly?: boolean }[] = [
@@ -123,6 +126,12 @@ export function useComposerMenuItems(o: {
         enabled: isPath && !pathQuery.trim(),
         staleTime: 5_000,
     });
+    // References join the `@` menu (above files): `@ref:<id>` sends the reference as a context record.
+    const refs = useQuery({
+        ...trpc.refs.list.queryOptions({ projectId: o.projectId || '' }),
+        enabled: isPath,
+        staleTime: 5_000,
+    });
     const claudeCommands = useQuery({
         ...trpc.composer.claudeCommands.queryOptions(),
         enabled: o.claude && kind === 'slash-command',
@@ -136,14 +145,31 @@ export function useComposerMenuItems(o: {
                     ? (search.data?.entries || []).slice(0, PATH_LIMIT)
                     : []
                 : (top.data || []).map((e) => ({ path: e.path, kind: e.type === 'dir' ? 'directory' : 'file' }));
-            return entries.map((e) => ({
-                id: `path:${e.kind}:${e.path}`,
-                type: 'path',
-                path: e.path,
-                kind: e.kind,
-                label: basename(e.path),
-                description: e.path.slice(0, Math.max(0, e.path.lastIndexOf('/'))),
-            }));
+            const q = pathQuery.trim().toLowerCase().replace(/^ref:/, '');
+            const refItems: MenuItem[] = (refs.data?.refs || [])
+                .filter((r) => !q || r.id.includes(q) || r.title.toLowerCase().includes(q))
+                .slice(0, 5)
+                .map((r) => ({
+                    id: `ref:${r.id}`,
+                    type: 'reference',
+                    refId: r.id,
+                    label: `ref:${r.id}`,
+                    description: `${r.title} · ${r.kind}`,
+                }));
+            return [
+                ...refItems,
+                ...entries.map(
+                    (e) =>
+                        ({
+                            id: `path:${e.kind}:${e.path}`,
+                            type: 'path',
+                            path: e.path,
+                            kind: e.kind,
+                            label: basename(e.path),
+                            description: e.path.slice(0, Math.max(0, e.path.lastIndexOf('/'))),
+                        }) as MenuItem
+                ),
+            ];
         }
         if (o.trigger.kind === 'skill') {
             return rankItems(o.skills || [], o.trigger.query, scoreSkill, (s) => s.name).map((skill) => ({
@@ -370,6 +396,9 @@ function MenuRow({
             onClick={() => onSelect(item)}
         >
             {item.type === 'path' ? <FileTypeIcon path={item.path} kind={item.kind} /> : null}
+            {item.type === 'reference' ? (
+                <LibraryBigIcon aria-hidden="true" className="size-4 shrink-0 text-[oklch(0.62_0.16_292)]" />
+            ) : null}
             {Icon ? <Icon aria-hidden="true" className="size-4 shrink-0 text-muted-foreground" /> : null}
             <span className="flex min-w-0 flex-1 items-center gap-2">
                 <span className="max-w-[45%] min-w-0 shrink-0 truncate font-sans text-xs font-medium">

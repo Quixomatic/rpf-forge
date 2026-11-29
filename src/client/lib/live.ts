@@ -48,10 +48,15 @@ export function useLiveEvents(): void {
                         qc.invalidateQueries({ queryKey: trpc.diffs.files.pathKey() });
                         qc.invalidateQueries({ queryKey: trpc.diffs.file.pathKey() });
                         qc.invalidateQueries({ queryKey: trpc.files.tree.pathKey() });
+                        // references/ is a project folder too (the agent's ref_add / ref_capture, hand edits).
+                        qc.invalidateQueries({ queryKey: trpc.refs.list.pathKey() });
                         qc.invalidateQueries({ queryKey: trpc.edits.undone.queryKey({ projectId: e.projectId }) });
                         qc.invalidateQueries({ queryKey: trpc.projects.info.queryKey({ id: e.projectId }) });
                         // A plan card renders its file's current content (and its checks): any edit refreshes it.
                         qc.invalidateQueries({ queryKey: trpc.plans.list.pathKey() });
+                        break;
+                    case 'refs':
+                        qc.invalidateQueries({ queryKey: trpc.refs.list.queryKey({ projectId: e.projectId }) });
                         break;
                     case 'push':
                         qc.invalidateQueries({ queryKey: trpc.push.state.queryKey({ projectId: e.projectId }) });

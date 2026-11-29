@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { createPortal } from 'react-dom';
 import { FileTypeIcon } from '@/lib/file-icons';
-import { MessageCircleIcon } from 'lucide-react';
+import { LibraryBigIcon, MessageCircleIcon } from 'lucide-react';
 import { basename, splitReviewComments, splitSegments, type PromptPart, type Segment } from '@/lib/composer-triggers';
 import { Tip } from '../ui/primitives';
 
@@ -67,6 +67,7 @@ export function rememberFolder(path: string): void {
  * @param props.skillInfo the skill's description, when known
  */
 function ChipFace({ seg, skillInfo }: { seg: ChipHost['seg']; skillInfo?: string }) {
+    if (seg.type === 'reference') return <ReferenceChipFace id={seg.id} />;
     const label = seg.type === 'mention' ? basename(seg.path) || seg.path : seg.name;
     const isDir = seg.type === 'mention' && (/[\\/]$/.test(seg.path) || pickedFolders.has(seg.path));
     return (
@@ -85,6 +86,29 @@ function ChipFace({ seg, skillInfo }: { seg: ChipHost['seg']; skillInfo?: string
         </Tip>
     );
 }
+
+/**
+ * A reference mention's chip (`@ref:<id>`, the reference app's context chip): the library glyph and the id in the
+ * reference violet, the title in its tooltip when the References list knows it.
+ * @param props.id the reference id
+ */
+function ReferenceChipFace({ id }: { id: string }) {
+    const title = referenceTitles.get(id);
+    return (
+        <Tip label={title ? `Reference: ${title}` : `Reference ${id}`}>
+            <span
+                className="inline-flex max-w-full items-center gap-[0.2em] align-baseline leading-[normal] font-medium text-[oklch(0.58_0.16_292)] dark:text-[oklch(0.74_0.13_292)] [&_svg]:block [&_svg]:size-[1em] [&_svg]:shrink-0 [&_svg]:self-center"
+                aria-label={`Reference ${id}`}
+            >
+                <LibraryBigIcon />
+                <span className="block min-w-0 truncate">{id}</span>
+            </span>
+        </Tip>
+    );
+}
+
+/** Reference titles by id (filled by the References list query; chips read them for tooltips). */
+export const referenceTitles = new Map<string, string>();
 
 /**
  * The source text of a DOM subtree: text nodes as they are, chips as their source, line breaks as `\n`.
@@ -131,6 +155,11 @@ export const PromptEditor = React.forwardRef<
         ariaActiveDescendant?: string;
         menuOpen?: boolean;
         className?: string;
+        /**
+         * A paste, before it becomes text (the composer's attachment intake): files and long text are taken as
+         * attachments. Returns true when it took the paste.
+         */
+        onPasteIntake?: (data: DataTransfer, text: string) => boolean;
     }
 >(function PromptEditor(props, ref) {
     const { value, onChange, onCaret, skills } = props;
@@ -326,6 +355,7 @@ export const PromptEditor = React.forwardRef<
                     // Plain text only, inserted where the caret is (no markup from other apps).
                     e.preventDefault();
                     const t = e.clipboardData.getData('text/plain');
+                    if (props.onPasteIntake?.(e.clipboardData, t)) return;
                     document.execCommand('insertText', false, t);
                 }}
                 onDrop={(e) => e.preventDefault()}

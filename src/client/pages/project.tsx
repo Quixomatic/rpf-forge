@@ -61,7 +61,7 @@ function DraftHero({ projectId, name }: { projectId: string; name: string }) {
                     autoFocus
                     model={current}
                     onModel={setModel}
-                    onSend={(text) => start(text, current)}
+                    onSend={(text, files) => start(text, current, files)}
                     placeholder="Describe a change, ask about the portal, or paste an error"
                 />
             </div>
