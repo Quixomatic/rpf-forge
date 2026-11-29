@@ -491,13 +491,19 @@ export const CORE_TOOLS = new Set([
     'ask',
     'read_output',
     'load_tools',
-    // rpf: docs and the catalog
+    // rpf: docs and the catalog (search_catalog replaced list_components, which stays loadable)
     'search_docs',
     'read_doc',
-    'list_components',
+    'search_catalog',
     'describe_component',
     'read_component_source',
     'lookup_api',
+    // rpf: patterns before any new page or component (the reuse rule), and the data checks
+    'find_pattern',
+    'show_example',
+    'data_find_tables',
+    'describe_table',
+    'data_query',
     // rpf: new components (every file their kind needs) and the component stage
     'scaffold_component',
     'dev_stage',

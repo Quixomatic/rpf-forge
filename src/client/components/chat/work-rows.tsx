@@ -27,6 +27,13 @@ import {
     TerminalIcon,
     RotateCcwIcon,
     UsersIcon,
+    LayoutTemplateIcon,
+    PackageSearchIcon,
+    NetworkIcon,
+    SigmaIcon,
+    BracesIcon,
+    TableIcon,
+    MapPinIcon,
     type LucideIcon,
 } from 'lucide-react';
 import { cn, clock } from '@/lib/utils';
@@ -219,6 +226,18 @@ const MCP_ICONS: Record<string, LucideIcon> = {
     read_doc: BookOpenIcon,
     lookup_api: BookOpenIcon,
     describe_table: DatabaseIcon,
+    data_find_tables: DatabaseIcon,
+    data_query: TableIcon,
+    data_sample: TableIcon,
+    data_table_api: TableIcon,
+    data_relations: NetworkIcon,
+    data_stats: SigmaIcon,
+    data_graphql: BracesIcon,
+    find_pattern: LayoutTemplateIcon,
+    show_example: LayoutTemplateIcon,
+    search_catalog: PackageSearchIcon,
+    list_components: PackageSearchIcon,
+    where_used: MapPinIcon,
     check_component: HammerIcon,
     workspace_check: HammerIcon,
     workspace_status: GitCompareIcon,
@@ -243,14 +262,43 @@ function describeMcp(p: ToolPart, running: boolean): RowView {
     const i = p.input || {};
     const o = p.output || {};
     const icon = MCP_ICONS[name] || (name.startsWith('dev_') ? GlobeIcon : DiamondIcon);
-    const arg =
-        i.route || i.path || i.query || i.selector || i.component || i.table || i.portal || i.key || i.name || '';
+    // The data tools name their table (the work row shows which tables were read or sampled); data_graphql's query
+    // is a document, not a label.
+    const arg = name.startsWith('data_')
+        ? name === 'data_graphql'
+            ? ''
+            : i.table || i.query || ''
+        : i.intent ||
+          i.pattern ||
+          i.route ||
+          i.path ||
+          i.query ||
+          i.selector ||
+          i.component ||
+          i.table ||
+          i.portal ||
+          i.page ||
+          i.key ||
+          i.name ||
+          '';
     const verb: Record<string, [string, string]> = {
         dev_open: ['Opening', 'Opened'],
         dev_act: ['Acting', ACTED[i.action as string] || 'Acted'],
         dev_screenshot: ['Taking a screenshot', 'Took a screenshot'],
         dev_inspect: ['Inspecting the page', 'Inspected the page'],
         search_docs: ['Searching the docs', 'Searched the docs'],
+        find_pattern: ['Finding patterns for', 'Found patterns for'],
+        show_example: ['Opening the example', 'Opened the example'],
+        search_catalog: ['Searching the catalog for', 'Searched the catalog for'],
+        where_used: ['Finding where it is used:', 'Found where it is used:'],
+        data_find_tables: ['Finding tables', 'Found tables'],
+        describe_table: ['Reading the table', 'Read the table'],
+        data_relations: ['Reading relations of', 'Read relations of'],
+        data_query: ['Querying', 'Queried'],
+        data_sample: ['Sampling', 'Sampled'],
+        data_stats: ['Counting', 'Counted'],
+        data_graphql: ['Running a GraphQL query', 'Ran a GraphQL query'],
+        data_table_api: ['Reading rows of', 'Read rows of'],
         workspace_push: ['Planning a push', 'Planned a push'],
     };
     const v = verb[name];

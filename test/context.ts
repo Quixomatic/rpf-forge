@@ -461,7 +461,7 @@ try {
         );
         ok(
             'prompt: Claude turns name the preloaded rpf tools (dev_stage, scaffold_component)',
-            /dev_stage, read_doc, scaffold_component and workspace_check are loaded/.test(
+            /dev_stage, find_pattern, read_doc, scaffold_component and workspace_check are loaded/.test(
                 systemPrompt('/p', null, guide, { claude: true })
             )
         );
@@ -477,6 +477,36 @@ try {
         ok(
             'core tools: scaffold_component and dev_stage are sent up front',
             CORE_TOOLS.has('scaffold_component') && CORE_TOOLS.has('dev_stage')
+        );
+        // B3: patterns and the data checks up front; search_catalog replaces list_components; the rest deferred.
+        ok(
+            'core tools: find_pattern, show_example, search_catalog, data_find_tables, describe_table, data_query',
+            [
+                'find_pattern',
+                'show_example',
+                'search_catalog',
+                'data_find_tables',
+                'describe_table',
+                'data_query',
+            ].every((n) => CORE_TOOLS.has(n)) && !CORE_TOOLS.has('list_components')
+        );
+        ok(
+            'deferred: the other discovery tools load with load_tools',
+            ['data_relations', 'data_sample', 'data_stats', 'data_graphql', 'data_table_api', 'where_used'].every(
+                (n) => !CORE_TOOLS.has(n)
+            )
+        );
+        ok(
+            'effects: the discovery tools are reads (no approval)',
+            ['find_pattern', 'search_catalog', 'data_query', 'data_graphql', 'where_used'].every(
+                (n) => classifyMcpTool(n, true) === 'read'
+            )
+        );
+        ok(
+            'prompt RULES: find_pattern and show_example before a new component or page; data_query checks queries',
+            /Before you create a component or a page, call find_pattern/.test(systemPrompt('/p', null, guide)) &&
+                /show_example/.test(systemPrompt('/p', null, guide)) &&
+                /data_query for every encoded query/.test(systemPrompt('/p', null, guide))
         );
         const proj = mkdtempSync(join(tmpdir(), 'forge-created-'));
         mkdirSync(join(proj, 'components', '@x', 'w'), { recursive: true });

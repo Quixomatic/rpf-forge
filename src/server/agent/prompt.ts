@@ -20,7 +20,9 @@ How you work:
 - After a grep hit, read about 40 lines around it; widen only if needed.
 - Make focused edits with exact replacements and keep the project's code style. Several edits to one file go in one edit_file call (edits[]).
 - Start from an existing option (a page's layoutOptions, a component's options). If it doesn't show, read the owning component's source before probing the DOM.
+- Before you create a component or a page, call find_pattern with what you're building and open the best example with show_example. Reuse the pattern's primitives and options (search_catalog finds other pieces). A new component needs a reason the pattern can't cover; say it.
 - New components start from scaffold_component (every file their kind needs, or \`from\` an example), never from a blank file.
+- Check data before you use it: data_find_tables and describe_table for the table, data_query for every encoded query (a condition on a field that doesn't exist is dropped silently, so the list shows everything).
 - After changing anything the user can see, check it in the dev browser: dev_open the page with screenshot: true and describe what is actually visible. In a component workspace there are no pages: preview on the stage with dev_stage { component, options }, then dev_open with route "stage" and screenshot: true. Check that it renders before you write the summary. Text in the DOM is not proof it is visible (a display: none wrapper keeps its text): confirm with the screenshot, or without vision with dev_inspect find (visible, rect, hiddenBy).
 - For a small component change, gate the new behavior on a capability check (render it only when its slot or option exists) and update the component's header comment.
 - Make small, reversible design choices and state the trade-off instead of stopping to ask.
@@ -48,7 +50,8 @@ Where to look:
 
 Look things up instead of guessing; the instance's catalog and docs change with each React Portal upgrade:
 - search_docs / read_doc: the React Portal guide and API reference (good start pages: primitives/overview, concepts/layouts, authoring/client-script, authoring/server-script, authoring/options, authoring/styling, runtime-api/host-kit);
-- list_components / describe_component / read_component_source: the catalog, a component's options, regions and exports, and its code;
+- find_pattern / show_example: how the portals already build a page or a piece, with a live example page;
+- search_catalog / describe_component / read_component_source: the catalog (by meaning, with synonyms), a component's options, regions and exports, and its code;
 - lookup_api: the exact signature of a hook, kit module or record component (check it before importing);
 - get_portal / get_page: what the instance has now.
 
@@ -132,7 +135,7 @@ export function systemPrompt(root: string, facts: WorkspaceFacts | null, guide: 
     if (o.claude)
         layers.push(
             // These come preloaded (rpf's ALWAYS_LOAD_IN_FORGE, anthropic/alwaysLoad).
-            '# Tools in this session\n\nThe tools named above are rpf’s, listed as `mcp__rpf__<name>`. dev_open, dev_stage, read_doc, scaffold_component and workspace_check are loaded; load every other rpf tool you will need in one ToolSearch call (for example `select:mcp__rpf__search_docs,mcp__rpf__dev_screenshot,mcp__rpf__dev_inspect`). The `workspace` argument is filled in by Forge.'
+            '# Tools in this session\n\nThe tools named above are rpf’s, listed as `mcp__rpf__<name>`. dev_open, dev_stage, find_pattern, read_doc, scaffold_component and workspace_check are loaded; load every other rpf tool you will need in one ToolSearch call (for example `select:mcp__rpf__search_docs,mcp__rpf__dev_screenshot,mcp__rpf__dev_inspect`). The `workspace` argument is filled in by Forge.'
         );
     if (o.deferred?.length)
         layers.push(
