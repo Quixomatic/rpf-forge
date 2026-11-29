@@ -588,8 +588,8 @@ function ParityBar({
                 />
                 <Tip
                     label={
-                        item?.kind === 'look' && !result
-                            ? 'A look item passes only with a comparison as evidence'
+                        item?.kind !== 'behavior' && !result
+                            ? 'A look or content item passes only with a comparison or screenshot as evidence'
                             : 'Record it in the plan file'
                     }
                 >

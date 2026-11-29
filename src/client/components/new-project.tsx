@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { useNavigate } from '@tanstack/react-router';
+import { useNavigate, useParams } from '@tanstack/react-router';
 import {
     CheckIcon,
     CircleAlertIcon,
@@ -18,6 +18,7 @@ import { useTRPC } from '@/lib/trpc';
 import { setUi, useUi } from '@/lib/ui-state';
 import { cn } from '@/lib/utils';
 import { useOpenSettings } from '@/lib/settings-nav';
+import { countLabel, lastApp, pickApp, pickSet, rememberApp, templateOptions } from '@/lib/wizard-picks';
 import { Button } from './ui/button';
 import { Checkbox, Field, Input, RADIO, Select, Textarea } from './ui/form';
 import { Badge, DialogRoot } from './ui/primitives';
@@ -238,24 +239,82 @@ function answersOf(d: Draft): Record<string, any> {
     return a;
 }
 
+/** Asked before the dialog closes: true lets it close (the wizard blurs a field or asks first otherwise). */
+type CloseGuard = (reason: string) => boolean;
+
 /** The dialog, mounted once in the shell and opened through `setUi({ newProject })`. */
 export function NewProjectDialog() {
     const ui = useUi();
     const open = !!ui.newProject;
+    const guard = React.useRef<CloseGuard | null>(null);
     return (
-        <DialogRoot open={open} onOpenChange={(v) => !v && setUi({ newProject: '' })}>
+        <DialogRoot
+            open={open}
+            onOpenChange={(v, details) => {
+                if (v) return;
+                if (guard.current && !guard.current(String(details?.reason || ''))) {
+                    details?.cancel();
+                    return;
+                }
+                setUi({ newProject: '' });
+            }}
+        >
             {open && (
                 <Wizard
                     key={ui.newProject}
                     preset={ui.newProject === 'choose' || !ui.newProject ? undefined : ui.newProject}
+                    guard={guard}
                 />
             )}
         </DialogRoot>
     );
 }
 
+/** The draft fields only the user fills (effects fill profile, app, set and folder): any change means answers. */
+const ANSWER_KEYS: (keyof Draft)[] = [
+    'name',
+    'description',
+    'setName',
+    'slugTouched',
+    'folderTouched',
+    'portal',
+    'template',
+    'layout',
+    'themeMode',
+    'themeKey',
+    'color',
+    'icon',
+    'newId',
+    'components',
+    'sourceKind',
+    'copyPages',
+];
+
+/**
+ * Whether the user has entered answers worth asking about before discarding them.
+ * @param d the draft
+ */
+function hasAnswers(d: Draft): boolean {
+    return ANSWER_KEYS.some((k) => JSON.stringify(d[k]) !== JSON.stringify(EMPTY[k]));
+}
+
+/**
+ * Whether an element is a field Escape should leave first: a text input, a text area, a select trigger, an editor.
+ * @param el the focused element
+ */
+function isField(el: Element | null): boolean {
+    if (!el) return false;
+    if (el instanceof HTMLInputElement) return !['radio', 'checkbox', 'button', 'submit'].includes(el.type);
+    return (
+        el instanceof HTMLTextAreaElement ||
+        el instanceof HTMLSelectElement ||
+        el.getAttribute('role') === 'combobox' ||
+        (el as HTMLElement).isContentEditable
+    );
+}
+
 /** The wizard body (remounted per open, so every open starts clean). */
-function Wizard({ preset }: { preset?: Start }) {
+function Wizard({ preset, guard }: { preset?: Start; guard: React.MutableRefObject<CloseGuard | null> }) {
     const trpc = useTRPC();
     const qc = useQueryClient();
     const nav = useNavigate();
@@ -311,25 +370,39 @@ function Wizard({ preset }: { preset?: Start }) {
         enabled: enabled && !!pre.data,
     });
 
-    // Pick the current app and the remembered (else default) set, as init's wizard does.
+    // The open project's application, when the wizard was opened from a project: "the app I'm working in".
+    const { projectId } = useParams({ strict: false }) as { projectId?: string };
+    const projectInfo = useQuery({
+        ...trpc.projects.info.queryOptions({ id: projectId || '' }),
+        enabled: !!projectId,
+    }) as unknown as { data?: { facts?: { scope?: string } | null }; isLoading: boolean };
+    const projectScope = projectInfo.data?.facts?.scope || '';
+
+    // Pick the app (pickApp) once the list and the open project's app are known.
     React.useEffect(() => {
-        if (pre.data && !d.app) {
-            const cur =
-                pre.data.apps.find((a: any) => a.current && !a.reactPortal) ||
-                pre.data.apps.find((a: any) => !a.reactPortal);
-            if (cur) set({ app: cur.scope });
-        }
+        if (!pre.data || d.app || (projectId && projectInfo.isLoading)) return;
+        const cur = pickApp(pre.data.apps as WizardApp[], projectScope, lastApp());
+        if (cur) set({ app: cur.scope });
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [pre.data]);
+    }, [pre.data, projectScope, projectInfo.isLoading]);
     React.useEffect(() => {
-        const list = sets.data || [];
+        const list = (sets.data || []) as WizardSet[];
         if (!list.length) return;
-        if (!list.some((s: any) => s.id === d.setId)) {
-            const pick = list.find((s: any) => s.remembered) || list.find((s: any) => s.isDefault) || list[0];
-            set({ setId: pick.id });
+        // The "new" set exists now (a create made it, then stopped): use it instead of creating it twice.
+        const typed = d.setMode === 'new' ? d.setName.trim() || newSetName(d.name) : '';
+        const made = typed ? list.find((s) => s.name === typed) : undefined;
+        if (made) set({ setMode: 'existing', setId: made.id });
+        else if (!list.some((s) => s.id === d.setId)) {
+            const pick = pickSet(list, d.setName);
+            if (pick) set({ setId: pick.id });
         }
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [sets.data]);
+    // A set made since the list was read (by this wizard's create, or elsewhere) shows up without reopening.
+    React.useEffect(() => {
+        if (at === 'app' && d.app && pre.data) sets.refetch();
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [at, d.setMode]);
 
     const appRow = pre.data?.apps.find((a: any) => a.scope === d.app);
     const componentsQ = useQuery({
@@ -356,6 +429,11 @@ function Wizard({ preset }: { preset?: Start }) {
 
     const job = useQuery({ ...trpc.wizard.job.queryOptions({ id: jobId }), enabled: !!jobId });
     // Progress arrives as `create` events (lib/live.ts invalidates the job query).
+    // A run may have created an update set (even when the portal create then failed): read the sets again.
+    React.useEffect(() => {
+        if (job.data && job.data.state !== 'running') sets.refetch();
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [job.data?.state]);
     React.useEffect(() => {
         if (job.data?.state === 'done' && job.data.projectId) {
             qc.invalidateQueries({ queryKey: trpc.projects.list.queryKey() });
@@ -459,6 +537,7 @@ function Wizard({ preset }: { preset?: Start }) {
         }
         const hash = planMut.data?.plan?.hash;
         if (!hash) return;
+        rememberApp(d.app);
         const r = await runMut.mutateAsync({
             profile: d.profile,
             answers: answersOf(d),
@@ -472,12 +551,35 @@ function Wizard({ preset }: { preset?: Start }) {
 
     const stop = blocker();
     const running = !!jobId;
+
+    // Escape: the first one leaves the field (an open dropdown closes itself first); with answers entered, the next
+    // asks before discarding them, and one more (or Discard) closes. A click outside asks the same way.
+    const popupRef = React.useRef<HTMLDivElement>(null);
+    const [confirmClose, setConfirmClose] = React.useState(false);
+    guard.current = (reason) => {
+        if (running) return true;
+        if (reason === 'escape-key') {
+            const el = document.activeElement;
+            if (el && popupRef.current?.contains(el) && isField(el)) {
+                (el as HTMLElement).blur();
+                return false;
+            }
+        }
+        if ((reason === 'escape-key' || reason === 'outside-press') && hasAnswers(d) && !confirmClose) {
+            setConfirmClose(true);
+            return false;
+        }
+        return true;
+    };
     const reactPortalApp = pre.data?.apps.find((a: any) => a.scope === d.app)?.reactPortal;
 
     return (
         <D.Portal>
             <D.Backdrop className="fixed inset-0 z-50 bg-background/60 backdrop-blur-[4px] transition-opacity duration-200 data-[ending-style]:opacity-0 data-[starting-style]:opacity-0" />
-            <D.Popup className="glass fixed top-1/2 left-1/2 z-50 flex h-[min(44rem,calc(100vh-2rem))] w-[calc(100vw-2rem)] max-w-5xl -translate-x-1/2 -translate-y-1/2 flex-col overflow-hidden rounded-2xl shadow-[0_24px_64px_-24px_rgb(0_0_0/65%)] transition-[opacity,scale] duration-200 data-[ending-style]:scale-98 data-[ending-style]:opacity-0 data-[starting-style]:scale-98 data-[starting-style]:opacity-0">
+            <D.Popup
+                ref={popupRef}
+                className="glass fixed top-1/2 left-1/2 z-50 flex h-[min(44rem,calc(100vh-2rem))] w-[calc(100vw-2rem)] max-w-5xl -translate-x-1/2 -translate-y-1/2 flex-col overflow-hidden rounded-2xl shadow-[0_24px_64px_-24px_rgb(0_0_0/65%)] transition-[opacity,scale] duration-200 data-[ending-style]:scale-98 data-[ending-style]:opacity-0 data-[starting-style]:scale-98 data-[starting-style]:opacity-0"
+            >
                 <div className="flex h-12 shrink-0 items-center gap-2 border-b ps-5 pe-2">
                     <D.Title className="text-sm font-medium">New project</D.Title>
                     <D.Close
@@ -611,6 +713,24 @@ function Wizard({ preset }: { preset?: Start }) {
                         )}
                     </div>
                 </div>
+                {!running && confirmClose && (
+                    <div
+                        role="alertdialog"
+                        aria-label="Discard your answers?"
+                        className="flex shrink-0 items-center gap-2 border-t bg-warning/8 px-6 py-2 text-sm"
+                    >
+                        <TriangleAlertIcon className="size-4 shrink-0 text-warning-foreground" />
+                        <span>Close the wizard and discard your answers?</span>
+                        <div className="ms-auto flex gap-2">
+                            <Button size="xs" variant="outline" autoFocus onClick={() => setConfirmClose(false)}>
+                                Keep editing
+                            </Button>
+                            <Button size="xs" variant="destructive" onClick={() => setUi({ newProject: '' })}>
+                                Discard
+                            </Button>
+                        </div>
+                    </div>
+                )}
                 {!running && (
                     <div className="flex shrink-0 items-center gap-2 border-t bg-muted/72 px-6 py-3">
                         {stop && at !== 'start' && at !== 'review' && (
@@ -1108,13 +1228,7 @@ function PortalStep({
                         disabled={d.sourceKind !== 'template'}
                         value={d.template}
                         onChange={(v) => set({ template: v })}
-                        options={[
-                            { value: '', label: 'The default template' },
-                            ...templates.map((t) => ({
-                                value: t.slug,
-                                label: `${t.name} · ${t.pageCount} pages${t.isDefaultTemplate ? ' (default)' : ''}`,
-                            })),
-                        ]}
+                        options={templateOptions(templates)}
                     />
                 </label>
                 <label className="flex items-center gap-2 text-sm">
@@ -1552,7 +1666,7 @@ function ReviewStep({
                         </dd>
                         <dt className="text-muted-foreground">Creates</dt>
                         <dd>
-                            {(plan.counts || []).map(([t, n]: [string, number]) => `${n} ${t}`).join(' · ') ||
+                            {(plan.counts || []).map(([t, n]: [string, number]) => countLabel(n, t)).join(' · ') ||
                                 'nothing'}
                         </dd>
                         <dt className="text-muted-foreground">Then</dt>

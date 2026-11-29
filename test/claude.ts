@@ -118,15 +118,17 @@ try {
     // Pure parts first: the gate, usage, limits, effort, the replay matcher.
     {
         const asked: string[] = [];
+        const reasons: string[] = [];
         const gate = makeGate({
             root: PROJ,
             hosts: ['acme.service-now.com'],
             safety: { remoteWrites: false, browserWrites: false },
             allowPrefixes: ['npm test'],
-            mcpReadOnly: (n) => (n === 'create_component' ? false : true),
+            mcpReadOnly: (n) => (n === 'create_component' || n === 'workspace_rename' ? false : true),
             mcpPinned: (n) => n.startsWith('workspace_'),
             ask: async (r) => {
                 asked.push(r.kind);
+                reasons.push(r.reason);
                 return { approved: true };
             },
             remember: () => {},
@@ -160,6 +162,14 @@ try {
         await gate('Bash', { command: 'npm install x' });
         await gate('Bash', { command: 'curl https://acme.service-now.com/api' });
         ok('gate: command and instance ask with their kind', asked.join(',') === 'command,instance', asked.join(','));
+        // B9 Run A: a workspace tool's approval said "instance: workspace_rename"; it changes local files only.
+        await gate('mcp__rpf__workspace_rename', { from: 'page:a', to: 'page:b' });
+        ok(
+            'gate: a workspace write asks as a local workspace change, not an instance one',
+            asked[asked.length - 1] === 'workspace' &&
+                /^workspace: .*instance is untouched/.test(reasons[reasons.length - 1]!),
+            reasons.join(' | ')
+        );
         const pinned: any = await gate('mcp__rpf__workspace_status', { workspace: '/elsewhere' });
         ok(
             'gate: rpf tools get the workspace pinned',
@@ -499,6 +509,71 @@ try {
     await waitIdle(c.id);
     rec = await trpc('chats.get', { projectId: pid, chatId: c.id });
     ok('interrupt: partial text kept', JSON.stringify(rec.messages).includes('Once upon a time') && !rec.running);
+
+    // Usage accounting (B9 Run A): a resumed session reports Claude's running total, and a stopped turn has no result.
+    {
+        use('cost_first');
+        const cc = await trpc('chats.create', { projectId: pid }, true);
+        await trpc('chats.setModel', { projectId: pid, chatId: cc.id, model: sel }, true);
+        await send(pid, cc.id, 'First run');
+        await waitIdle(cc.id);
+        let crec = await trpc('chats.get', { projectId: pid, chatId: cc.id });
+        ok('cost: the running total is saved on the chat', crec.sdkCostTotal === 0.4, String(crec.sdkCostTotal));
+        // A Safety change reopens the session, resuming the same conversation.
+        await trpc(
+            'chats.setSafety',
+            { projectId: pid, chatId: cc.id, safety: { remoteWrites: false, browserWrites: true } },
+            true
+        );
+        use('cost_stop');
+        let halted = false;
+        const sr = await send(pid, cc.id, 'Second run', async (ch) => {
+            if (ch.type === 'text-delta' && !halted) {
+                halted = true;
+                await trpc('chats.stop', { chatId: cc.id }, true);
+            }
+        });
+        const sfin = sr.chunks.find((x) => x.type === 'finish');
+        const su = sfin?.messageMetadata?.usage;
+        // The stream's tokens: 1000 uncached + 2000 cache reads in, 60 out. Priced at the first turn's rate:
+        // $0.40 for (1700 + 900×0.1 + 120×5) units → 1000 + 200 + 300 units.
+        const est = (0.4 / (1700 + 90 + 600)) * (1000 + 200 + 300);
+        ok(
+            'cost: a stopped turn records its tokens',
+            halted && su?.input === 3000 && su.cachedInput === 2000 && su.output === 60,
+            JSON.stringify(su)
+        );
+        ok(
+            'cost: a stopped turn gets an estimate, marked as one',
+            su?.estimated === true && Math.abs(su.apiEquivalent - est) < 1e-9,
+            JSON.stringify(su)
+        );
+        await waitIdle(cc.id);
+        let cu = await trpc('chats.usage', { projectId: pid, chatId: cc.id });
+        ok('cost: the stopped turn has a usage row', cu.totals.calls === 2, JSON.stringify(cu.totals));
+        use('cost_resume');
+        const tr = await send(pid, cc.id, 'Third run');
+        const tcost = tr.chunks.find((x) => x.type === 'finish')?.messageMetadata?.usage?.apiEquivalent;
+        ok(
+            "cost: a resumed turn costs the difference from the chat's total, not Claude's cumulative total",
+            Math.abs(tcost - (0.8 - 0.4 - est)) < 1e-9,
+            String(tcost)
+        );
+        await waitIdle(cc.id);
+        cu = await trpc('chats.usage', { projectId: pid, chatId: cc.id });
+        crec = await trpc('chats.get', { projectId: pid, chatId: cc.id });
+        ok(
+            "cost: the turns add up to Claude's own session total",
+            cu.totals.calls === 3 && Math.abs(cu.totals.apiEquivalent - 0.8) < 1e-9 && crec.sdkCostTotal === 0.8,
+            JSON.stringify(cu.totals)
+        );
+        const report = await trpc('usage.report', { days: 0 });
+        ok(
+            'cost: the Usage report carries the API-equivalent estimate per connection and day',
+            Object.values(report.connectionDays).some((d: any) => d.apiEquivalent > 0),
+            JSON.stringify(report.connectionDays)
+        );
+    }
 
     // usage_limit: the banner state and a refusal to start another turn while blocked.
     use('usage_limit');

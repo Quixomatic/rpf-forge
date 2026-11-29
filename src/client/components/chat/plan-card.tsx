@@ -75,6 +75,11 @@ export function ProposedPlanCard({
 }) {
     const trpc = useTRPC();
     const [expanded, setExpanded] = React.useState(false);
+    // Review and Edit open the plan in a file tab: load the file surface now, so the first click shows the file at
+    // once rather than an empty pane while the editor's chunk downloads (B9 Run A: "Review didn't open the File tab").
+    React.useEffect(() => {
+        void import('../files/file-panel').catch(() => {});
+    }, []);
     const [copied, setCopied] = React.useState(false);
     const approve = useMutation(trpc.plans.approve.mutationOptions());
     const build = useMutation(trpc.plans.buildPhase.mutationOptions());
@@ -233,12 +238,15 @@ export function ProposedPlanCard({
             {plan.exists && plan.status !== 'superseded' && plan.problems.length > 0 && (
                 <PlanProblems errors={errors} warnings={warnings} path={plan.path} />
             )}
-            {plan.stopped && plan.status === 'implementing' && (
-                <div className="mt-3 flex items-center gap-1.5 text-xs text-warning-foreground">
-                    <CircleAlertIcon className="size-3.5 shrink-0" />
-                    <span className="min-w-0">{plan.stopped}</span>
-                </div>
-            )}
+            {/* The header already says "Changed since approval" (with Approve again): that stop isn't repeated here. */}
+            {plan.stopped &&
+                plan.status === 'implementing' &&
+                !(reapprove && /changed since approval/i.test(plan.stopped)) && (
+                    <div className="mt-3 flex items-center gap-1.5 text-xs text-warning-foreground">
+                        <CircleAlertIcon className="size-3.5 shrink-0" />
+                        <span className="min-w-0">{plan.stopped}</span>
+                    </div>
+                )}
             {plan.exists && plan.status !== 'superseded' && (
                 <div className="mt-4 flex flex-wrap items-center gap-2">
                     <Tip label="Open the plan in the File tab: select lines to comment on them">

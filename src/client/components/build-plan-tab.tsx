@@ -288,7 +288,7 @@ const PARITY_MARK: Record<string, { mark: string; tone: string; label: string }>
     unverified: {
         mark: '!',
         tone: 'text-warning-foreground',
-        label: 'Ticked without evidence (a look item needs a comparison)',
+        label: 'Not verified: ticked without a recorded check, or passed without evidence (look and content items need a comparison or screenshot)',
     },
 };
 

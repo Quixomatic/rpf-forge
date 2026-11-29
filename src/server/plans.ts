@@ -26,6 +26,7 @@ import {
     type PlanProblem,
     type QueryCheck,
 } from '../../../forge-core/src/plans.ts';
+import { outOfPlanProblems } from '../../../forge-core/src/plans-components.ts';
 
 /**
  * Plans in Forge (.plans/forge-portal-builder.md §6): a `.plans/*.md` file carrying `<!-- forge-plan -->` is a plan.
@@ -228,21 +229,26 @@ export function chatQueries(chat: ChatRecord): Map<string, QueryCheck> {
  * @param project the project
  * @param chatId the chat whose data_query calls count (read fresh from disk, so this turn's earlier steps count)
  * @param content the plan file
+ * @param path the plan's project-relative path: with it, components built outside a started plan are warned about
  */
 export async function checkPlanText(
     ctx: ForgeContext,
     project: { id: string; path: string },
     chatId: string,
-    content: string
+    content: string,
+    path?: string
 ): Promise<PlanProblem[]> {
     const facts = await planFacts(ctx, project.path);
     const chat = ctx.store.chat(project.id, chatId);
-    return checkPlan(parsePlan(content), {
+    const plan = parsePlan(content);
+    const problems = checkPlan(plan, {
         patternIds: facts.patternIds,
         referenceIds: facts.referenceIds,
         queries: chat ? chatQueries(chat) : new Map(),
         querySource: 'chat',
     });
+    if (path) problems.push(...outOfPlanProblems(project.path, path, plan));
+    return problems;
 }
 
 /** A plan as the card and the Build plan tab show it. */
@@ -311,7 +317,7 @@ export async function viewPlan(
         // A path that no longer resolves inside the project: shown as gone.
     }
     const plan = parsePlan(content);
-    const problems = exists ? await checkPlanText(ctx, project, chatId, content) : [];
+    const problems = exists ? await checkPlanText(ctx, project, chatId, content, rec.path) : [];
     const { approvedContent, ...rest } = rec;
     return {
         ...rest,
@@ -400,7 +406,7 @@ export async function approvePlan(
     const { abs } = resolveInRoot(project.path, rec.path);
     if (!existsSync(abs)) throw new PlanError('gone', `${rec.path} no longer exists`);
     const content = readFileSync(abs, 'utf8');
-    const problems = await checkPlanText(ctx, project, chatId, content);
+    const problems = await checkPlanText(ctx, project, chatId, content, rec.path);
     const errors = problems.filter((p) => p.severity === 'error');
     if (errors.length && !o.anyway)
         throw new PlanError(

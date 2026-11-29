@@ -38,9 +38,19 @@ import { PLAN_CAPTURED, checkPlanText, notePlanWrite, saveCapturedPlan } from '.
 import { problemsText } from '../../../../forge-core/src/plans.ts';
 import { LOCAL_CREATE_TOOLS, recordCreated, rpfEnv } from '../agent/mcp.ts';
 import { compileEffort } from './model-catalog.ts';
+import { LiveSave, stampStarted } from './live-save.ts';
 import { expandSkillsForClaude, listSkills } from '../skills.ts';
 import type { ChatSession } from './provider.ts';
-import { contextTokens, outcomeOf, readRateLimit, turnCost, turnTokens, type UsageLimit } from './usage.ts';
+import {
+    contextTokens,
+    estimateCost,
+    outcomeOf,
+    readRateLimit,
+    turnCost,
+    turnTokens,
+    TurnMeter,
+    type UsageLimit,
+} from './usage.ts';
 
 /**
  * One Claude subscription turn (design §10a), the reference app's Claude adapter mapped onto Forge's timeline:
@@ -295,6 +305,8 @@ export function runClaudeTurn(
         .join('\n');
     const turnId = last.id;
     const startedAt = new Date().toISOString();
+    /** Claude's running cost total after this turn (saved on the chat for the next resumed session). */
+    let costAfter: number | undefined;
     const facts = ctx.core.workspaceFacts(project.path);
     const hosts = (facts?.instances || []).map((u) => {
         try {
@@ -307,15 +319,24 @@ export function runClaudeTurn(
     ctx.runs.set(chat.id, abort);
     ctx.bus.emit({ type: 'run', projectId: project.id, chatId: chat.id, state: 'running' });
 
-    /** Persists the turn's messages (after each step and at the end). */
+    /**
+     * Persists the turn's messages (after each step, at the end, and throttled while a tool call runs); tool parts
+     * get their `startedAt`.
+     * @param messages the messages to save
+     * @param patch further changes to the chat record
+     */
     const persist = (messages: ForgeUIMessage[], patch?: (c: ChatRecord) => void) => {
         const fresh = ctx.store.chat(project.id, chat.id);
         if (!fresh) return;
-        fresh.messages = messages;
+        fresh.messages = stampStarted(messages, live.started);
         fresh.model = selection;
         patch?.(fresh);
         ctx.store.saveChat(project.id, fresh);
     };
+    // The turn's assistant message id is fixed up front (the `start` chunk carries it), so the in-step saves and
+    // the SDK's own saves write the same message.
+    const assistantId = last.role === 'assistant' ? last.id : randomUUID();
+    const live = new LiveSave(chat.messages, assistantId, (m) => persist(m));
 
     /** Opens (or reuses) the chat's query session. */
     const sessionFor = async (): Promise<ChatSession> => {
@@ -357,6 +378,8 @@ export function runClaudeTurn(
             sessionId,
             turn: null,
             safetyKey,
+            // A resumed session restores Claude's running cost total, so turn costs count from the chat's last total.
+            costTotal: resume ? ctx.store.chat(project.id, chat.id)?.sdkCostTotal : undefined,
         };
         const reg = registry(cs);
         const gate = makeGate({
@@ -907,7 +930,9 @@ export function runClaudeTurn(
     const stream = createUIMessageStream<ForgeUIMessage>({
         originalMessages: chat.messages,
         generateId: () => randomUUID(),
-        execute: async ({ writer }) => {
+        execute: async ({ writer: sdkWriter }) => {
+            // Every chunk also goes to the in-step saver (a tool call that never returns still shows on disk).
+            const writer = live.wrap(sdkWriter);
             const cs = await sessionFor();
             if (cs.idle) clearTimeout(cs.idle);
             const turn: TurnState = {
@@ -935,6 +960,7 @@ export function runClaudeTurn(
             abort.signal.addEventListener('abort', onAbort, { once: true });
             writer.write({
                 type: 'start',
+                messageId: assistantId,
                 messageMetadata: { model: selection, createdAt: startedAt, runner: 'claude' },
             });
             const effort = compileEffort(selection.model, selection.effort);
@@ -970,6 +996,23 @@ export function runClaudeTurn(
             const streamed = new Set<string>();
             let msgId = '';
             let lastContext = 0;
+            /** Every API call's usage, for a turn that ends without a result (a Stop). */
+            const meter = new TurnMeter();
+            /**
+             * A stopped turn's usage: the stream's tokens, priced at the rate of this chat's last turn with a real
+             * cost. The estimate joins the running total so the next result's difference doesn't count it twice.
+             */
+            const stoppedUsage = () => {
+                const tokens = meter.tokens();
+                const reference = [...chat.messages]
+                    .reverse()
+                    .map((x) => (x.metadata as ForgeMessageMeta | undefined)?.usage)
+                    .find((u) => u && !u.estimated && Number(u.apiEquivalent) > 0);
+                const apiEquivalent = estimateCost(tokens, reference);
+                cs.costTotal = (cs.costTotal || 0) + apiEquivalent;
+                costAfter = cs.costTotal;
+                return { ...tokens, cost: null, apiEquivalent, estimated: true, context: lastContext || tokens.input };
+            };
             let result: SDKResultMessage | null = null;
             let stepOpen = false;
             let first = true;
@@ -1007,6 +1050,7 @@ export function runClaudeTurn(
                             if (!stepOpen) writer.write({ type: 'start-step' });
                             stepOpen = true;
                             lastContext = contextTokens(ev.message?.usage) || lastContext;
+                            meter.add(msgId, ev.message?.usage);
                         } else if (ev.type === 'content_block_start') {
                             const kind = ev.content_block?.type;
                             if (kind === 'text' || kind === 'thinking') {
@@ -1029,6 +1073,7 @@ export function runClaudeTurn(
                             blocks.delete(ev.index);
                         } else if (ev.type === 'message_delta') {
                             lastContext = contextTokens(ev.usage) || lastContext;
+                            meter.add(msgId, ev.usage);
                         }
                         continue;
                     }
@@ -1233,7 +1278,13 @@ export function runClaudeTurn(
                     writer.write({ type: 'error', errorText: 'Claude Code stopped unexpectedly' });
                 writer.write({
                     type: 'finish',
-                    messageMetadata: { model: selection, createdAt: startedAt, runner: 'claude' },
+                    messageMetadata: {
+                        model: selection,
+                        createdAt: startedAt,
+                        runner: 'claude',
+                        // The calls a stopped turn made were billed too: record them (the result never came).
+                        ...(meter.count ? { finishedAt: new Date().toISOString(), usage: stoppedUsage() } : {}),
+                    } as ForgeMessageMeta,
                 });
                 return;
             }
@@ -1243,6 +1294,7 @@ export function runClaudeTurn(
             const costTotal = Number((result as any).total_cost_usd || 0);
             const apiEquivalent = turnCost(costTotal, cs.costTotal);
             cs.costTotal = costTotal;
+            costAfter = costTotal;
             const usage = { ...tokens, cost: null, apiEquivalent, context: lastContext || tokens.input };
             if (outcome.state === 'failed' && outcome.error) writer.write({ type: 'error', errorText: outcome.error });
             writer.write({
@@ -1258,12 +1310,17 @@ export function runClaudeTurn(
                 } as ForgeMessageMeta,
             });
         },
-        onStepEnd: ({ messages }) => persist(messages as ForgeUIMessage[]),
+        onStepEnd: ({ messages }) => {
+            persist(messages as ForgeUIMessage[]);
+            live.stepEnd(messages as ForgeUIMessage[]);
+        },
         onEnd: ({ messages }) => {
+            live.end();
             const msgs = messages as ForgeUIMessage[];
             persist(msgs, (c) => {
                 (c as any).sdkSessionId = (chat as any).sdkSessionId;
                 if (chat.compactions) c.compactions = chat.compactions;
+                if (costAfter !== undefined) c.sdkCostTotal = costAfter;
             });
             const lastMsg = msgs[msgs.length - 1];
             const u = (lastMsg?.metadata as ForgeMessageMeta | undefined)?.usage as any;

@@ -20,6 +20,8 @@ import {
 import { useTRPC } from '@/lib/trpc';
 import { setUi, useUi, type Theme } from '@/lib/ui-state';
 import { cn } from '@/lib/utils';
+import { modKey } from '@/lib/follow-ups';
+import { Switch } from '@/components/ui/form';
 import { revealSetting, searchSettings, settingTargetId, type SettingsSearchItem } from '@/lib/settings-search';
 import { AppModal, AppModalClose } from '@/components/app-modal';
 import { Kbd } from '@/components/ui/primitives';
@@ -301,6 +303,7 @@ function Row({
 function General() {
     const trpc = useTRPC();
     const meta = useQuery(trpc.meta.queryOptions());
+    const ui = useUi();
     return (
         <Section title="General">
             <Row title="rpf home" description="Profiles, keys, projects and chats live here (RPFORGE_HOME moves it).">
@@ -313,6 +316,42 @@ function General() {
             </Row>
             <Row title="Version">
                 <span className="text-xs text-muted-foreground tabular-nums">rpf {meta.data?.version}</span>
+            </Row>
+            <Row
+                title="Follow-up behavior"
+                description={`Queue follow-ups while the agent runs or steer the current run. Press ${modKey()} + Enter to do the opposite for one message.`}
+            >
+                <div className="inline-flex rounded-[var(--control-radius)] border border-input p-0.5">
+                    {(
+                        [
+                            { id: 'queue', label: 'Queue' },
+                            { id: 'steer', label: 'Steer' },
+                        ] as const
+                    ).map((o) => (
+                        <button
+                            key={o.id}
+                            onClick={() => setUi({ followUpBehavior: o.id })}
+                            className={cn(
+                                'h-6 rounded-md px-2.5 text-xs',
+                                ui.followUpBehavior === o.id
+                                    ? 'bg-accent font-medium'
+                                    : 'text-muted-foreground hover:text-foreground'
+                            )}
+                        >
+                            {o.label}
+                        </button>
+                    ))}
+                </div>
+            </Row>
+            <Row
+                title="Auto-show floating preview"
+                description="Show the agent's browser in a floating preview when the agent opens a page and the Agent tab isn't in view. Your right panel stays on the tab you're using."
+            >
+                <Switch
+                    checked={ui.agentMiniPlayer}
+                    aria-label="Auto-show floating preview"
+                    onCheckedChange={(v) => setUi({ agentMiniPlayer: !!v })}
+                />
             </Row>
         </Section>
     );

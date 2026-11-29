@@ -33,6 +33,7 @@ import { FileTypeIcon } from '@/lib/file-icons';
 import { cn } from '@/lib/utils';
 import { Empty } from './empty';
 import { AgentTab } from './agent-tab';
+import { Spinner } from './ui/activity';
 import { TerminalPanel } from './terminal-panel';
 import { DiffTab } from './diff-tab';
 import { PointMenu, type PointMenuItem } from './files/surface';
@@ -163,6 +164,15 @@ function useSubagentTabs(projectId: string, ids: string[]): { id: string; title:
 
 // The file surface (editor, highlighter, tree) loads with the first Files or file tab, not with the app.
 const FilePanel = React.lazy(() => import('./files/file-panel').then((m) => ({ default: m.FilePanel })));
+
+/** What a tab shows while its surface is still loading: a spinner, never a blank pane that looks like nothing opened. */
+function PanelLoading() {
+    return (
+        <div className="flex h-full items-center justify-center gap-2 text-xs text-muted-foreground">
+            <Spinner size="sm" muted /> Opening…
+        </div>
+    );
+}
 
 /** A file tab's title: the file name (the reference app shows just the name; the path is its tooltip). */
 const fileTitle = (path: string) => path.slice(path.lastIndexOf('/') + 1);
@@ -536,7 +546,7 @@ export function RightPanel({ projectId, dev, onRestart }: { projectId: string; d
                         )}
                     />
                 ) : fileOfTab(ui.panelTab) ? (
-                    <React.Suspense fallback={null}>
+                    <React.Suspense fallback={<PanelLoading />}>
                         <FilePanel key={ui.panelTab} projectId={projectId} path={fileOfTab(ui.panelTab)} />
                     </React.Suspense>
                 ) : ui.panelTab === 'refs' ? (
@@ -546,7 +556,7 @@ export function RightPanel({ projectId, dev, onRestart }: { projectId: string; d
                 ) : ui.panelTab === 'plan' ? (
                     <PlanTab projectId={projectId} />
                 ) : ui.panelTab === 'files' ? (
-                    <React.Suspense fallback={null}>
+                    <React.Suspense fallback={<PanelLoading />}>
                         <FilePanel projectId={projectId} path={null} />
                     </React.Suspense>
                 ) : later ? (

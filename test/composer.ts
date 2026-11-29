@@ -272,5 +272,109 @@ const j = (v: unknown) => JSON.stringify(v);
     }
 }
 
+/* ---------------- Follow-ups: queue and steer (B9 Run A) ---------------- */
+{
+    // The queue persists in localStorage: a small in-memory stand-in.
+    const store = new Map<string, string>();
+    (globalThis as any).localStorage = {
+        getItem: (k: string) => store.get(k) ?? null,
+        setItem: (k: string, v: string) => void store.set(k, v),
+        removeItem: (k: string) => void store.delete(k),
+    };
+    const f = await import('../src/client/lib/follow-ups.ts');
+    ok('idle: a send is a send', f.dispatchMode({ running: false, canSteer: true, behavior: 'steer' }) === 'send');
+    ok('running: steer by default', f.dispatchMode({ running: true, canSteer: true, behavior: 'steer' }) === 'steer');
+    ok(
+        'running: Ctrl/Cmd flips to queue',
+        f.dispatchMode({ running: true, canSteer: true, behavior: 'steer', alternate: true }) === 'queue'
+    );
+    ok(
+        'running, queue default: Ctrl/Cmd flips to steer',
+        f.dispatchMode({ running: true, canSteer: true, behavior: 'queue', alternate: true }) === 'steer'
+    );
+    ok(
+        'a turn that cannot be steered always queues',
+        f.dispatchMode({ running: true, canSteer: false, behavior: 'steer', alternate: true }) === 'queue'
+    );
+    const a = f.enqueue('chat1', 'first');
+    const b = f.enqueue('chat1', 'second');
+    ok('queued in order and saved', j(f.readQueue('chat1').items.map((m) => m.text)) === j(['first', 'second']));
+    ok('saved under the chat', JSON.parse(store.get('forge.queue.chat1') || '{}').items?.length === 2);
+    f.moveToFront('chat1', b.id);
+    ok('move to front', f.readQueue('chat1').items[0]!.id === b.id);
+    f.updateQueued('chat1', a.id, 'first, edited');
+    ok('edit in place', f.readQueue('chat1').items[1]!.text === 'first, edited');
+    f.holdQueue('chat1', true);
+    ok('a held queue sends nothing', f.takeNext('chat1') === null);
+    f.holdQueue('chat1', false);
+    ok('released: the first goes', f.takeNext('chat1')?.id === b.id && f.readQueue('chat1').items.length === 1);
+    f.removeQueued('chat1', a.id);
+    ok('empty and unheld: the entry is removed', !store.has('forge.queue.chat1'));
+}
+
+/* ---------------- Agent cursor pacing ---------------- */
+{
+    const { pointerSchedule, AGENT_CURSOR_MOVE_MS, AGENT_CURSOR_CLICK_LEAD_MS } = await import(
+        '../src/client/lib/agent-pointer.ts'
+    );
+    // rpf's dev tools send the move and the press together: the click waits for the glide, as the reference app paces it.
+    const move = pointerSchedule('move', 1000, 0);
+    const click = pointerSchedule('click', 1001, move.nextAt);
+    ok('a move shows at once', move.showAt === 1000);
+    ok('the click shows after the 160 ms glide', click.showAt === 1000 + AGENT_CURSOR_MOVE_MS);
+    ok('then a 40 ms lead', click.nextAt === click.showAt + AGENT_CURSOR_CLICK_LEAD_MS);
+    ok('a late event is not delayed', pointerSchedule('move', 5000, click.nextAt).showAt === 5000);
+}
+
+/* ---------------- Approval details ---------------- */
+{
+    const { approvalDetail } = await import('../src/client/lib/approval-detail.ts');
+    const check = approvalDetail({
+        type: 'tool-workspace_check',
+        input: { tsc: true },
+        approval: { requestReason: 'workspace: Changes the local workspace; the instance is untouched until a push' },
+    });
+    ok(
+        'workspace_check says it runs Prettier and touches nothing on the instance',
+        /Prettier/.test(check.summary) && /nothing changes on the instance/.test(check.summary) && !check.reason,
+        j(check)
+    );
+    ok(
+        'workspace_check shows its arguments',
+        check.text.startsWith('workspace_check\n') && /"tsc": true/.test(check.text)
+    );
+    const rename = approvalDetail({
+        type: 'tool-workspace_rename',
+        input: { workspace: '/x', from: 'item:primary/Old', to: 'item:primary/New' },
+    });
+    ok(
+        'workspace_rename names both keys, without the pinned workspace',
+        /item:primary\/Old → item:primary\/New/.test(rename.summary) && !rename.text.includes('/x'),
+        j(rename)
+    );
+    const sh = approvalDetail({
+        type: 'tool-shell',
+        input: { command: 'npx --yes prettier@3 --write a.tsx' },
+        approval: { requestReason: 'command: Not on the read-only list' },
+    });
+    ok(
+        'a command shows itself and the gate reason',
+        sh.text === 'npx --yes prettier@3 --write a.tsx' && sh.reason === 'Not on the read-only list',
+        j(sh)
+    );
+    const old = approvalDetail({
+        type: 'tool-workspace_check',
+        input: {},
+        approval: { requestReason: 'instance: workspace_check' },
+    });
+    ok('an older "instance: <tool>" reason is not repeated', !old.reason, j(old));
+    const inst = approvalDetail({ type: 'tool-create_page', input: { app: 'x_1', title: 'Home' } });
+    ok(
+        'an instance write says it writes there',
+        /against the instance \(app x_1\): it writes there/.test(inst.summary),
+        j(inst)
+    );
+}
+
 console.log(failed ? `${failed} failed` : 'all ok');
 process.exit(failed ? 1 : 0);

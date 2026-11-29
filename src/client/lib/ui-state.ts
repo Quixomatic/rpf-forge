@@ -63,6 +63,10 @@ export interface UiState {
     sidebarView: 'recent' | 'projects';
     /** What the Compare tab shows: a reference, our route, width and mode, a saved result, the parity item in view. */
     compareTarget: CompareTarget | null;
+    /** What Enter does while a turn runs (Settings › General › Follow-up behavior; lib/follow-ups.ts). */
+    followUpBehavior: 'steer' | 'queue';
+    /** Show the agent's browser in a floating player when it opens a page and the Agent tab isn't in view. */
+    agentMiniPlayer: boolean;
 }
 
 /** The Compare tab's subject (.plans/forge-portal-builder.md §9.2), set by "Open in Compare" and the parity checklist. */
@@ -102,6 +106,8 @@ const DEFAULTS: UiState = {
     theme: 'system',
     sidebarView: 'projects',
     compareTarget: null,
+    followUpBehavior: 'steer',
+    agentMiniPlayer: true,
 };
 
 const KEY = 'forge.ui';

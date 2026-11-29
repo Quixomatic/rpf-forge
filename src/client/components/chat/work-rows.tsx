@@ -46,6 +46,7 @@ import { cn, clock } from '@/lib/utils';
 import { setUi } from '@/lib/ui-state';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { useTRPC, type PlanRow } from '@/lib/trpc';
+import { approvalDetail } from '@/lib/approval-detail';
 import { MenuContent, MenuItem, MenuRoot, MenuTrigger } from '../ui/primitives';
 
 const DiffView = React.lazy(() => import('../diff-view'));
@@ -925,6 +926,30 @@ function TodoList({ steps }: { steps: TodoStep[] }) {
     );
 }
 
+/**
+ * What a pending approval will do (the reference app's approval row): the request in a scrolling monospace box, a
+ * sentence on what it writes or runs and where, and the gate's reason when it adds something.
+ */
+export function ApprovalBody({ part }: { part: ToolPart }) {
+    const d = approvalDetail(part);
+    return (
+        <div className="flex cursor-auto flex-col gap-1 select-text" data-approval-detail>
+            <span className="sr-only">{d.title}</span>
+            {d.text && (
+                <code
+                    tabIndex={0}
+                    aria-label={d.title}
+                    className="block max-h-40 overflow-auto rounded-md border border-border/70 bg-muted/50 px-2 py-1.5 font-mono text-[12px] leading-relaxed break-all whitespace-pre-wrap text-foreground"
+                >
+                    {d.text}
+                </code>
+            )}
+            <p className="text-muted-foreground">{d.summary}</p>
+            {d.reason && <p className="text-muted-foreground">{d.reason}</p>}
+        </div>
+    );
+}
+
 /** One tool call row (non-grouped), with its approval line when one is pending. */
 export function ToolRow({
     part,
@@ -954,7 +979,8 @@ export function ToolRow({
             onToggle={() => setOpen(!open)}
         >
             {part.state === 'approval-requested' && (
-                <div className="ms-7.5 flex flex-col gap-1 pb-1 text-xs">
+                <div className="ms-7.5 flex flex-col gap-1 pb-1 text-xs" onClick={(e) => e.stopPropagation()}>
+                    <ApprovalBody part={part} />
                     <div className="flex items-center gap-1.5">
                         <ShieldIcon className="size-3 text-warning-foreground" />
                         <span className="text-warning-foreground">Waiting for approval</span>

@@ -22,6 +22,8 @@ export interface ForgeMessageMeta {
         cost?: number | null;
         /** Claude subscription: the SDK's API-equivalent cost (not money spent). */
         apiEquivalent?: number;
+        /** The cost is an estimate from the stream's tokens (a stopped Claude turn has no result to read it from). */
+        estimated?: boolean;
         /**
          * Context tokens in use after the run: the last model call's input + output (what the next run starts from;
          * the context chip shows it and compaction checks it). Claude subscription turns report it from the SDK.
@@ -188,6 +190,11 @@ export interface ChatRecord {
     allowPrefixes?: string[];
     /** Claude subscription: the Agent SDK's session id, so the next turn resumes the conversation. */
     sdkSessionId?: string;
+    /**
+     * Claude subscription: Claude's running `total_cost_usd` for the session after the chat's last turn. A resumed
+     * session restores that total, so the next turn's cost is the difference from this (claude/usage.ts turnCost).
+     */
+    sdkCostTotal?: number;
     /** Compactions, oldest first (the model sees the latest summary and the messages after its `upTo`). */
     compactions?: Compaction[];
     /** BYOK runs: cleared outputs and loaded tools (absent = none). */

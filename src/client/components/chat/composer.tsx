@@ -4,6 +4,9 @@ import { SettingsLink } from '@/lib/settings-nav';
 import {
     BotIcon,
     CheckIcon,
+    CornerUpRightIcon,
+    ListPlusIcon,
+    PlayIcon,
     ChevronDownIcon,
     EllipsisIcon,
     HammerIcon,
@@ -25,6 +28,7 @@ import { detectTrigger, replaceRange, sameTrigger, serializeFileLink, type Trigg
 import { PromptEditor, referenceTitles, rememberFolder, type PromptEditorHandle } from './prompt-editor';
 import { AttachmentStrip } from './attachment-strip';
 import { useComposerAttachments, type AttachmentFilePart } from '@/lib/attachments';
+import { dispatchMode, modKey, type FollowUpBehavior } from '@/lib/follow-ups';
 import { MAX_INPUT_CHARS, foldsPaste, nextPastedTextName } from '../../../shared/attachments';
 import {
     ComposerMenu,
@@ -372,9 +376,18 @@ export function Composer({
     onSafety,
     mode = 'build',
     onMode,
+    followUp,
+    loadText,
+    editingQueued,
+    onResume,
+    onSteerQueued,
+    onEditLastQueued,
 }: {
-    /** Sends the text and the uploaded attachments (file parts naming the store's ids). */
-    onSend: (text: string, files: AttachmentFilePart[]) => void;
+    /**
+     * Sends the text and the uploaded attachments (file parts naming the store's ids). While a turn runs, `alternate`
+     * says Ctrl/Cmd was held (the other follow-up action than the default, lib/follow-ups.ts).
+     */
+    onSend: (text: string, files: AttachmentFilePart[], alternate?: boolean) => void;
     onStop?: () => void;
     running?: boolean;
     model: ModelChoice | null;
@@ -399,6 +412,18 @@ export function Composer({
     /** The chat's interaction mode (the Build / Plan chip and `/plan`). */
     mode?: InteractionMode;
     onMode?: (m: InteractionMode) => void;
+    /** Follow-ups while a turn runs: whether it can be steered and the default action (queue or steer). */
+    followUp?: { canSteer: boolean; behavior: FollowUpBehavior };
+    /** Text to put in the field (a queued message to edit); a new `id` loads it again. */
+    loadText?: { text: string; id: number } | null;
+    /** A queued message is in the field: send updates it (the button reads "Update queued message"). */
+    editingQueued?: boolean;
+    /** A held queue (after a Stop): the empty composer offers "Resume thread", which sends the first one. */
+    onResume?: () => void;
+    /** Ctrl/Cmd+Shift+Enter: the first queued message now. */
+    onSteerQueued?: () => void;
+    /** Alt+Up: the last queued message into the field for editing. */
+    onEditLastQueued?: () => void;
 }) {
     const [text, setText] = React.useState(initialText);
     const editor = React.useRef<PromptEditorHandle>(null);
@@ -421,6 +446,28 @@ export function Composer({
             }),
         []
     );
+    // A queued message to edit replaces the field's text.
+    React.useEffect(() => {
+        if (!loadText) return;
+        editor.current?.setText(loadText.text, loadText.text.length);
+        editor.current?.focus();
+    }, [loadText]);
+    // The send button flips between steer and queue while Ctrl/Cmd is held (the reference app's live flip).
+    const [modHeld, setModHeld] = React.useState(false);
+    React.useEffect(() => {
+        if (!running) return;
+        const on = (e: KeyboardEvent) => setModHeld(e.ctrlKey || e.metaKey);
+        const off = () => setModHeld(false);
+        window.addEventListener('keydown', on);
+        window.addEventListener('keyup', on);
+        window.addEventListener('blur', off);
+        return () => {
+            window.removeEventListener('keydown', on);
+            window.removeEventListener('keyup', on);
+            window.removeEventListener('blur', off);
+            setModHeld(false);
+        };
+    }, [running]);
     const trpc = useTRPC();
     const nav = useNavigate();
     const openSettings = useOpenSettings();
@@ -489,9 +536,13 @@ export function Composer({
         else if (item.command === 'usage') openSettings('usage');
     };
 
-    const send = () => {
+    /**
+     * Sends the field (or, while a turn runs, steers or queues it: the caller decides from `alternate`).
+     * @param alternate Ctrl/Cmd was held: the other follow-up action for this message
+     */
+    const send = (alternate = false) => {
         const t = text.trim();
-        if ((!t && !comments.length && !attachments.ready) || running || attachments.uploading) return;
+        if ((!t && !comments.length && !attachments.ready) || attachments.uploading) return;
         // /plan is ours: it switches the mode instead of going to the model.
         if (/^\/plan$/i.test(t) && onMode) {
             onMode(mode === 'plan' ? 'build' : 'plan');
@@ -506,10 +557,32 @@ export function Composer({
             triggers.reset(null);
             return;
         }
-        onSend(projectId ? withReviewComments(t, takeReviewComments(projectId)) : t, attachments.take());
+        onSend(projectId ? withReviewComments(t, takeReviewComments(projectId)) : t, attachments.take(), alternate);
         setText('');
         triggers.reset(null);
     };
+    const hasContent = !!text.trim() || comments.length > 0 || attachments.ready;
+    // What the send button does now: send, steer the running turn, or queue (lib/follow-ups.ts).
+    const sendMode = editingQueued
+        ? 'send'
+        : dispatchMode({
+              running: !!running,
+              canSteer: !!followUp?.canSteer,
+              behavior: followUp?.behavior || 'steer',
+              alternate: modHeld,
+          });
+    // The other action's hint, as the reference app's tooltip words it (only when both are possible).
+    const sendTip = editingQueued
+        ? 'Update queued message'
+        : !running
+          ? attachments.uploading
+              ? 'Waiting for attachments to upload'
+              : 'Send (Enter)'
+          : !followUp?.canSteer
+            ? 'Queue message: it is sent when this turn ends'
+            : sendMode === 'steer'
+              ? `Click to steer, ${modKey()}-click or ${modKey()}+Enter to queue`
+              : `Click to queue, ${modKey()}-click or ${modKey()}+Enter to steer`;
 
     /** Menu keys first (move, pick, dismiss), then Enter sends. */
     const onKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
@@ -540,9 +613,20 @@ export function Composer({
             triggers.dismiss(triggers.trigger);
             return;
         }
+        // Ctrl/Cmd+Shift+Enter sends the first queued message now; Alt+Up edits the last one.
+        if (e.key === 'Enter' && e.shiftKey && (e.ctrlKey || e.metaKey) && onSteerQueued) {
+            e.preventDefault();
+            onSteerQueued();
+            return;
+        }
+        if (e.key === 'ArrowUp' && e.altKey && !text.trim() && onEditLastQueued) {
+            e.preventDefault();
+            onEditLastQueued();
+            return;
+        }
         if (e.key === 'Enter' && !e.shiftKey) {
             e.preventDefault();
-            send();
+            send(e.ctrlKey || e.metaKey);
         }
     };
     return (
@@ -634,7 +718,7 @@ export function Composer({
                                 attachments.add([new File([pasted], name, { type: 'text/plain' })], 'pasted-text');
                                 return true;
                             }}
-                            placeholder={pending ? 'Answer the approval first, or type to send after it' : placeholder}
+                            placeholder={pending ? 'Send a message to decline and redirect the agent' : placeholder}
                             className="block max-h-52 min-h-[2lh] w-full overflow-y-auto bg-transparent text-sm leading-relaxed break-words whitespace-pre-wrap text-foreground outline-none data-[empty]:before:pointer-events-none data-[empty]:before:text-muted-foreground data-[empty]:before:content-[attr(data-placeholder)]"
                         />
                     </div>
@@ -740,7 +824,17 @@ export function Composer({
                                 onOpenChange={setModelOpen}
                             />
                             <span className="w-1" />
-                            {running ? (
+                            {!running && !hasContent && onResume ? (
+                                <Tip label="Resume thread: send the first queued message">
+                                    <button
+                                        onClick={onResume}
+                                        aria-label="Resume thread"
+                                        className="flex size-9 cursor-pointer items-center justify-center rounded-full bg-primary text-primary-foreground shadow-xs transition-all duration-150 hover:scale-105 sm:size-8"
+                                    >
+                                        <PlayIcon className="size-3.5 fill-current" />
+                                    </button>
+                                </Tip>
+                            ) : running && !hasContent ? (
                                 <Tip label="Interrupt">
                                     <button
                                         onClick={onStop}
@@ -760,25 +854,37 @@ export function Composer({
                                 </Tip>
                             ) : (
                                 <button
-                                    onClick={send}
-                                    disabled={
-                                        (!text.trim() && !comments.length && !attachments.ready) ||
-                                        !model ||
-                                        attachments.uploading
+                                    onClick={(e) => send(e.ctrlKey || e.metaKey)}
+                                    disabled={!hasContent || !model || attachments.uploading}
+                                    aria-label={
+                                        editingQueued
+                                            ? 'Update queued message'
+                                            : sendMode === 'steer'
+                                              ? 'Steer message'
+                                              : sendMode === 'queue'
+                                                ? 'Queue message'
+                                                : 'Send'
                                     }
-                                    aria-label="Send"
-                                    title={attachments.uploading ? 'Waiting for attachments to upload' : 'Send (Enter)'}
+                                    title={sendTip}
                                     className="relative isolate flex size-9 items-center justify-center overflow-hidden rounded-full bg-primary text-primary-foreground shadow-xs transition-all duration-150 enabled:cursor-pointer enabled:shadow-primary/24 enabled:inset-shadow-[0_1px_rgb(255_255_255/16%)] hover:scale-105 hover:bg-[color-mix(in_srgb,var(--primary)_90%,var(--background))] active:shadow-none active:inset-shadow-[0_1px_rgb(0_0_0/8%)] disabled:pointer-events-none disabled:bg-foreground/12 disabled:text-muted-foreground disabled:shadow-none sm:size-8"
                                 >
-                                    <svg width="14" height="14" viewBox="0 0 14 14" fill="none" aria-hidden="true">
-                                        <path
-                                            d="M7 11.5V2.5M7 2.5L3 6.5M7 2.5L11 6.5"
-                                            stroke="currentColor"
-                                            strokeWidth="1.8"
-                                            strokeLinecap="round"
-                                            strokeLinejoin="round"
-                                        />
-                                    </svg>
+                                    {editingQueued ? (
+                                        <CheckIcon className="size-4" />
+                                    ) : sendMode === 'steer' ? (
+                                        <CornerUpRightIcon className="size-4" />
+                                    ) : sendMode === 'queue' ? (
+                                        <ListPlusIcon className="size-4" />
+                                    ) : (
+                                        <svg width="14" height="14" viewBox="0 0 14 14" fill="none" aria-hidden="true">
+                                            <path
+                                                d="M7 11.5V2.5M7 2.5L3 6.5M7 2.5L11 6.5"
+                                                stroke="currentColor"
+                                                strokeWidth="1.8"
+                                                strokeLinecap="round"
+                                                strokeLinejoin="round"
+                                            />
+                                        </svg>
+                                    )}
                                 </button>
                             )}
                         </div>

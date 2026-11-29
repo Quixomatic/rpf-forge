@@ -25,6 +25,21 @@ import { BrowserWrites } from './browser-writes';
 import { ChildApprovals } from './subagents';
 import { ChatContext, describe, toolName, type ToolPart } from './work-rows';
 import type { AttachmentFilePart } from '@/lib/attachments';
+import { approvalDetail } from '@/lib/approval-detail';
+import {
+    dispatchMode,
+    enqueue,
+    holdQueue,
+    moveToFront,
+    readQueue,
+    removeQueued,
+    takeNext,
+    updateQueued,
+    useQueue,
+    type QueuedMessage,
+} from '@/lib/follow-ups';
+import { QueuedMessages } from './queued-messages';
+import { AgentMiniPlayer } from '../agent-tab';
 
 /**
  * A chat: header with the workspace bar, the timeline, and the composer. Messages come from disk (tRPC) and runs
@@ -48,13 +63,9 @@ export const queueDraft = (chatId: string, text: string, model: ModelChoice | nu
 const userMessage = (text: string, files: AttachmentFilePart[] = []) =>
     files.length ? { text, files: files as any } : { text };
 
-/** Plain text of an approval for the composer line. */
+/** Plain text of an approval for the composer line: the request's first line (the row above shows the rest). */
 function approvalSummary(p: ToolPart): string {
-    const name = toolName(p);
-    const i = p.input || {};
-    if (name === 'delete_path') return `delete ${i.path}`;
-    if (name === 'shell') return `run ${String(i.command || '').slice(0, 80)}`;
-    return `${name.replace(/_/g, ' ')} ${i.path || ''}`.trim();
+    return approvalDetail(p).text.split('\n')[0]!.slice(0, 160);
 }
 
 export function ChatView({ projectId, chatId }: { projectId: string; chatId: string }) {
@@ -186,11 +197,52 @@ function ChatInner({
             // copy, which offers Approve / Decline once more, instead of the answered one in this tab.
             if ((e as Error & { code?: string }).code === 'approval_expired') void reloadMessages();
         },
-        onFinish: () => {
+        onFinish: ({ message, isAbort, isError, isDisconnect }) => {
             onDone();
+            // A steer stopped this turn on purpose: its message goes next (the steer effect below sends it).
+            if (steerRef.current) return;
+            // A Stop or a failed turn holds the queue (the reference app's holdStoppedThread) until Resume.
+            if (isAbort || isError || isDisconnect) {
+                if (readQueue(chatId).items.length) holdQueue(chatId, true);
+                return;
+            }
+            // A turn waiting on an approval hasn't ended yet.
+            if ((message.parts as any[]).some((p) => p.state === 'approval-requested')) return;
+            // Queued follow-ups go before the plan's next phase (one per turn end, in order).
+            if (sendQueued()) return;
             void continuePlan();
         },
     });
+
+    /** A steer waiting for the stopped turn to let go (BYOK interrupt and restart). */
+    const steerRef = React.useRef<{ text: string; files: AttachmentFilePart[] } | null>(null);
+    /**
+     * Waits until the server has let go of the chat (a stopped run takes a moment to end there), then sends.
+     * @param text the message
+     * @param files its attachments
+     */
+    const sendWhenFree = async (text: string, files: AttachmentFilePart[] = []) => {
+        for (let i = 0; i < 24; i++) {
+            const fresh = await qc
+                .fetchQuery({ ...trpc.chats.get.queryOptions({ projectId, chatId }), staleTime: 0 })
+                .catch(() => null);
+            if (!fresh?.running) break;
+            await new Promise((r) => setTimeout(r, 250));
+        }
+        setError(undefined);
+        setRunStarted(Date.now());
+        c.sendMessage(userMessage(text, files));
+    };
+    /**
+     * Sends the first queued message, unless the queue is empty or held.
+     * @returns true when one was sent
+     */
+    const sendQueued = () => {
+        const m = takeNext(chatId);
+        if (!m) return false;
+        void sendWhenFree(m.text, m.files);
+        return true;
+    };
 
     /**
      * Auto-continue (.plans/forge-portal-builder.md §6.6): after a build turn, the server decides whether the next
@@ -297,19 +349,23 @@ function ChatInner({
     const compactMut = useMutation(trpc.chats.compact.mutationOptions());
     const t = usageQ.data?.totals;
     const priced = !!t && t.cost > 0;
-    // Subscription turns cost nothing per token: their API estimate is shown as such (the reference app's wording).
-    const estimate = !!t && !priced && (t.apiEquivalent || 0) > 0;
+    // Subscription turns cost nothing per token: their API-equivalent estimate is added and marked with "~" (the
+    // reference app shows subscription usage at list prices too), even when the chat also has priced turns.
+    const estimate = !!t && (t.apiEquivalent || 0) > 0;
     const costLabel =
         !t || !t.calls
             ? ''
-            : priced
-              ? fmtUsd(t.cost)
-              : estimate
-                ? `~${fmtUsd(t.apiEquivalent)}`
+            : estimate
+              ? `~${fmtUsd(t.cost + t.apiEquivalent)}`
+              : priced
+                ? fmtUsd(t.cost)
                 : `${fmtTokens(t.input + t.output)} tokens`;
     const costTip = t
         ? `This chat: ${fmtTokens(t.input)} in (${fmtTokens(t.cachedInput)} cached) · ${fmtTokens(t.output)} out` +
-          (estimate ? ` · API estimate ${fmtUsd(t.apiEquivalent)} (subscription: no per-token charge)` : '') +
+          (estimate
+              ? ` · ~${fmtUsd(t.apiEquivalent)} API-equivalent estimate (subscription: no per-token charge)` +
+                (priced ? ` + ${fmtUsd(t.cost)} priced` : '')
+              : '') +
           (t.unpricedTokens ? ` · ${fmtTokens(t.unpricedTokens)} tokens without a price (set one in Settings)` : '')
         : '';
     const overlapBanner = (overlapsQ.data || []).length
@@ -325,6 +381,97 @@ function ChatInner({
         (g) => g.connectionId === model?.connectionId && g.kind === 'claude-subscription'
     );
     const claudeQ = useQuery({ ...trpc.claude.status.queryOptions(), enabled: !!isClaude });
+    // Follow-ups while a turn runs (lib/follow-ups.ts). BYOK runs steer by interrupt and restart; a Claude turn
+    // can't be steered from Forge yet (the reference app injects into the live query), so it queues, as the reference
+    // app does for a turn without a steering capability. A Stop already sent or a compaction can't take a steer.
+    const ui = useUi();
+    const queue = useQueue(chatId);
+    const busy = running || !!serverRunning;
+    const canSteer = busy && !isClaude && !compactMut.isPending && !stopMut.isPending;
+    const [editing, setEditing] = React.useState<QueuedMessage | null>(null);
+    const [loadText, setLoadText] = React.useState<{ text: string; id: number } | null>(null);
+    /**
+     * Steers the running turn: stop it, then send the message once the server lets go.
+     * @param text the message
+     * @param files its attachments
+     */
+    const steer = (text: string, files: AttachmentFilePart[]) => {
+        steerRef.current = { text, files };
+        c.stop();
+        stopMut.mutate({ chatId });
+    };
+    // The steer's message goes as soon as the stopped stream has closed.
+    React.useEffect(() => {
+        if (running || !steerRef.current) return;
+        const s = steerRef.current;
+        steerRef.current = null;
+        void sendWhenFree(s.text, s.files);
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [running]);
+    /**
+     * The composer's send: a normal send when idle; while a turn runs, steer or queue (Ctrl/Cmd flips the default).
+     * Sending while an approval waits declines it first (the reference app's "decline and redirect").
+     */
+    const onComposerSend = (text: string, files: AttachmentFilePart[], alternate?: boolean) => {
+        setError(undefined);
+        if (editing) {
+            updateQueued(chatId, editing.id, text);
+            setEditing(null);
+            return;
+        }
+        if (pending) answer(pending.id, false);
+        const mode = dispatchMode({ running: busy || !!pending, canSteer, behavior: ui.followUpBehavior, alternate });
+        if (mode === 'queue') {
+            enqueue(chatId, text, files);
+            return;
+        }
+        if (mode === 'steer') {
+            steer(text, files);
+            return;
+        }
+        // Sending by hand restarts a held queue's flow after this turn.
+        if (queue.held) holdQueue(chatId, false);
+        setRunStarted(Date.now());
+        c.sendMessage(userMessage(text, files));
+    };
+    /** A queued message's "Send now": start a turn, steer the running one, or (unsteerable) go first. */
+    const sendNow = (m: QueuedMessage) => {
+        holdQueue(chatId, false);
+        if (!busy) {
+            removeQueued(chatId, m.id);
+            void sendWhenFree(m.text, m.files);
+        } else if (canSteer) {
+            removeQueued(chatId, m.id);
+            steer(m.text, m.files);
+        } else moveToFront(chatId, m.id);
+    };
+    // The agent's browser in a floating player when it opens a page while the Agent tab isn't in view (the reference
+    // app's auto-shown floating preview): the right panel stays on whatever tab you're using.
+    const [mini, setMini] = React.useState(false);
+    const opens = React.useMemo(
+        () =>
+            c.messages.flatMap((m) =>
+                (m.parts as any[]).filter((p) => p.type === 'tool-dev_open').map((p) => String(p.toolCallId))
+            ),
+        [c.messages]
+    );
+    // Opens already in the chat when it was shown are the baseline: a reload doesn't pop the player up again.
+    const seenOpens = React.useRef<Set<string> | null>(null);
+    React.useEffect(() => {
+        if (!seenOpens.current) {
+            seenOpens.current = new Set(opens);
+            return;
+        }
+        const fresh = opens.filter((id) => !seenOpens.current!.has(id));
+        for (const id of fresh) seenOpens.current.add(id);
+        if (fresh.length && ui.agentMiniPlayer && !(ui.panelOpen && ui.panelTab === 'agent')) setMini(true);
+    }, [opens, ui.agentMiniPlayer, ui.panelOpen, ui.panelTab]);
+    const agentInView = ui.panelOpen && ui.panelTab === 'agent';
+    /** Loads a queued message into the composer for editing. */
+    const editQueued = (m: QueuedMessage) => {
+        setEditing(m);
+        setLoadText({ text: m.text, id: Date.now() });
+    };
     const limitBanner = isClaude && claudeQ.data?.limit ? claudeQ.data.limit.message : undefined;
     const compact = async () => {
         setError(undefined);
@@ -375,19 +522,38 @@ function ChatInner({
                     },
                 }}
             >
-                <Timeline
-                    messages={c.messages}
-                    running={running}
-                    runStarted={runStarted}
-                    onApprove={answer}
-                    error={error}
-                    compactions={(chatRec.data as any)?.compactions || []}
-                    compacting={compactMut.isPending}
-                />
+                <div className="relative flex min-h-0 flex-1 flex-col">
+                    <Timeline
+                        messages={c.messages}
+                        running={running}
+                        runStarted={runStarted}
+                        onApprove={answer}
+                        error={error}
+                        compactions={(chatRec.data as any)?.compactions || []}
+                        compacting={compactMut.isPending}
+                    />
+                    {mini && !agentInView && <AgentMiniPlayer projectId={projectId} onClose={() => setMini(false)} />}
+                </div>
             </ChatContext.Provider>
             <div className="px-3 pt-1.5 pb-3 sm:px-12 sm:pt-2 sm:pb-4">
                 <BrowserWrites chatId={chatId} />
                 <ChildApprovals projectId={projectId} chatId={chatId} />
+                <QueuedMessages
+                    items={queue.items}
+                    running={busy}
+                    canSteer={canSteer}
+                    editingId={editing?.id || null}
+                    onSendNow={sendNow}
+                    onEdit={editQueued}
+                    onCancelEdit={() => {
+                        setEditing(null);
+                        setLoadText({ text: '', id: Date.now() });
+                    }}
+                    onRemove={(m) => {
+                        if (editing?.id === m.id) setEditing(null);
+                        removeQueued(chatId, m.id);
+                    }}
+                />
                 <Composer
                     // A run started before a reload (or in another tab) still shows Stop, which always frees the chat.
                     running={running || !!serverRunning}
@@ -396,11 +562,15 @@ function ChatInner({
                         setModel(m);
                         setModelMut.mutate({ projectId, chatId, model: m });
                     }}
-                    onSend={(text, files) => {
-                        setError(undefined);
-                        setRunStarted(Date.now());
-                        c.sendMessage(userMessage(text, files));
-                    }}
+                    onSend={onComposerSend}
+                    followUp={{ canSteer, behavior: ui.followUpBehavior }}
+                    loadText={loadText}
+                    editingQueued={!!editing}
+                    onResume={queue.held && queue.items.length && !busy ? () => sendNow(queue.items[0]!) : undefined}
+                    onSteerQueued={queue.items.length ? () => sendNow(queue.items[0]!) : undefined}
+                    onEditLastQueued={
+                        queue.items.length ? () => editQueued(queue.items[queue.items.length - 1]!) : undefined
+                    }
                     onStop={() => {
                         c.stop();
                         stopMut.mutate({ chatId });

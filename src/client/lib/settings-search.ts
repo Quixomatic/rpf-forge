@@ -49,6 +49,8 @@ export const SETTINGS_SEARCH_ITEMS: SettingsSearchItem[] = [
     row('general', 'rpf home', 'RPFORGE_HOME folder data profiles keys chats location'),
     row('general', 'Key store', 'encryption credentials keychain secrets'),
     row('general', 'Version', 'rpf version'),
+    row('general', 'Follow-up behavior', 'queue steer follow-ups while running interrupt send message'),
+    row('general', 'Auto-show floating preview', 'agent browser mini player floating preview follow cursor'),
     row('appearance', 'Theme', 'dark light system mode color scheme'),
     sectionItem('providers', 'Add provider', 'connect api key anthropic openai google z.ai glm claude subscription'),
     sectionItem('providers', 'API key', 'key token secret provider'),

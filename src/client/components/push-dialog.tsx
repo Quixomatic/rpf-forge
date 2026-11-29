@@ -4,6 +4,7 @@ import { AlertTriangleIcon, CheckCircle2Icon, CircleXIcon, InfoIcon, UploadIcon 
 import { useTRPC } from '@/lib/trpc';
 import { setUi, useUi } from '@/lib/ui-state';
 import { ago, cn } from '@/lib/utils';
+import { runsServerCode } from '@/lib/server-code';
 import { Spinner } from './ui/activity';
 import { Button } from './ui/button';
 import { Checkbox, Input } from './ui/form';
@@ -55,7 +56,10 @@ const SERVER_FIELDS = /^(server_script|script|server_js|server\.js)$/;
 /** A row of the planned writes: the verb, the record, and what changes. */
 function WriteRow({ verb, tone, item }: { verb: string; tone: string; item: PlanItem }) {
     const fields = Object.keys(item.changes || item.fields || {}).filter((f) => f !== 'sys_updated_on');
-    const server = fields.some((f) => SERVER_FIELDS.test(f));
+    // Only server code that runs: a field present but empty, or a widget's stub, changes nothing for visitors.
+    const server = fields.some(
+        (f) => SERVER_FIELDS.test(f) && runsServerCode(item.changes ? item.changes[f]?.to : item.fields?.[f])
+    );
     const rev = item.changes?.revision;
     return (
         <div className="grid grid-cols-[6.5rem_minmax(0,1fr)] gap-x-2 py-0.5">

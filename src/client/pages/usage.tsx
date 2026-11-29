@@ -229,8 +229,12 @@ export function UsagePage() {
     const q = useQuery(trpc.usage.report.queryOptions({ days: range }));
     const r = q.data;
     const t = r?.totals;
-    const value = (x: { cost: number; input: number; output: number }) =>
-        metric === 'cost' ? x.cost : x.input + x.output;
+    // Cost is money where a price is known plus the API-equivalent estimate of subscription turns (Claude's list-price
+    // figure), so a subscription chat no longer reads $0.00; the "~" and the note say it's an estimate.
+    const value = (x: { cost: number; apiEquivalent?: number; input: number; output: number }) =>
+        metric === 'cost' ? x.cost + (x.apiEquivalent || 0) : x.input + x.output;
+    const estimated = metric === 'cost' && !!t && t.apiEquivalent > 0;
+    const fmtValue = (v: number, est = estimated) => (metric === 'cost' && est ? `~${fmtUsd(v)}` : fmt(v));
     const fmt = metric === 'cost' ? fmtUsd : fmtTokens;
     const conns = (r?.connections || []).map((c, i) => ({
         ...c,
@@ -296,7 +300,7 @@ export function UsagePage() {
                                 <div className="flex min-w-0 flex-col gap-5">
                                     <div className="flex flex-col gap-1">
                                         <p className="text-4xl font-semibold text-foreground tabular-nums">
-                                            {fmt(total)}
+                                            {fmtValue(total)}
                                         </p>
                                         <p className="inline-flex items-center gap-1 text-xs text-muted-foreground">
                                             <span>
@@ -304,6 +308,16 @@ export function UsagePage() {
                                                 {t.calls === 1 ? '' : 's'}
                                                 {metric === 'cost' && ' · API estimate'}
                                             </span>
+                                            {estimated && (
+                                                <Tip
+                                                    label={`Includes ~${fmtUsd(t.apiEquivalent)} API-equivalent cost of subscription turns: what they would cost at API prices, not money spent. A stopped turn's share is estimated from its tokens.`}
+                                                >
+                                                    <InfoIcon
+                                                        className="size-3"
+                                                        aria-label="Subscription estimate details"
+                                                    />
+                                                </Tip>
+                                            )}
                                             {metric === 'cost' && t.unpricedTokens > 0 && (
                                                 <Tip
                                                     label={`Excludes ${fmtTokens(t.unpricedTokens)} tokens of models without a price (set prices in Settings › Providers and models).`}
@@ -332,7 +346,7 @@ export function UsagePage() {
                                                         </span>
                                                     </dt>
                                                     <dd className="text-sm text-foreground tabular-nums">
-                                                        {fmt(value(c))}
+                                                        {fmtValue(value(c), c.apiEquivalent > 0)}
                                                     </dd>
                                                 </dl>
                                                 <div className="h-[3px] rounded-full bg-muted-foreground/20">
@@ -374,7 +388,7 @@ export function UsagePage() {
                                 />
                                 <ShareBar
                                     label={metric === 'cost' ? 'Cost by kind' : 'Tokens by kind'}
-                                    format={fmt}
+                                    format={(v) => fmtValue(v)}
                                     segments={(r?.kinds || []).map((k, i) => ({
                                         label:
                                             k.key === 'run'
@@ -423,6 +437,7 @@ function RankTable({
         name: string;
         sub: string;
         cost: number;
+        apiEquivalent: number;
         input: number;
         output: number;
         chats: number;
@@ -430,7 +445,9 @@ function RankTable({
     }[];
     metric: Metric;
 }) {
-    const top = Math.max(1e-9, ...rows.map((x) => (metric === 'cost' ? x.cost : x.input + x.output)));
+    // Cost = priced money + the subscription turns' API-equivalent estimate (shown with "~").
+    const money = (x: { cost: number; apiEquivalent: number }) => x.cost + (x.apiEquivalent || 0);
+    const top = Math.max(1e-9, ...rows.map((x) => (metric === 'cost' ? money(x) : x.input + x.output)));
     return (
         <section className="flex flex-col gap-3">
             <h2 className="text-sm font-medium text-foreground">{title}</h2>
@@ -448,7 +465,7 @@ function RankTable({
                 </thead>
                 <tbody>
                     {rows.map((x, i) => {
-                        const v = metric === 'cost' ? x.cost : x.input + x.output;
+                        const v = metric === 'cost' ? money(x) : x.input + x.output;
                         return (
                             <tr
                                 key={x.key}
@@ -470,7 +487,11 @@ function RankTable({
                                 <td className="py-2.5 pl-6 text-foreground">{fmtTokens(x.input + x.output)}</td>
                                 <td className="hidden py-2.5 pl-6 sm:table-cell">{x.chats}</td>
                                 <td className="py-2.5 pr-2 pl-6 text-foreground">
-                                    {x.cost > 0 ? (
+                                    {x.apiEquivalent > 0 ? (
+                                        <span title="Includes an API-equivalent estimate of subscription turns">
+                                            ~{fmtUsd(money(x))}
+                                        </span>
+                                    ) : x.cost > 0 ? (
                                         fmtUsd(x.cost)
                                     ) : x.unpricedTokens ? (
                                         <span className="text-muted-foreground">no price</span>

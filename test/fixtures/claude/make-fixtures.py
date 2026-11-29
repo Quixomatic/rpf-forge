@@ -566,6 +566,39 @@ SCENARIOS = {
         result(1, subtype='error_during_execution', is_error=True, errors=['Request interrupted by user'], terminal_reason='aborted_streaming'),
         EXIT,
     ],
+    # Usage accounting across a resume and a Stop (B9 Run A): the first turn's total is $0.40; the session reopens
+    # (resumed) and the second turn is stopped before any result; the third turn's resumed session reports Claude's
+    # running total ($0.80: it includes the stopped turn), not the turn's own cost.
+    'cost_first': [
+        start('cost_first', ['First run']),
+        out('query.open', OPEN),
+        prompt(1, 'First run'),
+        init(),
+        *text_message('msg_cf1', 'First answer.'),
+        result(1, cost=0.40),
+        EXIT,
+    ],
+    'cost_stop': [
+        start('cost_stop', ['Second run']),
+        out('query.open', {'type': 'query.open', 'options': {**OPEN['options'], 'resume': SID}}),
+        prompt(1, 'Second run'),
+        init(),
+        ev({'type': 'message_start', 'message': {'id': 'msg_cs1', 'usage': usage(inp=1000, out_=1, read=2000)}}),
+        ev({'type': 'message_delta', 'usage': {'output_tokens': 60}}),
+        ev({'type': 'content_block_start', 'index': 0, 'content_block': {'type': 'text'}}),
+        ev({'type': 'content_block_delta', 'index': 0, 'delta': {'type': 'text_delta', 'text': 'Working on it '}}),
+        out('query.interrupt', {'type': 'query.interrupt'}),
+        {'type': 'stall', 'label': 'no result after the interrupt'},
+    ],
+    'cost_resume': [
+        start('cost_resume', ['Third run']),
+        out('query.open', {'type': 'query.open', 'options': {**OPEN['options'], 'resume': SID}}),
+        prompt(1, 'Third run'),
+        init(),
+        *text_message('msg_cr1', 'Third answer.'),
+        result(1, cost=0.80),
+        EXIT,
+    ],
     # The plan's limit is reached: a rejected rate limit event, then a failed result.
     'usage_limit': [
         start('usage_limit', ['Keep going']),

@@ -438,6 +438,12 @@ export function mockCreateEngine(o: { stepMs?: number } = {}): CreateApi {
                 step(`Creating the update set "${a.updateSet.create}"`);
                 await delay(stepMs);
                 set = { id: 's-new', name: a.updateSet.create };
+                // The instance lists it from now on (the wizard reads the sets again after a run).
+                if (!(SETS[app.id] || []).some((s) => s.name === set.name))
+                    SETS[app.id] = (SETS[app.id] || []).concat({
+                        ...setRow(set.id, set.name, false, 'you'),
+                        createdOn: '2026-11-29 05:01:02',
+                    });
             } else
                 set = (SETS[app.id] || []).find((s) => s.id === a.updateSet || s.name === a.updateSet) || {
                     id: 's2',

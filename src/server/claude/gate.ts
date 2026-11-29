@@ -286,12 +286,16 @@ export function makeGate(g: GateContext) {
             if (effect === 'read' || effect === 'local-write') return allow(pinned);
             if (effect === 'remote-write' && !g.safety.remoteWrites)
                 return deny('Remote write tools are off for this chat (Safety › Remote writes)');
+            // The approval row says where the change lands: workspace tools stay in the project's files.
+            const local = effect === 'workspace-write';
             const a = await g.ask({
                 toolUseID: opts.toolUseID,
                 toolName,
                 input: pinned,
-                kind: 'instance',
-                reason: `instance: ${name}`,
+                kind: local ? 'workspace' : 'instance',
+                reason: local
+                    ? 'workspace: Changes the local workspace; the instance is untouched until a push'
+                    : 'instance: Writes to the instance',
             });
             return a.approved ? allow(pinned) : deny('The user declined this change');
         }

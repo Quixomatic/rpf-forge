@@ -160,7 +160,9 @@ export function usageReport(rows: UsageRow[], since: string, names: Record<strin
         }
         return [...m.entries()].map(([k, rs]) => ({ key: k, ...totals(rs) }));
     };
-    const byCost = (a: Totals, b: Totals) => b.cost - a.cost || b.input + b.output - (a.input + a.output);
+    // Ranked by money plus the subscription turns' API-equivalent estimate (the Usage view shows both as cost).
+    const byCost = (a: Totals, b: Totals) =>
+        b.cost + b.apiEquivalent - (a.cost + a.apiEquivalent) || b.input + b.output - (a.input + a.output);
     return {
         totals: totals(sel),
         days: group((r) => r.at.slice(0, 10)).sort((a, b) => a.key.localeCompare(b.key)),
@@ -178,7 +180,7 @@ export function usageReport(rows: UsageRow[], since: string, names: Record<strin
         connectionDays: Object.fromEntries(
             group((r) => `${r.connectionId}|${r.at.slice(0, 10)}`).map((g) => [
                 g.key,
-                { cost: g.cost, input: g.input, output: g.output },
+                { cost: g.cost, apiEquivalent: g.apiEquivalent, input: g.input, output: g.output },
             ])
         ),
         kinds: group((r) => r.kind),

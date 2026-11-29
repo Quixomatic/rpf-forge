@@ -1,11 +1,20 @@
 import * as React from 'react';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { useSubscription } from '@trpc/tanstack-react-query';
-import { AppWindowIcon, EyeOffIcon, MousePointer2Icon, MousePointerClickIcon } from 'lucide-react';
+import {
+    AppWindowIcon,
+    EyeOffIcon,
+    MousePointer2Icon,
+    MousePointerClickIcon,
+    PanelRightOpenIcon,
+    XIcon,
+} from 'lucide-react';
 import { useTRPC } from '@/lib/trpc';
+import { setUi } from '@/lib/ui-state';
+import { pointerSchedule } from '@/lib/agent-pointer';
 import { Empty } from './empty';
 import { Button } from './ui/button';
-import { Badge } from './ui/primitives';
+import { Badge, Tip } from './ui/primitives';
 import { Spinner } from './ui/activity';
 
 /** Where the agent's pointer went, in the page's CSS pixels (server `Pointer`). */
@@ -18,6 +27,45 @@ interface AgentPointer {
 
 /** How long the cursor stays fully opaque after each move or click (the reference app's value). */
 const CURSOR_ACTIVE_MS = 700;
+/**
+ * The agent browser's live view for a project: the newest screencast frame and the agent's pointer, paced by
+ * `pointerSchedule`.
+ * @param projectId the project
+ * @param enabled subscribe (the browser runs headless)
+ */
+function useAgentLive(projectId: string, enabled: boolean) {
+    const trpc = useTRPC();
+    const [frame, setFrame] = React.useState<{ data: string; url: string; width: number; height: number } | null>(null);
+    const [pointer, setPointer] = React.useState<AgentPointer | null>(null);
+    const nextAt = React.useRef(0);
+    const timers = React.useRef(new Set<number>());
+    React.useEffect(() => {
+        const pending = timers.current;
+        return () => {
+            for (const t of pending) window.clearTimeout(t);
+            pending.clear();
+        };
+    }, []);
+    /** Shows a pointer event at its scheduled time. */
+    const onPointer = (p: AgentPointer) => {
+        const now = performance.now();
+        const s = pointerSchedule(p.phase, now, nextAt.current);
+        nextAt.current = s.nextAt;
+        if (s.showAt <= now) return setPointer(p);
+        const t = window.setTimeout(() => {
+            timers.current.delete(t);
+            setPointer(p);
+        }, s.showAt - now);
+        timers.current.add(t);
+    };
+    useSubscription(
+        trpc.agent.frames.subscriptionOptions(
+            { projectId },
+            { enabled, onData: (f) => ('pointer' in f ? onPointer(f.pointer) : setFrame(f)) }
+        )
+    );
+    return { frame, pointer };
+}
 
 /**
  * The cursor's opacity: full while active, then dimmed. Nobody else can drive the agent's browser from Forge (the
@@ -129,18 +177,8 @@ export function AgentTab({ projectId }: { projectId: string }) {
     const trpc = useTRPC();
     const info = useQuery(trpc.agent.info.queryOptions({ projectId }));
     const reopen = useMutation(trpc.agent.openWindow.mutationOptions());
-    const [frame, setFrame] = React.useState<{ data: string; url: string; width: number; height: number } | null>(null);
-    const [pointer, setPointer] = React.useState<AgentPointer | null>(null);
     const running = !!info.data?.running;
-    useSubscription(
-        trpc.agent.frames.subscriptionOptions(
-            { projectId },
-            {
-                enabled: running && info.data?.headless !== false,
-                onData: (f) => ('pointer' in f ? setPointer(f.pointer) : setFrame(f)),
-            }
-        )
-    );
+    const { frame, pointer } = useAgentLive(projectId, running && info.data?.headless !== false);
     if (!running)
         return (
             <Empty icon={MousePointerClickIcon} title="The agent’s browser">
@@ -190,5 +228,66 @@ export function AgentTab({ projectId }: { projectId: string }) {
                 )}
             </div>
         </div>
+    );
+}
+
+/**
+ * The floating view of the agent's browser (the reference app's ThreadPreviewMiniPlayer): shown over the chat when
+ * the agent opens a page while the Agent tab isn't in view, so you see where it is and what it clicks without your
+ * right panel being switched. "Open in right panel" moves it to the Agent tab; the X closes it.
+ * @param props.projectId the project
+ * @param props.onClose closes the mini player
+ */
+export function AgentMiniPlayer({ projectId, onClose }: { projectId: string; onClose: () => void }) {
+    const trpc = useTRPC();
+    const info = useQuery(trpc.agent.info.queryOptions({ projectId }));
+    const live = !!info.data?.running && info.data?.headless !== false;
+    const { frame, pointer } = useAgentLive(projectId, live);
+    if (!live) return null;
+    return (
+        <section
+            aria-label="Floating browser preview"
+            data-agent-mini-player
+            className="pointer-events-auto absolute right-3 bottom-3 z-30 flex w-80 max-w-[calc(100%-1.5rem)] flex-col overflow-hidden rounded-xl border bg-popover shadow-lg"
+        >
+            <div className="flex h-8 shrink-0 items-center gap-1 border-b ps-2.5 pe-1">
+                <MousePointerClickIcon className="size-3 shrink-0 text-icon-muted" />
+                <span className="min-w-0 flex-1 truncate font-mono text-2xs text-muted-foreground">
+                    {frame?.url || 'The agent’s browser'}
+                </span>
+                <Tip label="Open in right panel">
+                    <button
+                        type="button"
+                        aria-label="Open in right panel"
+                        onClick={() => {
+                            setUi({ panelOpen: true, panelTab: 'agent' });
+                            onClose();
+                        }}
+                        className="inline-flex size-6 cursor-pointer items-center justify-center rounded-md text-icon-muted hover:bg-accent hover:text-foreground"
+                    >
+                        <PanelRightOpenIcon className="size-3.5" />
+                    </button>
+                </Tip>
+                <Tip label="Close floating preview">
+                    <button
+                        type="button"
+                        aria-label="Close floating preview"
+                        onClick={onClose}
+                        className="inline-flex size-6 cursor-pointer items-center justify-center rounded-md text-icon-muted hover:bg-accent hover:text-foreground"
+                    >
+                        <XIcon className="size-3.5" />
+                    </button>
+                </Tip>
+            </div>
+            <div className="flex items-center justify-center bg-muted p-1.5">
+                {frame ? (
+                    <LiveFrame frame={frame} pointer={pointer} />
+                ) : (
+                    <div className="flex h-32 items-center gap-2 text-xs text-muted-foreground">
+                        <Spinner size="sm" muted /> Waiting for the first frame…
+                    </div>
+                )}
+            </div>
+        </section>
     );
 }
