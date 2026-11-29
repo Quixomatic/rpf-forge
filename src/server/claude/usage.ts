@@ -27,6 +27,30 @@ export function turnTokens(result: SDKResultMessage): Tokens {
 }
 
 /**
+ * Adds two token counts (a steered turn's segments: each result's usage covers only its own native turn).
+ * @param a the counts so far
+ * @param b the counts to add
+ */
+export function addTokens(a: Tokens, b: Tokens): Tokens {
+    return {
+        input: a.input + b.input,
+        cachedInput: a.cachedInput + b.cachedInput,
+        output: a.output + b.output,
+        reasoning: a.reasoning + b.reasoning,
+    };
+}
+
+/**
+ * Client uuids a frame says Claude Code has read (`user_message_uuids`, else `user_message_uuid`): how a steer is
+ * known to be delivered. Empty for frames that carry none and for CLIs that don't echo.
+ * @param m an SDK frame
+ */
+export function echoedUuids(m: any): string[] {
+    if (Array.isArray(m?.user_message_uuids)) return m.user_message_uuids.filter((u: unknown) => typeof u === 'string');
+    return typeof m?.user_message_uuid === 'string' ? [m.user_message_uuid] : [];
+}
+
+/**
  * One turn's API-equivalent cost. The SDK result's `total_cost_usd` adds up over the whole Claude session, and a
  * resumed session (after a Stop, 15 idle minutes, or a Safety/mode change reopened it) restores that running total
  * from its transcript, so each turn is the difference from the chat's previous total (`ChatRecord.sdkCostTotal`), not

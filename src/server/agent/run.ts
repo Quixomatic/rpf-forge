@@ -28,6 +28,7 @@ import {
     loadToolsTool,
     markCacheTail,
     placeImages,
+    imageFormatFor,
     readOutputTool,
     stripOldReasoning,
     trimTools,
@@ -40,6 +41,7 @@ import { reissueExpiredApprovals } from '../approvals.ts';
 import { expandSkillsInline, listSkills } from '../skills.ts';
 import { proposePlanTool, todoTool, withPlanChecks } from './plan-tools.ts';
 import { attachmentsDir, readAttachment, shapeUserMessages } from '../attachments.ts';
+import { splitSteers } from '../../shared/steers.ts';
 import {
     ATTACHMENT_SCHEME,
     attachmentIdOf,
@@ -174,6 +176,34 @@ export function settleOpenToolCalls(chat: ChatRecord, keepLast: boolean): number
 }
 
 /**
+ * The parts of a message the user sent (a new turn or a steer). Only text parts and stored attachments (file parts
+ * naming a `forge-attachment:` this project's store has) come from the user; anything else, and bytes or URLs in a
+ * file part, is dropped.
+ * @param raw the message's parts as the browser sent them
+ * @param attachment the project's attachment lookup
+ * @returns the kept parts and the attachments they name
+ * @throws RunError when the attachments go over the limits
+ */
+export function userParts(
+    raw: any[],
+    attachment: (id: string) => AttachmentMeta | null
+): { parts: ForgeUIMessage['parts']; files: AttachmentMeta[] } {
+    const files: AttachmentMeta[] = [];
+    const parts = raw.flatMap((p: any): ForgeUIMessage['parts'] => {
+        if (p?.type === 'text') return [{ type: 'text', text: String(p.text ?? '') }];
+        if (p?.type !== 'file') return [];
+        const id = attachmentIdOf(p.url);
+        const a = id ? attachment(id) : null;
+        if (!a) return [];
+        files.push(a);
+        return [{ type: 'file', mediaType: a.mimeType, filename: a.name, url: `${ATTACHMENT_SCHEME}${a.id}` }];
+    });
+    const limit = attachmentLimitError(files);
+    if (limit) throw new RunError(400, 'attachments', limit);
+    return { parts, files };
+}
+
+/**
  * Merges the browser's message into the stored chat.
  * @throws RunError for a message that is neither a new user turn nor an approval answer
  */
@@ -188,20 +218,7 @@ export function mergeIncoming(
     if (msg.role === 'user') {
         if (chat.messages.some((m) => m.id === msg.id))
             throw new RunError(409, 'duplicate', 'That message was already sent');
-        // Only text parts and stored attachments (file parts naming a `forge-attachment:` this project's store has)
-        // come from the user; anything else in a user message, and bytes or URLs in a file part, is dropped.
-        const files: AttachmentMeta[] = [];
-        const parts = (msg.parts as any[]).flatMap((p: any): ForgeUIMessage['parts'] => {
-            if (p.type === 'text') return [{ type: 'text', text: String(p.text ?? '') }];
-            if (p.type !== 'file') return [];
-            const id = attachmentIdOf(p.url);
-            const a = id ? attachment(id) : null;
-            if (!a) return [];
-            files.push(a);
-            return [{ type: 'file', mediaType: a.mimeType, filename: a.name, url: `${ATTACHMENT_SCHEME}${a.id}` }];
-        });
-        const limit = attachmentLimitError(files);
-        if (limit) throw new RunError(400, 'attachments', limit);
+        const { parts, files } = userParts(msg.parts as any[], attachment);
         chat.messages.push({ id: msg.id, role: 'user', parts, metadata: { createdAt: new Date().toISOString() } });
         if (chat.title === 'New chat') {
             const t = parts.find((p) => p.type === 'text');
@@ -612,6 +629,7 @@ export async function modelRequest(
         planMode,
         {
             vision: images !== 'none',
+            imageFormat: imageFormatFor(conn),
             chatModel: selection,
             ...(sub ? { child: { pageKey: sub.pageKey, role: sub.role, owns: sub.owns } } : {}),
         }
@@ -722,9 +740,14 @@ export async function modelRequest(
                   }
                 : systemText,
         messages: await convertToModelMessages(
-            // Attachments (saved-path lines, images where the model sees them) and `@ref:` context envelopes.
+            // Attachments (saved-path lines, images where the model sees them) and `@ref:` context envelopes. A Claude
+            // turn's steers become user messages where they were sent (a chat can move from Claude to BYOK).
             shapeUserMessages(
-                withSkillsInline(chat.messages.slice(visibleFrom(chat)), project.path, ctx.core.skillsDir?.()),
+                withSkillsInline(
+                    splitSteers(chat.messages.slice(visibleFrom(chat))),
+                    project.path,
+                    ctx.core.skillsDir?.()
+                ),
                 { home: ctx.core.home, projectId: project.id, dir: project.path, vision: images !== 'none' }
             ),
             { tools }

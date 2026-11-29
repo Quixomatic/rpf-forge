@@ -63,6 +63,9 @@ export function classifyMcpTool(name: string, readOnly: boolean): McpEffect {
     // plan_check only ticks a parity item and writes its `> check:` line in the plan file (§9.4): a local write.
     if (name === 'plan_check') return 'local-write';
     if (LOCAL_CREATE_TOOLS.has(name)) return 'local-write';
+    // workspace_check only reports (Prettier and lint findings, compiles, the push dry run): never an approval, even
+    // when an older rpf still annotates it as a local write.
+    if (name === 'workspace_check') return 'read';
     // workspace_pull / resolve / rename rewrite local files from the instance or change the manifest.
     if (name.startsWith('workspace_')) return readOnly ? 'read' : 'workspace-write';
     return readOnly ? 'read' : 'remote-write';
@@ -98,10 +101,23 @@ interface Entry {
     defs: { name: string; description?: string; inputSchema: any; annotations?: { readOnlyHint?: boolean } }[];
 }
 
+/** The blob extension for an image type (PNG unless JPEG or WebP). */
+function blobExt(mime: string): string {
+    return mime.includes('jpeg') ? '.jpg' : mime.includes('webp') ? '.webp' : '.png';
+}
+
+/**
+ * The image type of a blob id, by its extension.
+ * @param id the blob id (sha256 + extension)
+ */
+export function blobMediaType(id: string): string {
+    return id.endsWith('.jpg') ? 'image/jpeg' : id.endsWith('.webp') ? 'image/webp' : 'image/png';
+}
+
 /** Writes a screenshot (base64) as a content-addressed blob of the project; returns its id (sha256 + extension). */
 export function saveBlob(home: string, projectId: string, base64: string, mime: string): string {
     const buf = Buffer.from(base64, 'base64');
-    const id = createHash('sha256').update(buf).digest('hex') + (mime.includes('jpeg') ? '.jpg' : '.png');
+    const id = createHash('sha256').update(buf).digest('hex') + blobExt(mime);
     const dir = join(projectDir(home, projectId), 'blobs');
     mkdirSync(dir, { recursive: true });
     const f = join(dir, id);
@@ -111,7 +127,7 @@ export function saveBlob(home: string, projectId: string, base64: string, mime: 
 
 /** Reads a blob (null when missing or the id is malformed). */
 export function readBlob(home: string, projectId: string, id: string): Buffer | null {
-    if (!/^[0-9a-f]{64}\.(png|jpg)$/.test(id)) return null;
+    if (!/^[0-9a-f]{64}\.(png|jpg|webp)$/.test(id)) return null;
     const f = join(projectDir(home, projectId), 'blobs', id);
     return existsSync(f) ? readFileSync(f) : null;
 }
@@ -247,6 +263,8 @@ export class McpManager {
      * @param projectId the project
      * @param safety the chat's switches (remote write tools appear only with remoteWrites)
      * @param readOnly plan mode: only the read tools
+     * @param model.imageFormat how the model's screenshots are encoded (pinned on every image tool: webp where the
+     *   provider reads it, png otherwise; see imageFormatFor)
      * @param model.child a sub-agent's run (.plans/forge-portal-builder.md §8.3): dev_* calls drive its own page
      *   (`page` pinned, like `workspace`), a research sub-agent gets the read tools only, pushes and workspace writes
      *   stay with the parent, and scaffold_component only creates inside its owned paths
@@ -260,6 +278,7 @@ export class McpManager {
         readOnly = false,
         model: {
             vision?: boolean;
+            imageFormat?: 'webp' | 'png';
             chatModel?: ModelSelection;
             child?: { pageKey: string; role: 'research' | 'build'; owns?: string[] };
         } = {}
@@ -294,6 +313,9 @@ export class McpManager {
             const pagePinned =
                 !!child && (d.name.startsWith('dev_') || d.name === 'ref_compare') && !!schema.properties?.page;
             if (pagePinned) delete schema.properties.page;
+            // The image encoding follows the provider, not the model's choice (z.ai and OpenAI-compatible get PNG).
+            const formatPinned = !!schema.properties?.imageFormat;
+            if (formatPinned) delete schema.properties.imageFormat;
             out[d.name] = tool({
                 description: d.description || d.name,
                 inputSchema: jsonSchema(schema),
@@ -306,6 +328,7 @@ export class McpManager {
                     if (d.name.startsWith('dev_') && chatId) this.ctx.writes.browserChat.set(projectId, chatId);
                     if (pinned) args.workspace = project.path;
                     if (pagePinned) args.page = child!.pageKey;
+                    if (formatPinned) args.imageFormat = model.imageFormat || 'png';
                     // A builder creates components only inside the folders it owns.
                     if (child) {
                         const why = childMcpRefusal(d.name, effect, args, child);
@@ -410,7 +433,7 @@ export class McpManager {
             if (b)
                 parts.push({
                     type: 'file',
-                    mediaType: id.endsWith('.jpg') ? 'image/jpeg' : 'image/png',
+                    mediaType: blobMediaType(id),
                     data: { type: 'data', data: b.toString('base64') },
                 });
         }

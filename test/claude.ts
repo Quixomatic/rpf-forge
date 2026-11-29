@@ -194,6 +194,54 @@ try {
         );
         const bg: any = await gate('PowerShell', { command: 'git log', run_in_background: true });
         ok('gate: shell commands run in the foreground', bg.updatedInput.run_in_background === false);
+        // workspace_check only reports: no approval in any Safety mode or plan mode, even when an older rpf
+        // annotates it as a local write; sub-agents leave it to the parent (its dry run replaces the push plan).
+        {
+            const before = asked.length;
+            const modes = [
+                { safety: { remoteWrites: false, browserWrites: false } },
+                { safety: { remoteWrites: true, browserWrites: true } },
+                { safety: { remoteWrites: false, browserWrites: false }, planMode: true },
+            ];
+            const answers: any[] = [];
+            for (const m of modes) {
+                const g = makeGate({
+                    root: PROJ,
+                    hosts: [],
+                    allowPrefixes: [],
+                    mcpReadOnly: (n) => n !== 'workspace_check',
+                    mcpPinned: (n) => n.startsWith('workspace_'),
+                    ask: async (r) => {
+                        asked.push(r.kind);
+                        return { approved: true };
+                    },
+                    remember: () => {},
+                    ...m,
+                });
+                answers.push(await g('mcp__rpf__workspace_check', { tsc: true }));
+            }
+            ok(
+                'gate: workspace_check runs without an approval in every Safety mode and in plan mode',
+                answers.every((a) => a.behavior === 'allow' && a.updatedInput.workspace === PROJ) &&
+                    asked.length === before,
+                JSON.stringify(answers)
+            );
+            const kid = makeGate({
+                root: PROJ,
+                hosts: [],
+                safety: { remoteWrites: false, browserWrites: false },
+                allowPrefixes: [],
+                mcpReadOnly: () => true,
+                mcpPinned: () => true,
+                ask: async () => ({ approved: true }),
+                remember: () => {},
+                child: () => ({ role: 'build', owns: ['components/@x/card/**'], pageKey: 'agent:k' }),
+            });
+            ok(
+                'gate: a sub-agent leaves workspace_check to the parent',
+                (await kid('mcp__rpf__workspace_check', {}, { agentID: 'a1' })).behavior === 'deny'
+            );
+        }
         const push: any = await gate('mcp__rpf__workspace_push', { planHash: 'abc' });
         ok('gate: a real workspace_push is refused', push.behavior === 'deny');
         const dry: any = await gate('mcp__rpf__workspace_push', {});
@@ -509,6 +557,190 @@ try {
     await waitIdle(c.id);
     rec = await trpc('chats.get', { projectId: pid, chatId: c.id });
     ok('interrupt: partial text kept', JSON.stringify(rec.messages).includes('Once upon a time') && !rec.running);
+
+    // Steering (the reference app's native steer): a message sent while the turn runs goes into the live query with
+    // priority "next", shows in the turn where it was sent, and is delivered once Claude echoes its uuid.
+    {
+        /** The steer chunks of a stream: its id and every status it went through. */
+        const steerChunks = (chunks: any[]) => chunks.filter((x) => x.type === 'data-steer');
+        /** The turn's assistant message as saved, its parts reduced to their kinds and texts. */
+        const savedParts = async (chatId: string) => {
+            const saved = await trpc('chats.get', { projectId: pid, chatId });
+            const a = saved.messages[saved.messages.length - 1];
+            return (a.parts as any[])
+                .filter((p) => p.type !== 'step-start')
+                .map((p) =>
+                    p.type === 'data-steer'
+                        ? `steer:${p.data.text}:${p.data.status}`
+                        : p.type === 'text'
+                          ? `text:${p.text.trim()}`
+                          : p.type
+                );
+        };
+
+        use('steer');
+        let sc = await trpc('chats.create', { projectId: pid }, true);
+        await trpc('chats.setModel', { projectId: pid, chatId: sc.id, model: sel }, true);
+        let answer: any = null;
+        let sr = await send(pid, sc.id, 'Build the card', async (ch) => {
+            if (ch.type === 'tool-output-available' && !answer)
+                answer = await trpc(
+                    'chats.steer',
+                    { projectId: pid, chatId: sc.id, text: 'Use the blue accent' },
+                    true
+                );
+        });
+        let steers = steerChunks(sr.chunks);
+        ok(
+            'steer: the running turn takes it (the transcript checked priority "next")',
+            answer?.steered === true && typeof answer.id === 'string',
+            JSON.stringify(answer)
+        );
+        ok(
+            'steer: shown pending, then delivered once Claude echoes its uuid',
+            steers.length === 2 &&
+                steers.every((x) => x.id === answer?.id) &&
+                steers[0].data.status === 'pending' &&
+                steers[1].data.status === 'delivered' &&
+                steers[0].data.text === 'Use the blue accent',
+            JSON.stringify(steers)
+        );
+        ok('steer: the turn finishes normally', !sr.chunks.some((x) => x.type === 'error'));
+        await waitIdle(sc.id);
+        let parts = await savedParts(sc.id);
+        ok(
+            'steer: saved where it was sent, the reply to it after',
+            parts.join(' | ') ===
+                'tool-shell | steer:Use the blue accent:delivered | text:Switching to the blue accent.',
+            parts.join(' | ')
+        );
+        const late = await trpc('chats.steer', { projectId: pid, chatId: sc.id, text: 'Too late' }, true);
+        ok(
+            'steer: after the turn ended it is refused (the composer sends it as the next turn)',
+            late.steered === false
+        );
+
+        // Claude ends its native turn before reading the steer: the turn keeps reading and the answer joins it.
+        use('steer_late');
+        sc = await trpc('chats.create', { projectId: pid }, true);
+        await trpc('chats.setModel', { projectId: pid, chatId: sc.id, model: sel }, true);
+        answer = null;
+        sr = await send(pid, sc.id, 'Say done', async (ch) => {
+            if (ch.type === 'text-end' && !answer)
+                answer = await trpc('chats.steer', { projectId: pid, chatId: sc.id, text: 'Also add a footer' }, true);
+        });
+        const fin = sr.chunks.find((x) => x.type === 'finish');
+        ok(
+            'steer late: one turn with both replies, the steer between them',
+            answer?.steered === true && sr.chunks.filter((x) => x.type === 'finish').length === 1,
+            JSON.stringify(answer)
+        );
+        await waitIdle(sc.id);
+        parts = await savedParts(sc.id);
+        ok(
+            'steer late: saved in order, delivered',
+            parts.join(' | ') === 'text:Done. | steer:Also add a footer:delivered | text:Footer added.',
+            parts.join(' | ')
+        );
+        // Each result counts only its own native turn: 2600 in (900 cached) and 120 out, twice. The cost is the
+        // difference of Claude's running total ($0.05 for a fresh session).
+        const lu = fin?.messageMetadata?.usage;
+        ok(
+            'steer late: usage adds both segments, the cost is the running total',
+            lu?.input === 5200 &&
+                lu.cachedInput === 1800 &&
+                lu.output === 240 &&
+                Math.abs(lu.apiEquivalent - 0.05) < 1e-9,
+            JSON.stringify(lu)
+        );
+        const lrec = await trpc('chats.get', { projectId: pid, chatId: sc.id });
+        const lusage = await trpc('chats.usage', { projectId: pid, chatId: sc.id });
+        ok(
+            'steer late: one usage row, the chat keeps the running total',
+            lusage.totals.calls === 1 && lrec.sdkCostTotal === 0.05 && !lrec.running,
+            JSON.stringify(lusage.totals)
+        );
+
+        // A result cut short by the steer (aborted_streaming) is a segment, not the end.
+        use('steer_cut');
+        sc = await trpc('chats.create', { projectId: pid }, true);
+        await trpc('chats.setModel', { projectId: pid, chatId: sc.id, model: sel }, true);
+        answer = null;
+        sr = await send(pid, sc.id, 'Write the page', async (ch) => {
+            if (ch.type === 'text-delta' && !answer)
+                answer = await trpc(
+                    'chats.steer',
+                    { projectId: pid, chatId: sc.id, text: 'Make it two columns' },
+                    true
+                );
+        });
+        const cu2 = sr.chunks.find((x) => x.type === 'finish')?.messageMetadata?.usage;
+        ok(
+            'steer cut: the turn goes on after the cut-off reply',
+            !sr.chunks.some((x) => x.type === 'error') &&
+                cu2?.input === 5200 &&
+                Math.abs(cu2.apiEquivalent - 0.03) < 1e-9,
+            JSON.stringify(cu2)
+        );
+        await waitIdle(sc.id);
+        parts = await savedParts(sc.id);
+        ok(
+            'steer cut: the cut-off text, the steer, then the answer',
+            parts.join(' | ') ===
+                'text:Starting the page | steer:Make it two columns:delivered | text:Two columns it is.',
+            parts.join(' | ')
+        );
+
+        // Stop while the steer is unread: dropped (the composer sends it next).
+        use('steer_stop');
+        sc = await trpc('chats.create', { projectId: pid }, true);
+        await trpc('chats.setModel', { projectId: pid, chatId: sc.id, model: sel }, true);
+        answer = null;
+        sr = await send(pid, sc.id, 'Write a long essay', async (ch) => {
+            if (ch.type === 'text-delta' && !answer) {
+                answer = await trpc('chats.steer', { projectId: pid, chatId: sc.id, text: 'Make it short' }, true);
+                await trpc('chats.stop', { chatId: sc.id }, true);
+            }
+        });
+        steers = steerChunks(sr.chunks);
+        ok(
+            'steer stop: the unread steer is dropped',
+            answer?.steered === true && steers[steers.length - 1]?.data.status === 'dropped',
+            JSON.stringify(steers)
+        );
+        await waitIdle(sc.id);
+        parts = await savedParts(sc.id);
+        ok('steer stop: saved as dropped', parts.includes('steer:Make it short:dropped'), parts.join(' | '));
+
+        // Claude never starts the steer: the held result ends the turn after the hold, the steer dropped.
+        process.env.FORGE_CLAUDE_STEER_HOLD_MS = '300';
+        use('steer_unread');
+        sc = await trpc('chats.create', { projectId: pid }, true);
+        await trpc('chats.setModel', { projectId: pid, chatId: sc.id, model: sel }, true);
+        answer = null;
+        const t0 = Date.now();
+        sr = await send(pid, sc.id, 'Say done', async (ch) => {
+            if (ch.type === 'text-end' && !answer)
+                answer = await trpc('chats.steer', { projectId: pid, chatId: sc.id, text: 'One more thing' }, true);
+        });
+        delete process.env.FORGE_CLAUDE_STEER_HOLD_MS;
+        steers = steerChunks(sr.chunks);
+        const uu = sr.chunks.find((x) => x.type === 'finish')?.messageMetadata?.usage;
+        ok(
+            'steer unread: the turn ends after the hold with the held result, the steer dropped',
+            answer?.steered === true &&
+                Date.now() - t0 >= 300 &&
+                steers[steers.length - 1]?.data.status === 'dropped' &&
+                uu?.input === 2600 &&
+                Math.abs(uu.apiEquivalent - 0.02) < 1e-9 &&
+                !sr.chunks.some((x) => x.type === 'error'),
+            JSON.stringify({ steers, uu })
+        );
+        await waitIdle(sc.id);
+
+        const none = await trpc('chats.steer', { projectId: pid, chatId: 'no-such-chat', text: 'Hi' }, true);
+        ok('steer: a chat without a running Claude turn refuses it', none.steered === false);
+    }
 
     // Usage accounting (B9 Run A): a resumed session reports Claude's running total, and a stopped turn has no result.
     {

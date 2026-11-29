@@ -310,6 +310,93 @@ const j = (v: unknown) => JSON.stringify(v);
     ok('released: the first goes', f.takeNext('chat1')?.id === b.id && f.readQueue('chat1').items.length === 1);
     f.removeQueued('chat1', a.id);
     ok('empty and unheld: the entry is removed', !store.has('forge.queue.chat1'));
+
+    // Claude steers: a refused one goes first; at the turn's end, unread ones (dropped, or missing from the turn) go
+    // back to the front of the queue in the order sent, read ones are forgotten.
+    f.enqueue('chat2', 'queued');
+    f.enqueueFirst('chat2', 'refused steer');
+    ok('a refused steer goes first', f.readQueue('chat2').items[0]!.text === 'refused steer');
+    f.updateQueue('chat2', () => ({ items: [], held: false }));
+    f.noteSteer('chat2', { id: 's1', text: 'read', files: [] });
+    f.noteSteer('chat2', { id: 's2', text: 'dropped', files: [] });
+    f.noteSteer('chat2', { id: 's3', text: 'missing', files: [] });
+    f.enqueue('chat2', 'later');
+    const back = f.reclaimSteers('chat2', {
+        parts: [
+            { type: 'data-steer', id: 's1', data: { status: 'delivered' } },
+            { type: 'data-steer', id: 's2', data: { status: 'dropped' } },
+        ],
+    });
+    ok(
+        'unread steers go back first, in order; read ones are forgotten',
+        back === 2 && j(f.readQueue('chat2').items.map((m) => m.text)) === j(['dropped', 'missing', 'later']),
+        j(f.readQueue('chat2').items)
+    );
+    ok(
+        'steers in flight are cleared at the turn end',
+        f.sentSteers('chat2').length === 0 && !store.has('forge.steers.chat2')
+    );
+    ok('nothing in flight: nothing to reclaim', f.reclaimSteers('chat2', { parts: [] }) === 0);
+}
+
+/* ---------------- Steers split out of a Claude turn ---------------- */
+{
+    const { splitSteers } = await import('../src/shared/steers.ts');
+    const turn = {
+        id: 'a1',
+        role: 'assistant',
+        metadata: {
+            createdAt: '2026-01-01T00:00:00Z',
+            finishedAt: '2026-01-01T00:01:00Z',
+            usage: { input: 1, output: 2 },
+        },
+        parts: [
+            { type: 'text', text: 'Before' },
+            {
+                type: 'data-steer',
+                id: 's1',
+                data: { text: 'Use blue', createdAt: '2026-01-01T00:00:20Z', status: 'delivered' },
+            },
+            { type: 'text', text: 'After' },
+            {
+                type: 'data-steer',
+                id: 's2',
+                data: { text: 'Never read', createdAt: '2026-01-01T00:00:40Z', status: 'dropped' },
+            },
+        ],
+    };
+    const user = { id: 'u1', role: 'user', parts: [{ type: 'text', text: 'Build it' }] };
+    const out: any[] = splitSteers([user, turn] as any[]);
+    ok(
+        'split: segment, the steer as a user message, segment; dropped steers left out',
+        j(out.map((m) => `${m.role}:${m.id}`)) === j(['user:u1', 'assistant:a1', 'user:s1', 'assistant:a1~s1']) &&
+            out[2].metadata.steer === true &&
+            out[2].parts[0].text === 'Use blue',
+        j(out)
+    );
+    ok(
+        'split: the first segment ends at the steer, the last keeps the usage and finish time',
+        out[1].metadata.finishedAt === '2026-01-01T00:00:20Z' &&
+            !out[1].metadata.usage &&
+            out[3].metadata.createdAt === '2026-01-01T00:00:20Z' &&
+            out[3].metadata.finishedAt === '2026-01-01T00:01:00Z' &&
+            out[3].metadata.usage?.output === 2,
+        j(out)
+    );
+    const plain = [user, { id: 'a2', role: 'assistant', parts: [{ type: 'text', text: 'x' }] }];
+    ok('split: messages without steers are returned as they are', splitSteers(plain) === plain);
+    const early = splitSteers([
+        {
+            id: 'a3',
+            role: 'assistant',
+            parts: [{ type: 'data-steer', id: 's9', data: { text: 'Hi', createdAt: 'x', status: 'pending' } }],
+        },
+    ]);
+    ok(
+        'split: a steer before any reply adds no empty segment ahead of it, the live end stays',
+        j(early.map((m) => m.id)) === j(['s9', 'a3~s1']),
+        j(early)
+    );
 }
 
 /* ---------------- Agent cursor pacing ---------------- */

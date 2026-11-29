@@ -475,6 +475,10 @@ try {
                 classifyMcpTool('create_component', false) === 'remote-write'
         );
         ok(
+            'effects: workspace_check is a read (it only reports), whatever its annotation says',
+            classifyMcpTool('workspace_check', false) === 'read' && classifyMcpTool('workspace_check', true) === 'read'
+        );
+        ok(
             'core tools: scaffold_component and dev_stage are sent up front',
             CORE_TOOLS.has('scaffold_component') && CORE_TOOLS.has('dev_stage')
         );

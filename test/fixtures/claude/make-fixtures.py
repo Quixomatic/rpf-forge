@@ -325,6 +325,21 @@ def task(subtype, task_id, tool_use_id, **kw):
     )
 
 
+def steer(text):
+    """The steer Forge sends into the running turn: priority "next" (read at Claude's next step)."""
+    return out(
+        'prompt.offer:steer',
+        {'type': 'prompt.offer', 'message': {'type': 'user', 'message': {'role': 'user', 'content': text}, 'priority': 'next'}},
+    )
+
+
+def stamped(frames, uuid):
+    """A message whose first stream event echoes the user message uuid it answers (a native turn's first frame)."""
+    frames[0]['frame']['user_message_uuid'] = uuid
+    frames[0]['frame']['user_message_uuids'] = [uuid]
+    return frames
+
+
 SCENARIOS = {
     # Plan mode: permission mode 'plan' with ExitPlanMode in the tools; a command outside the read list is refused
     # without asking; ExitPlanMode's plan is captured (Forge saves it to .plans/) and the call denied with the
@@ -621,6 +636,75 @@ SCENARIOS = {
         *text_message('msg_c1', 'Context compacted; carrying on with the refactor.'),
         result(1),
         EXIT,
+    ],
+    # Steering (the reference app's native steer): every prompt carries a uuid ("$UUID1" is the turn's own, "$UUID2" the
+    # steer's). Claude folds the steer in at its next step; the result lists both uuids.
+    'steer': [
+        start('steer', ['Build the card', 'Use the blue accent']),
+        out('query.open', OPEN),
+        prompt(1, 'Build the card'),
+        init(),
+        *tool_call('msg_st1', 'toolu_st1', 'Bash', {'command': 'git status'}),
+        *permission('Bash', {'command': 'git status'}, 'toolu_st1', 'allow'),
+        tool_result('toolu_st1', 'On branch main'),
+        steer('Use the blue accent'),
+        *text_message('msg_st2', 'Switching to the blue accent.'),
+        result(1, cost=0.05, user_message_uuid='$UUID2', user_message_uuids=['$UUID1', '$UUID2']),
+        EXIT,
+    ],
+    # The steer arrives as Claude ends its native turn: the result echoes only the turn's own prompt, so Forge keeps
+    # reading; Claude answers the steer as its next native turn, inside the same Forge turn.
+    'steer_late': [
+        start('steer_late', ['Say done', 'Also add a footer']),
+        out('query.open', OPEN),
+        prompt(1, 'Say done'),
+        init(),
+        *text_message('msg_sl1', 'Done.'),
+        steer('Also add a footer'),
+        result(1, cost=0.02, user_message_uuid='$UUID1', user_message_uuids=['$UUID1']),
+        *stamped(text_message('msg_sl2', 'Footer added.'), '$UUID2'),
+        result(2, cost=0.05, user_message_uuid='$UUID2', user_message_uuids=['$UUID2']),
+        EXIT,
+    ],
+    # The steer cuts the streaming reply short (terminal_reason aborted_streaming): that result is a segment, and the
+    # turn goes on with Claude's answer to the steer.
+    'steer_cut': [
+        start('steer_cut', ['Write the page', 'Make it two columns']),
+        out('query.open', OPEN),
+        prompt(1, 'Write the page'),
+        init(),
+        ev({'type': 'message_start', 'message': {'id': 'msg_sc1', 'usage': usage(out_=1)}}),
+        ev({'type': 'content_block_start', 'index': 0, 'content_block': {'type': 'text'}}),
+        ev({'type': 'content_block_delta', 'index': 0, 'delta': {'type': 'text_delta', 'text': 'Starting the page '}}),
+        steer('Make it two columns'),
+        result(1, cost=0.01, terminal_reason='aborted_streaming', user_message_uuid='$UUID1', user_message_uuids=['$UUID1']),
+        *text_message('msg_sc2', 'Two columns it is.'),
+        result(2, cost=0.03, user_message_uuid='$UUID1', user_message_uuids=['$UUID1', '$UUID2']),
+        EXIT,
+    ],
+    # Stop while a steer is unread: the steer is dropped (the composer sends it next).
+    'steer_stop': [
+        start('steer_stop', ['Write a long essay', 'Make it short']),
+        out('query.open', OPEN),
+        prompt(1, 'Write a long essay'),
+        init(),
+        ev({'type': 'message_start', 'message': {'id': 'msg_ss1', 'usage': usage(out_=1)}}),
+        ev({'type': 'content_block_start', 'index': 0, 'content_block': {'type': 'text'}}),
+        ev({'type': 'content_block_delta', 'index': 0, 'delta': {'type': 'text_delta', 'text': 'Once upon a time '}}),
+        steer('Make it short'),
+        out('query.interrupt', {'type': 'query.interrupt'}),
+        {'type': 'stall', 'label': 'no result after the interrupt'},
+    ],
+    # Claude ends its native turn and never starts the steer: after the hold the turn ends, the steer dropped.
+    'steer_unread': [
+        start('steer_unread', ['Say done', 'One more thing']),
+        out('query.open', OPEN),
+        prompt(1, 'Say done'),
+        init(),
+        *text_message('msg_su1', 'Done.'),
+        steer('One more thing'),
+        result(1, cost=0.02, user_message_uuid='$UUID1', user_message_uuids=['$UUID1']),
+        {'type': 'stall', 'label': 'Claude never starts the steer'},
     ],
     # A result that fails although its subtype is success (an expired sign-in).
     'result_error': [

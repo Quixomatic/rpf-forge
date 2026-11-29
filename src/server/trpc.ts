@@ -18,7 +18,9 @@ import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { readNotices } from './notices.ts';
 import { codedMessage, userFolder } from './create.ts';
 import { runRpfJson } from './rpf-cli.ts';
-import { settleOpenToolCalls } from './agent/run.ts';
+import { settleOpenToolCalls, userParts } from './agent/run.ts';
+import { steerClaudeTurn } from './claude/turn.ts';
+import { MAX_INPUT_CHARS } from '../shared/attachments.ts';
 import { answerChildApproval, childApprovals, stopSubagent } from './subagents.ts';
 import { listSkills } from './skills.ts';
 import { PlanError, approvePlan, buildPhase, nextPhase, viewPlan } from './plans.ts';
@@ -607,6 +609,32 @@ export const router = t.router({
             ctx.store.deleteChat(input.projectId, input.chatId);
             ctx.bus.emit({ type: 'chats', projectId: input.projectId });
         }),
+        /**
+         * Steers a running Claude subscription turn (the reference app's native steer): the message goes into the live
+         * query and shows in the turn where it was sent. `steered: false` when no turn can take it (it ended or is
+         * ending): the composer then sends it as the next turn.
+         */
+        steer: proc
+            .input(
+                z.object({
+                    projectId: z.string(),
+                    chatId: z.string(),
+                    text: z.string().max(MAX_INPUT_CHARS),
+                    files: z.array(z.any()).max(20).optional(),
+                })
+            )
+            .mutation(({ ctx, input }) => {
+                if (!input.text.trim() && !input.files?.length) return { steered: false };
+                let parts;
+                try {
+                    parts = userParts([...(input.files || []), { type: 'text', text: input.text }], (id) =>
+                        readAttachment(ctx.core.home, input.projectId, id)
+                    ).parts;
+                } catch (e) {
+                    throw new TRPCError({ code: 'BAD_REQUEST', message: (e as Error).message });
+                }
+                return steerClaudeTurn(ctx, input.chatId, parts);
+            }),
         /**
          * Answers a parked call of a running Claude subscription turn: an approval (`sdk:<id>`, with "always" for a
          * command prefix) or the agent's question (`toolCallId` + `answer`). The turn continues in its open stream.

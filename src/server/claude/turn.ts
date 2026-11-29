@@ -41,8 +41,11 @@ import { compileEffort } from './model-catalog.ts';
 import { LiveSave, stampStarted } from './live-save.ts';
 import { expandSkillsForClaude, listSkills } from '../skills.ts';
 import type { ChatSession } from './provider.ts';
+import { STEER_PART, type SteerData } from '../../shared/steers.ts';
 import {
+    addTokens,
     contextTokens,
+    echoedUuids,
     estimateCost,
     outcomeOf,
     readRateLimit,
@@ -74,6 +77,16 @@ import {
  *   does), so the next turn runs in the chat's mode again.
  * - A write to a plan file (`.plans/*.md` with the marker) records the plan on the chat, and its check problems go
  *   back to Claude as the PostToolUse hook's additional context (the BYOK write's result carries the same text).
+ *
+ * - Steering (the reference app's ClaudeAdapterV2 steerTurn): a message sent while the turn runs (`chats.steer`) goes
+ *   into the live query with priority "next" and a uuid, so Claude reads it at its next step. It shows in the turn's
+ *   assistant message as a `data-steer` part where it was sent (shared/steers.ts splits the turn there). Claude Code
+ *   echoes the uuid once it reads the message (on a frame or the result): until then the turn keeps reading past a
+ *   result (Claude answers an unread steer as its next native turn), and results cut short by the steer
+ *   (`aborted_streaming` / `aborted_tools`) are segments, not the end. Each segment's usage adds to the turn's; the
+ *   cost stays the difference of Claude's running total. A steer sent after the turn stopped reading is refused, so
+ *   the composer sends it as the next turn; one never read (a Stop, or no answer in time) is marked dropped and the
+ *   composer sends it next as well.
  *
  * - Sub-agents (.plans/forge-portal-builder.md §8.2, the reference app's ClaudeAdapterV2): Forge's `researcher` and
  *   `builder` go in the SDK's `agents` option. Each Agent / Task call becomes a child chat `<chatId>:<taskId>`,
@@ -185,6 +198,39 @@ interface TurnState {
     /** Plans captured from ExitPlanMode (toolUseID → the saved path); their denied results show as captured. */
     captured: Map<string, string>;
     limit: UsageLimit | null;
+    /** Steers sent into this turn (their uuid → the data-steer part's data). */
+    steers: Map<string, SteerData>;
+    /** Set the moment the turn stops reading the session: a steer after that must become the next turn. */
+    steersClosed: boolean;
+    /**
+     * Sends a steer into the running turn.
+     * @returns its uuid, or '' when the turn can't take one any more
+     */
+    steer?: (parts: ForgeUIMessage['parts']) => string;
+}
+
+/** How long a turn waits, after a result, for Claude to start a steer it hasn't read (tests set it lower). */
+export function steerHoldMs(): number {
+    const v = Number(process.env.FORGE_CLAUDE_STEER_HOLD_MS);
+    return v > 0 ? v : 15_000;
+}
+
+/**
+ * Steers a chat's running Claude turn (chats.steer).
+ * @param ctx the server context
+ * @param chatId the chat
+ * @param parts the message's parts (text, stored attachments), already checked
+ * @returns the steer's id, or `steered: false` when no turn can take it (it has ended or is ending): the composer
+ *   then sends the message as the next turn
+ */
+export function steerClaudeTurn(
+    ctx: ForgeContext,
+    chatId: string,
+    parts: ForgeUIMessage['parts']
+): { steered: boolean; id?: string } {
+    const turn = ctx.claude.sessions.get(chatId)?.turn as TurnState | null | undefined;
+    const id = turn?.steer?.(parts) || '';
+    return id ? { steered: true, id } : { steered: false };
 }
 
 /** A tool_result block's content as text. */
@@ -299,10 +345,6 @@ export function runClaudeTurn(
 ): Response {
     const provider = ctx.claude;
     const last = chat.messages[chat.messages.length - 1]!;
-    const promptText = (last.parts as any[])
-        .filter((p) => p.type === 'text')
-        .map((p) => p.text)
-        .join('\n');
     const turnId = last.id;
     const startedAt = new Date().toISOString();
     /** Claude's running cost total after this turn (saved on the chat for the next resumed session). */
@@ -927,6 +969,36 @@ export function runClaudeTurn(
         return { behavior: 'allow' as const, updatedInput: { ...input, answers: { [question]: a.answer } } };
     };
 
+    /**
+     * A user message as Claude Code's prompt (the turn's own and each steer's): attachments and `@ref:` mentions
+     * (T3's Claude message: image blocks first, then the text with each attachment's saved-path line and the
+     * reference envelope), installed `$skill` mentions as `/name` commands, and the effort prefix ("Ultrathink:").
+     * @param m the message
+     */
+    const shapePrompt = (m: ForgeUIMessage) => {
+        const effort = compileEffort(selection.model, selection.effort);
+        const plain = (m.parts as any[])
+            .filter((p) => p.type === 'text')
+            .map((p) => p.text)
+            .join('\n');
+        const shaped = claudeAttachmentContent(m, { home: ctx.core.home, projectId: project.id, dir: project.path });
+        const prompt = expandSkillsForClaude(
+            shaped ? shaped.text : plain,
+            listSkills(project.path, ctx.core.skillsDir?.(), conn.homePath || undefined)
+        );
+        // The effort prefix goes first; a skill command keeps its own block so it still starts one.
+        const skillCommand = !Array.isArray(prompt) && prompt !== plain && prompt.startsWith('/');
+        const text = !effort.promptPrefix
+            ? prompt
+            : skillCommand
+              ? [effort.promptPrefix.trim(), prompt as string]
+              : Array.isArray(prompt)
+                ? [effort.promptPrefix + prompt[0], ...prompt.slice(1)]
+                : effort.promptPrefix + prompt;
+        // Images must precede the text blocks (a skill command still starts its own block after them).
+        return shaped?.images.length ? [...shaped.images, ...(Array.isArray(text) ? text : [text])] : text;
+    };
+
     const stream = createUIMessageStream<ForgeUIMessage>({
         originalMessages: chat.messages,
         generateId: () => randomUUID(),
@@ -946,6 +1018,8 @@ export function runClaudeTurn(
                 answers: new Map(),
                 captured: new Map(),
                 limit: null,
+                steers: new Map(),
+                steersClosed: false,
             };
             cs.turn = turn;
             // The session's hooks read the current turn from here (they were created with the opening turn).
@@ -963,32 +1037,42 @@ export function runClaudeTurn(
                 messageId: assistantId,
                 messageMetadata: { model: selection, createdAt: startedAt, runner: 'claude' },
             });
-            const effort = compileEffort(selection.model, selection.effort);
-            // Attachments and `@ref:` mentions (T3's Claude message): image blocks first, then the text with each
-            // attachment's saved-path line and the reference envelope.
-            const shaped = claudeAttachmentContent(last, {
-                home: ctx.core.home,
-                projectId: project.id,
-                dir: project.path,
-            });
-            // `$skill` mentions from the composer: installed skills go to Claude Code's own loader as `/name`.
-            const prompt = expandSkillsForClaude(
-                shaped ? shaped.text : promptText,
-                listSkills(project.path, ctx.core.skillsDir?.(), conn.homePath || undefined)
-            );
-            // The effort prefix ("Ultrathink:") goes first; a skill command keeps its own block so it still starts one.
-            const skillCommand = !Array.isArray(prompt) && prompt !== promptText && prompt.startsWith('/');
-            const text = !effort.promptPrefix
-                ? prompt
-                : skillCommand
-                  ? [effort.promptPrefix.trim(), prompt as string]
-                  : Array.isArray(prompt)
-                    ? [effort.promptPrefix + prompt[0], ...prompt.slice(1)]
-                    : effort.promptPrefix + prompt;
-            // Images must precede the text blocks (a skill command still starts its own block after them).
-            cs.session.offer(
-                shaped?.images.length ? [...shaped.images, ...(Array.isArray(text) ? text : [text])] : text
-            );
+            cs.session.offer(shapePrompt(last), { uuid: randomUUID() });
+
+            /**
+             * Marks a steer delivered or dropped (once; a later update of the same part replaces its data).
+             * @param id the steer's uuid
+             * @param status the new status
+             */
+            const settleSteer = (id: string, status: 'delivered' | 'dropped') => {
+                const st = turn.steers.get(id);
+                if (!st || st.status !== 'pending') return;
+                st.status = status;
+                writer.write({ type: STEER_PART, id, data: { ...st } } as any);
+            };
+            /** Whether a steer is still waiting for Claude to read it. */
+            const steerPending = () => [...turn.steers.values()].some((x) => x.status === 'pending');
+            turn.steer = (parts) => {
+                if (turn.steersClosed || abort.signal.aborted || cs.turn !== turn) return '';
+                const id = randomUUID();
+                const createdAt = new Date().toISOString();
+                const msg = { id, role: 'user', parts, metadata: { createdAt } } as ForgeUIMessage;
+                const files = (parts as any[]).filter((p) => p.type === 'file');
+                const data: SteerData = {
+                    text: (parts as any[])
+                        .filter((p) => p.type === 'text')
+                        .map((p) => p.text)
+                        .join('\n'),
+                    createdAt,
+                    status: 'pending',
+                    ...(files.length ? { files } : {}),
+                };
+                // Registered before the offer: Claude can read it and answer before offer returns.
+                turn.steers.set(id, data);
+                writer.write({ type: STEER_PART, id, data: { ...data } } as any);
+                cs.session.offer(shapePrompt(msg), { priority: 'next', uuid: id });
+                return id;
+            };
 
             /** Open stream blocks of the current message: index → { id, kind }. */
             let blocks = new Map<number, { id: string; kind: 'text' | 'reasoning' }>();
@@ -1017,21 +1101,44 @@ export function runClaudeTurn(
             let stepOpen = false;
             let first = true;
             let silent = false;
+            /** Usage of the steered turn's earlier segments (results that didn't end the turn). */
+            let segments: ReturnType<typeof turnTokens> | null = null;
+            /** A result held open while a steer waits to be read (the turn's end if Claude never starts it). */
+            let held: SDKResultMessage | null = null;
+            let holdTimedOut = false;
             try {
                 for (;;) {
                     // Until Claude Code's first message, a timeout guards the turn (the reference app fails a turn
                     // that produces nothing): a resume whose session never answers must not hold the chat forever.
-                    const next = first
-                        ? await firstOrTimeout(cs.messages.next(), firstEventMs(), abort.signal)
+                    // A held result waits a shorter while for Claude to start the unread steer.
+                    const wait = first ? firstEventMs() : held ? steerHoldMs() : 0;
+                    const next = wait
+                        ? await firstOrTimeout(cs.messages.next(), wait, abort.signal)
                         : await cs.messages.next();
                     if (next === TIMED_OUT) {
                         // A Stop ends the wait too: that's the user's stop, not a silent session.
-                        silent = !abort.signal.aborted;
+                        if (held && !abort.signal.aborted) holdTimedOut = true;
+                        else silent = !abort.signal.aborted;
                         break;
                     }
                     first = false;
                     if (next.done) break;
                     const m = next.value as SDKMessage & Record<string, any>;
+                    // Steers Claude has read: their uuids come back on its frames and the result.
+                    if (turn.steers.size && !m.parent_tool_use_id) {
+                        for (const u of echoedUuids(m)) settleSteer(u, 'delivered');
+                        if ((m.type as string) === 'command_lifecycle' && typeof m.command_uuid === 'string') {
+                            if (m.state === 'started') settleSteer(m.command_uuid, 'delivered');
+                            else if (['cancelled', 'discarded', 'refused'].includes(String(m.state)))
+                                settleSteer(m.command_uuid, 'dropped');
+                        }
+                        // Claude started its next native turn (the held steer's), or nothing waits any more.
+                        const started = m.type === 'stream_event' && m.event?.type === 'message_start';
+                        if (held && (!steerPending() || started)) {
+                            segments = segments ? addTokens(segments, turnTokens(held)) : turnTokens(held);
+                            held = null;
+                        }
+                    }
                     if (m.session_id && m.session_id !== (chat as any).sdkSessionId) {
                         (chat as any).sdkSessionId = m.session_id;
                         cs.sessionId = m.session_id;
@@ -1230,11 +1337,41 @@ export function runClaudeTurn(
                         continue;
                     }
                     if (m.type === 'result') {
-                        result = m as SDKResultMessage;
+                        const r = m as SDKResultMessage;
+                        if (held) {
+                            segments = segments ? addTokens(segments, turnTokens(held)) : turnTokens(held);
+                            held = null;
+                        }
+                        const reason = String((r as any).terminal_reason || '');
+                        const live = !abort.signal.aborted && turn.steers.size > 0;
+                        // A steer cut this native turn short: Claude carries on with the steer in the same turn.
+                        const cut = live && (reason === 'aborted_streaming' || reason === 'aborted_tools');
+                        // Claude ended its native turn before reading a steer: it answers it as the next one. Only a
+                        // result that echoes uuids proves that this CLI reports reading them.
+                        const unread =
+                            live &&
+                            steerPending() &&
+                            echoedUuids(r).length > 0 &&
+                            outcomeOf(r, turn.limit).state === 'completed';
+                        if (unread) {
+                            held = r;
+                            continue;
+                        }
+                        if (cut) {
+                            segments = segments ? addTokens(segments, turnTokens(r)) : turnTokens(r);
+                            // The cut-off reply's open blocks end here; Claude's next message starts its own.
+                            for (const b of blocks.values())
+                                writer.write({ type: b.kind === 'text' ? 'text-end' : 'reasoning-end', id: b.id });
+                            blocks = new Map();
+                            continue;
+                        }
+                        result = r;
                         break;
                     }
                 }
             } finally {
+                // No await from the result to here: a steer arriving now is refused and becomes the next turn.
+                turn.steersClosed = true;
                 abort.signal.removeEventListener('abort', onAbort);
                 // Sub-agents this turn started that never ended are interrupted (endOrphanedNativeSubagent).
                 for (const kid of registry(cs).byTask.values())
@@ -1244,6 +1381,16 @@ export function runClaudeTurn(
                 cs.turn = null;
                 if (provider.sessions.get(chat.id) === cs) provider.touch(cs);
             }
+            if (holdTimedOut && held) {
+                // Claude never started the steer: the held result ends the turn, and the session closes so a late
+                // start can't leak into the next turn (that one resumes from the saved session id).
+                result = held;
+                provider.closeSession(chat.id);
+            }
+            // Steers Claude never read go back to the composer, which sends them next. Without echoes (an older
+            // CLI) a completed turn leaves them pending: shown, not sent again.
+            if (!result || holdTimedOut || abort.signal.aborted || outcomeOf(result, turn.limit).state !== 'completed')
+                for (const id of turn.steers.keys()) settleSteer(id, 'dropped');
             if (stepOpen) writer.write({ type: 'finish-step' });
             if (silent) {
                 // Close the session; a resumed one also drops its id, so the next turn starts a fresh Claude session
@@ -1290,7 +1437,7 @@ export function runClaudeTurn(
             }
             const outcome = outcomeOf(result, turn.limit);
             if (!outcome.usageLimited && provider.limit?.blocked) provider.setLimit(null);
-            const tokens = turnTokens(result);
+            const tokens = segments ? addTokens(segments, turnTokens(result)) : turnTokens(result);
             const costTotal = Number((result as any).total_cost_usd || 0);
             const apiEquivalent = turnCost(costTotal, cs.costTotal);
             cs.costTotal = costTotal;

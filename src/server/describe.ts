@@ -6,6 +6,7 @@ import { helperModel } from './agent/compact.ts';
 import { effectiveModel, languageModel, modelInfo, needsKey } from './agent/providers.ts';
 import { imageMode } from './agent/context.ts';
 import { updateRef, viewRef } from '../../../forge-core/src/refs/refs.ts';
+import { modelImage } from '../../../forge-core/src/compare/model-image.ts';
 
 /**
  * Vision captions for models without vision (.plans/forge-portal-builder.md §10): a reference image is described once
@@ -75,6 +76,8 @@ export async function describeReferenceImage(
     const conn = settings.connections.find((c) => c.id === h.selection.connectionId)!;
     const apiKey = ctx.settings.key(conn.id);
     if (needsKey(conn.kind) && !apiKey) throw new Error(`Add a key for ${conn.name} in Settings`);
+    // The helper gets the same size cap as the agent's images (PNG shrunk in pure JS; no browser here).
+    const img = await modelImage({ data: v.base64, mimeType: v.mimeType }, { format: 'png' });
     let res;
     try {
         res = await generateText({
@@ -84,7 +87,7 @@ export async function describeReferenceImage(
                     role: 'user',
                     content: [
                         { type: 'text', text: DESCRIBE_PROMPT },
-                        { type: 'file', data: v.base64, mediaType: v.mimeType },
+                        { type: 'file', data: img.data, mediaType: img.mimeType },
                     ],
                 },
             ],

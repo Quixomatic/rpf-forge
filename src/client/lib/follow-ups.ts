@@ -6,9 +6,11 @@ import { isMac } from './utils';
  * Follow-ups while a turn runs (the reference app's queue and steer, composerDispatch.ts and QueuedRunsControl.tsx):
  * - Enter while a turn runs does the default follow-up action (Settings › General › Follow-up behavior, default
  *   steer); Ctrl/Cmd+Enter (or a Ctrl/Cmd-click on the button) does the other one for that message.
- * - Steer redirects the running turn now. The reference app steers Claude natively (into the live query) and other
- *   providers by interrupting and restarting the turn; Forge steers BYOK runs by interrupt and restart, and a turn
- *   that can't be steered (Claude subscription turns, a Stop already sent, a compaction) queues instead.
+ * - Steer redirects the running turn now. As in the reference app, Claude subscription turns are steered natively
+ *   (`chats.steer` puts the message into the live query; it shows in the turn where it was sent) and BYOK runs by
+ *   interrupting and restarting the turn. A turn that can't be steered (a Stop already sent, a compaction) queues
+ *   instead. A Claude steer the turn refuses (it was ending) goes first in the queue; one Claude never read (a Stop,
+ *   or the turn ended without starting it) goes back to the front of the queue when the turn ends (reclaimSteers).
  * - Queued messages wait above the composer, per chat, and survive a reload. When a turn ends, the first one is sent
  *   (one at a time). A Stop or a failed turn holds the queue until "Resume" or a "Send now".
  */
@@ -139,6 +141,91 @@ export function takeNext(chatId: string): QueuedMessage | null {
     const [first, ...rest] = q.items;
     updateQueue(chatId, (cur) => ({ ...cur, items: rest }));
     return first!;
+}
+
+/**
+ * Puts a message at the front of the queue (a steer the running turn couldn't take goes next).
+ * @returns the queued message
+ */
+export function enqueueFirst(chatId: string, text: string, files: AttachmentFilePart[] = []): QueuedMessage {
+    const m: QueuedMessage = { id: crypto.randomUUID(), text, files, at: new Date().toISOString() };
+    updateQueue(chatId, (q) => ({ ...q, items: [m, ...q.items] }));
+    return m;
+}
+
+/** A Claude steer the server took, until its turn ends (kept so an unread one can be sent again). */
+export interface SentSteer {
+    /** The steer's id (its `data-steer` part's id). */
+    id: string;
+    text: string;
+    files: AttachmentFilePart[];
+}
+
+const STEERS_KEY = (chatId: string) => `forge.steers.${chatId}`;
+
+/**
+ * The chat's steers in flight (an unreadable entry is none).
+ * @param chatId the chat
+ */
+export function sentSteers(chatId: string): SentSteer[] {
+    try {
+        const v = JSON.parse(localStorage.getItem(STEERS_KEY(chatId)) || '[]');
+        return Array.isArray(v) ? v : [];
+    } catch {
+        return [];
+    }
+}
+
+/**
+ * Saves the chat's steers in flight (none removes the entry).
+ * @param chatId the chat
+ * @param list the steers
+ */
+function saveSteers(chatId: string, list: SentSteer[]): void {
+    try {
+        if (list.length) localStorage.setItem(STEERS_KEY(chatId), JSON.stringify(list));
+        else localStorage.removeItem(STEERS_KEY(chatId));
+    } catch {
+        // Storage full or blocked: an unread steer then isn't sent again after a reload.
+    }
+}
+
+/**
+ * Remembers a steer the running Claude turn took (it survives a reload until the turn ends).
+ * @param chatId the chat
+ * @param s the steer
+ */
+export function noteSteer(chatId: string, s: SentSteer): void {
+    saveSteers(chatId, [...sentSteers(chatId).filter((x) => x.id !== s.id), s]);
+}
+
+/**
+ * After a Claude turn ends: its steers Claude never read (their part says dropped, or the turn has no part for them)
+ * go back to the front of the queue, in the order they were sent; the others are forgotten.
+ * @param chatId the chat
+ * @param message the turn's assistant message (its `data-steer` parts)
+ * @returns how many went back to the queue
+ */
+export function reclaimSteers(chatId: string, message: { parts: any[] } | undefined): number {
+    const list = sentSteers(chatId);
+    if (!list.length) return 0;
+    const status = new Map<string, string>(
+        (message?.parts || []).filter((p) => p?.type === 'data-steer').map((p) => [String(p.id), p.data?.status])
+    );
+    const unread = list.filter((s) => {
+        const st = status.get(s.id);
+        return st === undefined || st === 'dropped';
+    });
+    saveSteers(chatId, []);
+    if (!unread.length) return 0;
+    const items: QueuedMessage[] = unread.map((s) => ({
+        id: crypto.randomUUID(),
+        text: s.text,
+        files: s.files,
+        at: new Date().toISOString(),
+    }));
+    updateQueue(chatId, (q) => ({ ...q, items: [...items, ...q.items] }));
+    return unread.length;
 }
 
 /** The chat's queue, re-rendering on changes. */

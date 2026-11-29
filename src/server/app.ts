@@ -6,7 +6,7 @@ import type { ForgeContext } from './context.ts';
 import { RunError, runChat, type ChatRequest } from './agent/run.ts';
 import { CSRF_COOKIE, RUN_COOKIE, guard, safeEqual, type Keys } from './security.ts';
 import { router } from './trpc.ts';
-import { readBlob } from './agent/mcp.ts';
+import { blobMediaType, readBlob } from './agent/mcp.ts';
 import { resolveInRoot } from './agent/sandbox.ts';
 import { AttachmentError, readAttachment, saveAttachment } from './attachments.ts';
 import { getRef, REF_IMAGE_TYPES, resolveInRef } from '../../../forge-core/src/refs/refs.ts';
@@ -106,7 +106,7 @@ export function createApp(ctx: ForgeContext, keys: Keys, appDir: string, port: (
     app.get('/api/blob/:projectId/:id', (c) => {
         const b = readBlob(ctx.core.home, c.req.param('projectId'), c.req.param('id'));
         if (!b) return c.text('not found', 404);
-        const type = c.req.param('id').endsWith('.jpg') ? 'image/jpeg' : 'image/png';
+        const type = blobMediaType(c.req.param('id'));
         return c.body(new Uint8Array(b), 200, {
             'Content-Type': type,
             'Cache-Control': 'private, max-age=31536000, immutable',

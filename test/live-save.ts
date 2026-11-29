@@ -121,5 +121,25 @@ ok(
     msgs[0].parts
 );
 
+// A steer (shared/steers.ts) is a data part: added where it was written, its later status replaces the data in place.
+{
+    const parts = applyChunks(
+        [{ type: 'text', text: 'Before', state: 'done' }],
+        [
+            { type: 'data-steer', id: 's1', data: { text: 'Use blue', status: 'pending' } },
+            { type: 'text-start', id: 't9' },
+            { type: 'text-delta', id: 't9', delta: 'After' },
+            { type: 'text-end', id: 't9' },
+            { type: 'data-steer', id: 's1', data: { text: 'Use blue', status: 'delivered' } },
+            { type: 'data-ping', id: 'p', data: 1, transient: true },
+        ]
+    );
+    ok(
+        'steer: kept in place, updated by id, transient data skipped',
+        parts.map((p) => p.type).join() === 'text,data-steer,text' && parts[1].data.status === 'delivered',
+        parts
+    );
+}
+
 console.log(failed ? `\n${failed} failure(s)` : '\nall passed');
 process.exit(failed ? 1 : 0);

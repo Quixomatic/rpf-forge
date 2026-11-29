@@ -29,10 +29,14 @@ import { approvalDetail } from '@/lib/approval-detail';
 import {
     dispatchMode,
     enqueue,
+    enqueueFirst,
     holdQueue,
     moveToFront,
+    noteSteer,
     readQueue,
+    reclaimSteers,
     removeQueued,
+    sentSteers,
     takeNext,
     updateQueued,
     useQueue,
@@ -199,6 +203,8 @@ function ChatInner({
         },
         onFinish: ({ message, isAbort, isError, isDisconnect }) => {
             onDone();
+            // Claude steers this turn never read go back to the front of the queue (held after a Stop, below).
+            reclaimSteers(chatId, message);
             // A steer stopped this turn on purpose: its message goes next (the steer effect below sends it).
             if (steerRef.current) return;
             // A Stop or a failed turn holds the queue (the reference app's holdStoppedThread) until Resume.
@@ -288,6 +294,29 @@ function ChatInner({
         c.setMessages(fresh.messages as ForgeMessage[]);
     };
     const running = c.status === 'submitted' || c.status === 'streaming';
+    const runningRef = React.useRef(running);
+    runningRef.current = running;
+    const serverRunningRef = React.useRef(serverRunning);
+    /**
+     * Claude steers whose turn ended without this tab's stream seeing the end (opened mid-turn, or the steer's answer
+     * came after the turn): checked against the stored turn; unread ones go back to the queue, which then sends.
+     */
+    const reclaimFromServer = async () => {
+        if (!sentSteers(chatId).length) return;
+        const fresh = await qc
+            .fetchQuery({ ...trpc.chats.get.queryOptions({ projectId, chatId }), staleTime: 0 })
+            .catch(() => null);
+        if (!fresh || fresh.running || runningRef.current) return;
+        const turn = [...(fresh.messages as ForgeMessage[])].reverse().find((m) => m.role === 'assistant');
+        if (reclaimSteers(chatId, turn)) sendQueued();
+    };
+    React.useEffect(() => {
+        const was = serverRunningRef.current;
+        serverRunningRef.current = serverRunning;
+        // On open with no turn running, and when a turn this tab didn't stream ends.
+        if ((was && !serverRunning) || (!serverRunning && was === serverRunning)) void reclaimFromServer();
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [serverRunning]);
 
     // A message typed on the project's draft screen is sent once, when this chat opens.
     React.useEffect(() => {
@@ -381,13 +410,13 @@ function ChatInner({
         (g) => g.connectionId === model?.connectionId && g.kind === 'claude-subscription'
     );
     const claudeQ = useQuery({ ...trpc.claude.status.queryOptions(), enabled: !!isClaude });
-    // Follow-ups while a turn runs (lib/follow-ups.ts). BYOK runs steer by interrupt and restart; a Claude turn
-    // can't be steered from Forge yet (the reference app injects into the live query), so it queues, as the reference
-    // app does for a turn without a steering capability. A Stop already sent or a compaction can't take a steer.
+    // Follow-ups while a turn runs (lib/follow-ups.ts). Claude turns steer natively (into the live query), BYOK runs
+    // by interrupt and restart, as in the reference app. A Stop already sent or a compaction can't take a steer.
     const ui = useUi();
     const queue = useQueue(chatId);
     const busy = running || !!serverRunning;
-    const canSteer = busy && !isClaude && !compactMut.isPending && !stopMut.isPending;
+    const canSteer = busy && !compactMut.isPending && !stopMut.isPending;
+    const steerMut = useMutation(trpc.chats.steer.mutationOptions());
     const [editing, setEditing] = React.useState<QueuedMessage | null>(null);
     const [loadText, setLoadText] = React.useState<{ text: string; id: number } | null>(null);
     /**
@@ -396,9 +425,35 @@ function ChatInner({
      * @param files its attachments
      */
     const steer = (text: string, files: AttachmentFilePart[]) => {
+        if (isClaude) return steerClaude(text, files);
         steerRef.current = { text, files };
         c.stop();
         stopMut.mutate({ chatId });
+    };
+    /**
+     * Steers a running Claude turn natively: the message goes into the live query and shows in the turn. When the
+     * turn can't take it any more (it was ending), it goes first in the queue, so it becomes the next turn.
+     * @param text the message
+     * @param files its attachments
+     */
+    const steerClaude = (text: string, files: AttachmentFilePart[]) => {
+        const fallback = () => {
+            enqueueFirst(chatId, text, files);
+            // The turn may have ended (and sent its queue) before the answer came: send it now.
+            if (!runningRef.current) sendQueued();
+        };
+        steerMut.mutate(
+            { projectId, chatId, text, files: files as any[] },
+            {
+                onSuccess: (r) => {
+                    if (!r.steered || !r.id) return fallback();
+                    noteSteer(chatId, { id: r.id, text, files });
+                    // The turn ended before the answer came (its end already reclaimed): check it now.
+                    if (!runningRef.current && !serverRunningRef.current) void reclaimFromServer();
+                },
+                onError: fallback,
+            }
+        );
     };
     // The steer's message goes as soon as the stopped stream has closed.
     React.useEffect(() => {

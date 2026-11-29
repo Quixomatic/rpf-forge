@@ -17,7 +17,7 @@ export const LIVE_SAVE_MS = 2000;
 
 /**
  * Applies one step's chunks to an assistant message's parts (a copy): text and reasoning, tool parts and their
- * outcomes, step starts. The few chunk kinds a Claude turn writes; anything else is left for the SDK's own save.
+ * outcomes, step starts, data parts (steers). The few chunk kinds a Claude turn writes; anything else is left for the SDK's own save.
  * @param parts the parts so far (not changed)
  * @param chunks the chunks written since
  * @returns the new parts
@@ -64,6 +64,11 @@ export function applyChunks(parts: any[], chunks: Chunk[]): any[] {
         } else if (c.type === 'tool-output-denied') {
             const p = tool(c.toolCallId);
             if (p) p.state = 'output-denied';
+        } else if (c.type.startsWith('data-') && !c.transient) {
+            // Data parts (a steer): a chunk with a known id replaces that part's data, as the AI SDK does.
+            const had = c.id != null ? out.find((p) => p && p.type === c.type && p.id === c.id) : undefined;
+            if (had) had.data = c.data;
+            else out.push({ type: c.type, ...(c.id != null ? { id: c.id } : {}), data: c.data });
         }
     }
     return out;
@@ -150,6 +155,8 @@ export class LiveSave {
             if (!this.started.has(c.toolCallId)) this.started.set(c.toolCallId, new Date(this.now()).toISOString());
             this.schedule();
         }
+        // A steer is the user's message: on disk soon, so a reload mid-turn still shows it.
+        if (c.type === 'data-steer') this.schedule();
     }
 
     /**

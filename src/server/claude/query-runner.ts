@@ -26,15 +26,24 @@ import type {
 export interface QuerySession extends AsyncIterable<SDKMessage> {
     /**
      * Offers the next user prompt to the session: one text, or the text blocks of one message (a skill command must
-     * start its own block for Claude Code to expand it).
+     * start its own block for Claude Code to expand it). A steer passes `priority: 'next'` and a `uuid` Claude Code
+     * echoes once it reads the message (`user_message_uuids` on its frames and the result).
      */
-    offer(text: PromptInput): void;
+    offer(text: PromptInput, opts?: PromptOptions): void;
     /** Interrupts the current turn (the session stays usable). */
     interrupt(): Promise<void>;
     /** Ends the session (closes the prompt stream and the process). */
     close(): void;
     /** Stops one running task (a sub-agent) without interrupting the turn (the SDK's Query.stopTask). */
     stopTask?(taskId: string): Promise<void>;
+}
+
+/** How a prompt joins the session's queue (the SDK user message's `priority` and `uuid`). */
+export interface PromptOptions {
+    /** 'next': read at the running turn's next step (a steer); unset: a prompt that starts a turn. */
+    priority?: 'now' | 'next' | 'later';
+    /** The client uuid Claude Code echoes back for this message. */
+    uuid?: string;
 }
 
 /** A Claude user content block Forge sends besides text: a base64 image (chat attachments). */
@@ -80,8 +89,9 @@ class PromptQueue implements AsyncIterable<SDKUserMessage> {
     /**
      * Adds one user message (resolves a waiting reader at once).
      * @param text the prompt, or its blocks (strings become text blocks)
+     * @param opts its priority and uuid (a steer)
      */
-    push(text: PromptInput): void {
+    push(text: PromptInput, opts: PromptOptions = {}): void {
         const content = Array.isArray(text)
             ? text.map((t) => (typeof t === 'string' ? { type: 'text', text: t } : t))
             : text;
@@ -91,6 +101,8 @@ class PromptQueue implements AsyncIterable<SDKUserMessage> {
             parent_tool_use_id: null,
             // Forge's prompts come from the person at the keyboard (the SDK's trust gates read this).
             origin: { kind: 'human' },
+            ...(opts.priority ? { priority: opts.priority } : {}),
+            ...(opts.uuid ? { uuid: opts.uuid } : {}),
         } as unknown as SDKUserMessage;
         if (this.waiting) {
             const w = this.waiting;
@@ -144,7 +156,7 @@ export const sdkRunner: QueryRunner = {
         let q: Query | null = null;
         const ready = loadSdk().then((sdk) => (q = sdk.query({ prompt: prompts, options })));
         return {
-            offer: (text) => prompts.push(text),
+            offer: (text, opts) => prompts.push(text, opts),
             interrupt: async () => {
                 await ready;
                 await q?.interrupt();
@@ -181,7 +193,15 @@ export type OutboundFrame =
     | { type: 'query.open'; options: Record<string, unknown> }
     | {
           type: 'prompt.offer';
-          message: { type: 'user'; message: { role: 'user'; content: ReturnType<typeof promptForTranscript> } };
+          /**
+           * `priority`, when given, must equal the offered message's priority ('next' for a steer). A steer's uuid
+           * is random: inbound frames name it `"$UUID1"`, `"$UUID2"`… (the uuids offered so far, in order).
+           */
+          message: {
+              type: 'user';
+              message: { role: 'user'; content: ReturnType<typeof promptForTranscript> };
+              priority?: 'now' | 'next' | 'later';
+          };
       }
     | {
           type: 'permission.response';
@@ -230,6 +250,17 @@ export type InboundFrame =
     /** Replay only: writes a file under the query's cwd, standing in for Claude Code's own Write / Edit. */
     | { type: 'fs.write'; file_path: string; content: string };
 
+/**
+ * An inbound frame with its `"$UUID<n>"` placeholders replaced by the uuids Forge offered (a steer's is random).
+ * @param frame the transcript's frame
+ * @param uuids the offered uuids, in order
+ */
+function withUuids(frame: unknown, uuids: string[]): unknown {
+    const text = JSON.stringify(frame);
+    if (!text.includes('"$UUID')) return frame;
+    return JSON.parse(text.replace(/"\$UUID(\d+)"/g, (all, n) => (uuids[n - 1] ? JSON.stringify(uuids[n - 1]) : all)));
+}
+
 /** A replay that doesn't match what Forge did (a test failure, with the frame's label). */
 export class ReplayMismatch extends Error {}
 
@@ -272,7 +303,9 @@ export function replayRunner(file: string, opts: { delayMs?: number } = {}): Que
         kind: `replay:${file}`,
         open(options) {
             const frames = readTranscript(file);
-            const prompts: PromptInput[] = [];
+            const prompts: { text: PromptInput; opts: PromptOptions }[] = [];
+            /** The uuids of the prompts offered so far, in order (inbound "$UUID<n>" placeholders name them). */
+            const uuids: string[] = [];
             let promptWaiter: (() => void) | null = null;
             let interrupted = false;
             let interruptWaiter: (() => void) | null = null;
@@ -286,8 +319,9 @@ export function replayRunner(file: string, opts: { delayMs?: number } = {}): Que
             };
             const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
             return {
-                offer: (text) => {
-                    prompts.push(text);
+                offer: (text, opts = {}) => {
+                    prompts.push({ text, opts });
+                    if (opts.uuid) uuids.push(opts.uuid);
                     wake();
                 },
                 interrupt: async () => {
@@ -326,8 +360,13 @@ export function replayRunner(file: string, opts: { delayMs?: number } = {}): Que
                             if (o.type === 'prompt.offer') {
                                 while (!prompts.length && !closed) await new Promise<void>((r) => (promptWaiter = r));
                                 if (closed) return;
-                                const got = promptForTranscript(prompts.shift()!);
+                                const offered = prompts.shift()!;
+                                const got = promptForTranscript(offered.text);
                                 const want = o.message.message.content;
+                                if (o.message.priority !== undefined && offered.opts.priority !== o.message.priority)
+                                    throw new ReplayMismatch(
+                                        `${where}: expected priority ${o.message.priority}, got ${offered.opts.priority ?? 'none'}`
+                                    );
                                 // A transcript prompt of "*" accepts any text (fixtures shared by several tests); text
                                 // blocks are listed as an array of their texts.
                                 if (want !== '*' && JSON.stringify(got) !== JSON.stringify(want))
@@ -351,7 +390,7 @@ export function replayRunner(file: string, opts: { delayMs?: number } = {}): Que
                         }
                         // emit_inbound
                         if (opts.delayMs) await sleep(opts.delayMs);
-                        const m = f.frame as InboundFrame;
+                        const m = withUuids(f.frame, uuids) as InboundFrame;
                         if (m.type === 'hook.invoke') {
                             const h = m as Extract<InboundFrame, { type: 'hook.invoke' }>;
                             const ac = new AbortController();

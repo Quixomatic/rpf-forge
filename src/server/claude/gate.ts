@@ -319,7 +319,8 @@ export function childMcpRefusal(
     input: Record<string, unknown>,
     child: Pick<GateChild, 'role' | 'owns'>
 ): string {
-    if (effect === 'push' || effect === 'workspace-write')
+    // workspace_check runs without approval, but its push dry run replaces the plan the parent's push dialog reads.
+    if (effect === 'push' || effect === 'workspace-write' || name === 'workspace_check')
         return `${name}: pushes and workspace changes are owned by the parent; report it instead`;
     // plan_check records parity results in .plans/, which belongs to the parent.
     if (name === 'plan_check')

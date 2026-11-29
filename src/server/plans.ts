@@ -217,7 +217,11 @@ export function chatQueries(chat: ChatRecord): Map<string, QueryCheck> {
                 out.set(key, { invalidTerms: [], error: String(p.output?.error || r.error).slice(0, 200) });
                 continue;
             }
-            out.set(key, { invalidTerms: Array.isArray(r?.invalidTerms) ? r.invalidTerms.map(String) : [] });
+            // data_query's invalidTerms are { term, field, reason } objects: the check names the terms.
+            const invalidTerms = Array.isArray(r?.invalidTerms)
+                ? r.invalidTerms.map((t: any) => String(t && typeof t === 'object' ? t.term : t))
+                : [];
+            out.set(key, { invalidTerms });
         }
     }
     return out;

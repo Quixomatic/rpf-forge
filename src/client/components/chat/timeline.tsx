@@ -32,13 +32,21 @@ import {
 import { PlanRevisedRow, ProposedPlanCard } from './plan-card';
 import { MessageAttachments, messageAttachments } from './message-attachments';
 import { SubagentResultsRow, SubagentRows, isSubagentPart } from './subagents';
+import { splitSteers } from '../../../shared/steers';
 
 /**
  * The chat timeline (design §3.4): centered at 46rem; user messages in a tinted bubble on the right; assistant text
  * as markdown; tool calls as work rows, consecutive reads folded; a "Working for 0:42" row while a run is active.
  */
 
-type Meta = { createdAt?: string; finishedAt?: string; usage?: { input: number; output: number }; error?: string };
+type Meta = {
+    createdAt?: string;
+    finishedAt?: string;
+    usage?: { input: number; output: number };
+    error?: string;
+    /** A steer split out of a Claude turn (shared/steers.ts): part of the turn before it. */
+    steer?: boolean;
+};
 export type ForgeMessage = UIMessage<Meta>;
 
 /** One rendered block of an assistant message. */
@@ -149,7 +157,13 @@ function UserMessage({ m, busy }: { m: ForgeMessage; busy: boolean }) {
                     <PromptText text={text} skills={skillMap} />
                 )}
             </div>
-            <UserMessageMeta at={m.metadata?.createdAt} text={text} busy={busy} onRevert={() => onRewind(m.id)} />
+            {/* A steer belongs to the turn before it: no rewind to it on its own. */}
+            <UserMessageMeta
+                at={m.metadata?.createdAt}
+                text={text}
+                busy={busy}
+                onRevert={m.metadata?.steer ? undefined : () => onRewind(m.id)}
+            />
         </div>
     );
 }
@@ -513,7 +527,7 @@ function CompactionDivider({ c, active }: { c?: CompactionInfo; active?: boolean
 }
 
 export function Timeline({
-    messages,
+    messages: stored,
     running,
     runStarted,
     onApprove,
@@ -531,6 +545,8 @@ export function Timeline({
     /** A compaction is running (a live divider at the end). */
     compacting?: boolean;
 }) {
+    // A Claude turn's steers show as user messages where they were sent, the turn split around them.
+    const messages = React.useMemo(() => splitSteers(stored), [stored]);
     const ref = React.useRef<HTMLDivElement>(null);
     const stick = React.useRef(true);
     // Until this time, scroll events come from a minimap jump (a smooth scroll that starts near the bottom), so they
@@ -569,7 +585,11 @@ export function Timeline({
                                         (i === messages.length - 1 || messages[i + 1]?.role === 'user')
                                     }
                                     onApprove={onApprove}
-                                    turnId={[...messages.slice(0, i)].reverse().find((x) => x.role === 'user')?.id}
+                                    turnId={
+                                        [...messages.slice(0, i)]
+                                            .reverse()
+                                            .find((x) => x.role === 'user' && !x.metadata?.steer)?.id
+                                    }
                                 />
                             )}
                             {compactions

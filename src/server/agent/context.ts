@@ -290,6 +290,16 @@ export function imageMode(conn: Pick<Connection, 'kind'>, info: Pick<ModelInfo, 
     }
 }
 
+/**
+ * How screenshots are encoded for a connection: WebP for the providers whose APIs document it for image input
+ * (Anthropic, OpenAI and Google all list image/webp), PNG for z.ai and OpenAI-compatible servers (z.ai's vision docs
+ * name jpg and png only; an arbitrary OpenAI-compatible server may not decode WebP).
+ * @param conn the connection
+ */
+export function imageFormatFor(conn: Pick<Connection, 'kind'>): 'webp' | 'png' {
+    return conn.kind === 'anthropic' || conn.kind === 'openai' || conn.kind === 'google' ? 'webp' : 'png';
+}
+
 /** The line a screenshot becomes for a model without vision. */
 export const NO_VISION_NOTE =
     '[screenshot taken: the user sees it in Forge. This model cannot view images, so check the page with dev_eval or dev_inspect instead]';
