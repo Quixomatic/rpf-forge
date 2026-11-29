@@ -138,12 +138,16 @@ export function shellTool(ctx: ForgeContext, projectId: string) {
  * @param root the project folder
  * @param hosts instance hostnames of the project
  * @param allowed prefixes the user chose "Always allow this session" for
+ * @param planMode plan mode: everything but the read-only commands is refused
  */
-export function shellApproval(root: string, hosts: string[], allowed: string[]) {
+export function shellApproval(root: string, hosts: string[], allowed: string[], planMode = false) {
     return (input: { command?: string }) => {
         const v = classifyCommand(String(input?.command || ''), root, hosts);
         if (v.kind === 'read') return 'not-applicable' as const;
         if (v.kind === 'refused') return { type: 'denied' as const, reason: v.reason };
+        // Plan mode is read-only: only the read-only commands run.
+        if (planMode)
+            return { type: 'denied' as const, reason: 'Plan mode is read-only: only read-only commands run.' };
         if (v.kind === 'command' && allowed.includes(v.prefix)) return 'not-applicable' as const;
         return { type: 'user-approval' as const, reason: `${v.kind}: ${v.reason}` };
     };

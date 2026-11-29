@@ -38,6 +38,8 @@ import { compactChat, contextWindow, needsCompaction } from './compact.ts';
 import { runClaudeTurn } from '../claude/turn.ts';
 import { reissueExpiredApprovals } from '../approvals.ts';
 import { expandSkillsInline, listSkills } from '../skills.ts';
+import { proposePlanTool, todoTool, withPlanChecks } from './plan-tools.ts';
+import { PLAN_CAPTURED, PLAN_MODE_INSTRUCTIONS, checkPlanText, notePlanWrite, saveCapturedPlan } from '../plans.ts';
 
 /**
  * One agent run (design §4): the chat's history from disk plus the new message, `streamText` with the project's
@@ -322,7 +324,9 @@ export async function runChat(ctx: ForgeContext, body: ChatRequest): Promise<Res
         ...(conn.kind === 'openai' ? { providerOptions: { openai: { promptCacheKey: `forge-${chat.id}` } } } : {}),
         stopWhen: isStepCount(STEP_CAP),
         // The command rules (design §5.3): read-only commands run, allowed prefixes run, rpf push is refused, the rest ask.
-        toolApproval: { shell: shellApproval(project.path, hosts, chat.allowPrefixes || []) },
+        toolApproval: {
+            shell: shellApproval(project.path, hosts, chat.allowPrefixes || [], chat.interactionMode === 'plan'),
+        },
         abortSignal: abort.signal,
         // Approval requests are signed, so an approval replayed from the browser must be one this server issued.
         experimental_toolApprovalSecret: ctx.approvalSecret,
@@ -367,6 +371,8 @@ export async function runChat(ctx: ForgeContext, body: ChatRequest): Promise<Res
         onStepEnd: ({ messages }) => persist(messages),
         onFinish: ({ messages }) => {
             const tail = messages[messages.length - 1];
+            // Plan mode: a plan the model proposed is saved to .plans/ and its call answered before the save below.
+            if (tail?.role === 'assistant') captureProposedPlans(ctx, project, chat.id, tail);
             // A run that ended without adding anything and without an error would show an empty bubble: say so.
             if (!runError && tail?.role === 'assistant' && !abort.signal.aborted && !hasContent(tail, partsBefore))
                 runError = 'The model returned an empty response. Send your message again to retry.';
@@ -389,6 +395,41 @@ export async function runChat(ctx: ForgeContext, body: ChatRequest): Promise<Res
         },
         onError: (e) => scrubSecrets(String((e as Error)?.message || e), [apiKey]),
     });
+}
+
+/**
+ * Saves the plans a plan-mode run proposed (`propose_plan` calls, which have no execute: the run stopped at them) to
+ * `.plans/<slug>.md`, records them, and answers each call with where it went and the reference app's "captured" text,
+ * so the history stays a valid request for the next turn.
+ * @param ctx the server context
+ * @param project the project
+ * @param chatId the chat
+ * @param m the run's assistant message (changed in place)
+ * @returns how many plans were saved
+ */
+export function captureProposedPlans(
+    ctx: ForgeContext,
+    project: { id: string; path: string },
+    chatId: string,
+    m: ForgeUIMessage
+): number {
+    const chat = ctx.store.chat(project.id, chatId);
+    const turnId = chat ? [...chat.messages].reverse().find((x) => x.role === 'user')?.id || '' : '';
+    let n = 0;
+    for (const part of m.parts as any[]) {
+        if (part.type !== 'tool-propose_plan' || part.state !== 'input-available') continue;
+        const markdown = String(part.input?.markdown || '').trim();
+        if (!markdown) {
+            part.state = 'output-error';
+            part.errorText = 'The plan was empty.';
+            continue;
+        }
+        const saved = saveCapturedPlan(ctx, project, chatId, turnId, markdown);
+        part.state = 'output-available';
+        part.output = { path: saved.path, captured: true, message: PLAN_CAPTURED };
+        n++;
+    }
+    return n;
 }
 
 /**
@@ -492,17 +533,34 @@ export async function modelRequest(
 ): Promise<ModelRequest> {
     const facts = ctx.core.workspaceFacts(project.path);
     const safety = chat.safety || { remoteWrites: false, browserWrites: false };
+    // Plan mode (the reference app's interaction mode): read-only tools, propose_plan, and the plan-mode layer.
+    const planMode = chat.interactionMode === 'plan';
     // Cleared tool outputs and loaded tools carry over between turns, so the request prefix stays stable.
     const cleared = new Set(chat.context?.cleared || []);
     const loaded = new Set(chat.context?.tools || []);
     // Every file write of this turn goes into the edit ledger (undo, diffs), keyed by the turn's user message.
     const turnId = [...chat.messages].reverse().find((m) => m.role === 'user')?.id || '';
-    const onWrite = (rel: string, before: string | null, after: string | null) =>
-        ctx.ledger.record(project.id, { chatId: chat.id, turnId, path: rel, kind: 'agent' }, before, after).editId;
+    const onWrite = (rel: string, before: string | null, after: string | null) => {
+        const id = ctx.ledger.record(
+            project.id,
+            { chatId: chat.id, turnId, path: rel, kind: 'agent' },
+            before,
+            after
+        ).editId;
+        // A plan file (.plans/*.md with the marker) gets its record on this chat.
+        notePlanWrite(ctx, project.id, chat.id, turnId, rel, after);
+        return id;
+    };
     // rpf's local creates (scaffold_component) land in the same ledger as creations.
-    const mcp = await ctx.mcp.tools(project.id, safety, chat.id, (rel, text) => {
-        onWrite(rel, null, text);
-    });
+    const mcp = await ctx.mcp.tools(
+        project.id,
+        safety,
+        chat.id,
+        (rel, text) => {
+            onWrite(rel, null, text);
+        },
+        planMode
+    );
     // The current content hash of a project file (for "unchanged since your last read").
     const fileHash = (rel: string) => {
         try {
@@ -529,6 +587,19 @@ export async function modelRequest(
         project.id
     );
     tools.read_output = readOutputTool(ctx.ledger, project.id);
+    tools.todo = todoTool;
+    if (planMode) {
+        // Read-only: the file tools that write go, and propose_plan is how the turn ends (Claude: ExitPlanMode).
+        for (const name of ['write_file', 'edit_file', 'rename_path', 'delete_path']) delete tools[name];
+        tools.propose_plan = proposePlanTool;
+    } else
+        withPlanChecks(tools, async (rel) => {
+            const { abs } = resolveInRoot(project.path, rel);
+            if (!existsSync(abs)) return null;
+            const id = ctx.store.chat(project.id, chat.id)?.plans?.find((p) => p.path === rel)?.id;
+            if (!id) return null;
+            return { id, problems: await checkPlanText(ctx, project, chat.id, readFileSync(abs, 'utf8')) };
+        });
     // Development only (replay model + the scripted workspace engine): a dry-run-only workspace_push with the MCP
     // wrapper's result shape, so the push plan card can be shown and tested without an instance.
     if (
@@ -558,6 +629,9 @@ export async function modelRequest(
     const systemText =
         systemPrompt(project.path, facts, ctx.core.agentGuide(), { deferred, orientation }) +
         (mcp.error ? `\n\nInstance tools are unavailable in this run (${mcp.error}). Work with the files only.` : '') +
+        // Plan mode's instruction (the reference app's, for providers without a native plan mode): after the stable
+        // layers, so a mode change only changes the tail.
+        (planMode ? `\n\n---\n\n${PLAN_MODE_INSTRUCTIONS}` : '') +
         // Layer 5 (design §4): the summary of compacted turns, last so the stable layers above stay cacheable.
         (summary ? `\n\n# Summary of earlier turns (compacted)\n\n${summary}` : '');
     const stored = conn.models.find((m) => m.id === selection.model);

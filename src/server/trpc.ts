@@ -20,6 +20,7 @@ import { codedMessage, userFolder } from './create.ts';
 import { runRpfJson } from './rpf-cli.ts';
 import { settleOpenToolCalls } from './agent/run.ts';
 import { listSkills } from './skills.ts';
+import { PlanError, approvePlan, buildPhase, nextPhase, viewPlan } from './plans.ts';
 
 /** A Claude turn's approval or question whose waiting turn is gone (it ended, or Forge restarted). */
 export const SDK_ANSWER_EXPIRED =
@@ -98,6 +99,17 @@ async function created<T>(fn: () => Promise<T>): Promise<T> {
 export function projectsHome(ctx: ForgeContext): string {
     const v = ctx.settings.read().projectsHome;
     return v ? resolve(v.replace(/^~(?=$|[\\/])/, homedir())) : join(homedir(), 'rpf-projects');
+}
+
+/** Runs a plan action, turning its refusals into readable tRPC errors (the problems ride along as JSON). */
+async function planned<T>(fn: () => T | Promise<T>): Promise<T> {
+    try {
+        return await fn();
+    } catch (e) {
+        if (!(e instanceof PlanError)) throw e;
+        const code = e.code === 'not_found' ? 'NOT_FOUND' : e.code === 'running' ? 'CONFLICT' : 'PRECONDITION_FAILED';
+        throw new TRPCError({ code, message: e.message, cause: e });
+    }
 }
 
 /** Throws NOT_FOUND for an unknown project id. */
@@ -480,6 +492,20 @@ export const router = t.router({
                 c.model = input.model;
                 ctx.store.saveChat(input.projectId, c);
             }),
+        /**
+         * The chat's interaction mode (the reference app's Build / Plan, the composer's chip and `/plan`), saved
+         * before the next send and effective from the next turn.
+         */
+        setInteractionMode: proc
+            .input(z.object({ projectId: z.string(), chatId: z.string(), mode: z.enum(['build', 'plan']) }))
+            .mutation(({ ctx, input }) => {
+                const c = ctx.store.chat(input.projectId, input.chatId);
+                if (!c) throw new TRPCError({ code: 'NOT_FOUND' });
+                c.interactionMode = input.mode;
+                ctx.store.saveChat(input.projectId, c);
+                ctx.bus.emit({ type: 'chats', projectId: input.projectId });
+                return { mode: input.mode };
+            }),
         /** The Safety chip's switches for one chat (remote write tools; browser writes, each approved). */
         setSafety: proc
             .input(
@@ -634,6 +660,78 @@ export const router = t.router({
         usage: proc
             .input(z.object({ projectId: z.string(), chatId: z.string() }))
             .query(({ ctx, input }) => chatUsage(ctx.core.home, input.projectId, input.chatId)),
+    }),
+
+    /**
+     * Plans (.plans/forge-portal-builder.md §6): the plan files chats wrote, with what the file says now; Approve (and
+     * build), the next phase after a build turn (auto-continue), a phase on demand, and "Pause after each phase".
+     */
+    plans: t.router({
+        /** A chat's plans, or (without chatId) every chat's plans in the project, newest first. */
+        list: proc
+            .input(z.object({ projectId: z.string(), chatId: z.string().optional() }))
+            .query(async ({ ctx, input }) => {
+                const p = projectOr404(ctx, input.projectId);
+                const chats = input.chatId
+                    ? [ctx.store.chat(p.id, input.chatId)].filter((c) => !!c)
+                    : ctx.store
+                          .chats(p.id)
+                          .map((s) => ctx.store.chat(p.id, s.id))
+                          .filter((c) => !!c);
+                const views = [];
+                for (const c of chats) for (const rec of c!.plans || []) views.push(await viewPlan(ctx, p, c!.id, rec));
+                return views.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+            }),
+        /** Approve (and build): checks, stores the approved hash, returns the chat and the first build message. */
+        approve: proc
+            .input(
+                z.object({
+                    projectId: z.string(),
+                    chatId: z.string(),
+                    planId: z.string(),
+                    anyway: z.boolean().optional(),
+                    newChat: z.boolean().optional(),
+                })
+            )
+            .mutation(({ ctx, input }) =>
+                planned(() =>
+                    approvePlan(ctx, projectOr404(ctx, input.projectId), input.chatId, input.planId, {
+                        anyway: input.anyway,
+                        newChat: input.newChat,
+                    })
+                )
+            ),
+        /** After a build turn: the next phase's message, or why the build stops (auto-continue, §6.6). */
+        next: proc
+            .input(z.object({ projectId: z.string(), chatId: z.string() }))
+            .mutation(({ ctx, input }) => nextPhase(ctx, projectOr404(ctx, input.projectId), input.chatId)),
+        /** The message that builds a phase now (after a pause or a stop). */
+        buildPhase: proc
+            .input(
+                z.object({
+                    projectId: z.string(),
+                    chatId: z.string(),
+                    planId: z.string(),
+                    phase: z.string().max(20).optional(),
+                })
+            )
+            .mutation(({ ctx, input }) =>
+                planned(() =>
+                    buildPhase(ctx, projectOr404(ctx, input.projectId), input.chatId, input.planId, input.phase)
+                )
+            ),
+        /** "Pause after each phase" (auto-continue off) for one plan. */
+        setPause: proc
+            .input(z.object({ projectId: z.string(), chatId: z.string(), planId: z.string(), pause: z.boolean() }))
+            .mutation(({ ctx, input }) => {
+                const c = ctx.store.chat(input.projectId, input.chatId);
+                const rec = c?.plans?.find((x) => x.id === input.planId);
+                if (!c || !rec) throw new TRPCError({ code: 'NOT_FOUND', message: 'Unknown plan' });
+                rec.pauseAfterPhase = input.pause || undefined;
+                ctx.store.saveChat(input.projectId, c);
+                ctx.bus.emit({ type: 'chats', projectId: input.projectId });
+                return { pause: input.pause };
+            }),
     }),
 
     /** The Usage view (design §3.7): tokens and cost per day, by project, model and connection. No budgets. */

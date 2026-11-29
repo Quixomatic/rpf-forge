@@ -11,7 +11,15 @@ import { codeThemeName, getSyntaxHighlighter } from '@/lib/syntax-highlighting';
  * Assistant markdown (GFM). Links open in a new tab; raw HTML is not rendered (react-markdown's default), so model
  * output can't inject markup. Fenced code gets the reference app's code block frame (CodeBlock).
  */
-export const Markdown = React.memo(function Markdown({ text }: { text: string }) {
+export const Markdown = React.memo(function Markdown({
+    text,
+    headingOffset = 0,
+}: {
+    text: string;
+    /** Renders `#` as h(1 + offset) and so on (the plan card's headingLevelOffset of 3, as the reference app's). */
+    headingOffset?: number;
+}) {
+    const headings = React.useMemo(() => shiftedHeadings(headingOffset), [headingOffset]);
     return (
         <div className="prose-forge">
             <ReactMarkdown
@@ -19,6 +27,7 @@ export const Markdown = React.memo(function Markdown({ text }: { text: string })
                 components={{
                     a: ({ node: _n, ...p }) => <a {...p} target="_blank" rel="noreferrer noopener" />,
                     pre: ({ node: _n, children }) => <CodeBlock>{children}</CodeBlock>,
+                    ...headings,
                 }}
             >
                 {text}
@@ -26,6 +35,20 @@ export const Markdown = React.memo(function Markdown({ text }: { text: string })
         </div>
     );
 });
+
+/**
+ * Heading renderers that move every level down by `offset` (capped at h6); none for an offset of 0.
+ * @param offset levels to add
+ */
+function shiftedHeadings(offset: number): Record<string, React.FC<any>> {
+    if (!offset) return {};
+    const out: Record<string, React.FC<any>> = {};
+    for (let level = 1; level <= 6; level++) {
+        const Tag = `h${Math.min(6, level + offset)}` as 'h6';
+        out[`h${level}`] = ({ node: _n, ...p }: any) => <Tag {...p} />;
+    }
+    return out;
+}
 
 /**
  * The language of a fenced block, from its code element's `language-*` class ('' for a plain fence).

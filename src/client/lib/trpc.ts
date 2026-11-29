@@ -24,3 +24,5 @@ export type RouterOutputs = inferRouterOutputs<ForgeRouter>;
 export type ProjectRow = RouterOutputs['projects']['list'][number];
 export type ChatSummary = RouterOutputs['chats']['list'][number];
 export type ModelGroup = RouterOutputs['models'][number];
+/** A plan as the card and the Build plan tab show it (server/plans.ts PlanView). */
+export type PlanRow = RouterOutputs['plans']['list'][number];

@@ -6,6 +6,8 @@ import {
     CheckIcon,
     ChevronDownIcon,
     EllipsisIcon,
+    HammerIcon,
+    ListChecksIcon,
     LockIcon,
     MessageCircleIcon,
     Minimize2Icon,
@@ -287,6 +289,40 @@ function SafetyChip({ value, onChange }: { value?: SafetyState; onChange?: (s: S
     );
 }
 
+/** The chat's interaction mode (the reference app's Build / Plan). */
+export type InteractionMode = 'build' | 'plan';
+
+/**
+ * The Build / Plan chip (the reference app's interaction mode toggle, its mobile Build / Plan switch): one click
+ * switches; Plan shows in violet, the color the reference app gives plans. Effective from the next turn.
+ * @param value the chat's mode
+ * @param onChange switches it (absent: the chat doesn't exist yet)
+ */
+function ModeChip({ value, onChange }: { value: InteractionMode; onChange?: (m: InteractionMode) => void }) {
+    const plan = value === 'plan';
+    return (
+        <Tip
+            label={
+                plan
+                    ? 'Plan mode: the agent investigates read-only and ends with a plan for you to approve. Click for Build mode.'
+                    : 'Build mode: the agent edits files (bigger requests start with a plan file). Click for Plan mode, or type /plan.'
+            }
+        >
+            <button
+                type="button"
+                disabled={!onChange}
+                aria-pressed={plan}
+                aria-label={plan ? 'Plan mode (switch to Build)' : 'Build mode (switch to Plan)'}
+                onClick={() => onChange?.(plan ? 'build' : 'plan')}
+                className={cn(chip, plan && '!text-violet-600 dark:!text-violet-300/90', 'disabled:opacity-60')}
+            >
+                {plan ? <ListChecksIcon /> : <HammerIcon />}
+                {plan ? 'Plan' : 'Build'}
+            </button>
+        </Tip>
+    );
+}
+
 /** A small read-only switch glyph for menu rows. */
 function Switch({ on }: { on: boolean }) {
     return (
@@ -331,6 +367,8 @@ export function Composer({
     banner,
     safety,
     onSafety,
+    mode = 'build',
+    onMode,
 }: {
     onSend: (text: string) => void;
     onStop?: () => void;
@@ -354,6 +392,9 @@ export function Composer({
     banner?: React.ReactNode;
     safety?: SafetyState;
     onSafety?: (s: SafetyState) => void;
+    /** The chat's interaction mode (the Build / Plan chip and `/plan`). */
+    mode?: InteractionMode;
+    onMode?: (m: InteractionMode) => void;
 }) {
     const [text, setText] = React.useState(initialText);
     const editor = React.useRef<PromptEditorHandle>(null);
@@ -428,6 +469,7 @@ export function Composer({
         // Forge's own actions run at once and leave the field without the command.
         replaceTrigger('');
         if (item.command === 'model') setModelOpen(true);
+        else if (item.command === 'plan') onMode?.(mode === 'plan' ? 'build' : 'plan');
         else if (item.command === 'clear' && projectId) nav({ to: '/p/$projectId', params: { projectId } });
         else if (item.command === 'push') setUi({ pushOpen: true });
         else if (item.command === 'usage') openSettings('usage');
@@ -436,6 +478,13 @@ export function Composer({
     const send = () => {
         const t = text.trim();
         if ((!t && !comments.length) || running) return;
+        // /plan is ours: it switches the mode instead of going to the model.
+        if (/^\/plan$/i.test(t) && onMode) {
+            onMode(mode === 'plan' ? 'build' : 'plan');
+            setText('');
+            triggers.reset(null);
+            return;
+        }
         // /compact is ours: it compacts the history instead of going to the model.
         if (/^\/compact$/i.test(t) && onCompact) {
             onCompact();
@@ -606,6 +655,7 @@ export function Composer({
                                     </span>
                                 </Tip>
                             )}
+                            <ModeChip value={mode} onChange={onMode} />
                             <SafetyChip value={safety} onChange={onSafety} />
                             <ModelPicker
                                 value={model}

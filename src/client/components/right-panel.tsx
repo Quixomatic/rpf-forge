@@ -5,6 +5,7 @@ import {
     CircleAlertIcon,
     FileDiffIcon,
     FolderTreeIcon,
+    ListChecksIcon,
     MousePointerClickIcon,
     PlusIcon,
     XIcon,
@@ -22,14 +23,20 @@ import { TerminalPanel } from './terminal-panel';
 import { DiffTab } from './diff-tab';
 import { PointMenu, type PointMenuItem } from './files/surface';
 import { PlanTab } from './plan-tab';
+import { BuildPlanTab, usePanelPlans } from './build-plan-tab';
 import { Preview, type DevInfo } from './preview';
 import { Button } from './ui/button';
 import { MenuContent, MenuItem, MenuRoot, MenuTrigger } from './ui/primitives';
 
 /**
  * The right panel (design §3.4): tabs for Preview, Agent browser, Diff, Files, Terminal, Problems and Push plan,
- * resizable from its left edge. Tabs fill in phase by phase; each shows what it will hold until then.
+ * resizable from its left edge. Tabs fill in phase by phase; each shows what it will hold until then. While the chat
+ * (or the project) has plans, a Build plan tab is pinned first (.plans/forge-portal-builder.md §6.4): it has no close
+ * button and goes away with the plans.
  */
+
+/** The pinned Build plan tab (shown only while there are plans). */
+const BUILD_TAB = { id: 'build' as PanelTab, label: 'Build plan', icon: ListChecksIcon };
 
 const TABS: { id: PanelTab; label: string; icon: LucideIcon }[] = [
     { id: 'preview', label: 'Preview', icon: AppWindowIcon },
@@ -123,6 +130,7 @@ export function RightPanel({ projectId, dev, onRestart }: { projectId: string; d
     const ui = useUi();
     const later = LATER[ui.panelTab as PanelTab];
     const files = ui.openFiles || [];
+    const planCount = usePanelPlans(projectId).data?.length || 0;
     useFileSaves();
     const [menu, setMenu] = React.useState<{ at: { x: number; y: number }; id: PanelTabId } | null>(null);
     const closed = ui.closedTabs || [];
@@ -130,14 +138,38 @@ export function RightPanel({ projectId, dev, onRestart }: { projectId: string; d
     React.useEffect(() => {
         if (closed.includes(ui.panelTab as PanelTab)) setUi({ closedTabs: closed.filter((t) => t !== ui.panelTab) });
     }, [ui.panelTab, closed]);
-    const open = TABS.filter((t) => !closed.includes(t.id) || t.id === ui.panelTab);
+    const open = [
+        ...(planCount ? [BUILD_TAB] : []),
+        ...TABS.filter((t) => !closed.includes(t.id) || t.id === ui.panelTab),
+    ];
     const reopen = TABS.filter((t) => !open.includes(t));
     // Every open tab in strip order: the fixed tabs, then one per open file.
     const order: PanelTabId[] = [...open.map((t) => t.id), ...files.map((f) => `file:${f}` as const)];
-    const closeMany = (ids: PanelTabId[]) => closeTabs(ids, order, ui.panelTab, closed, files, projectId);
+    // The pinned Build plan tab never closes (Close others / all leave it).
+    const closeMany = (ids: PanelTabId[]) =>
+        closeTabs(
+            ids.filter((t) => t !== 'build'),
+            order,
+            ui.panelTab,
+            closed,
+            files,
+            projectId
+        );
     const close = (id: PanelTabId) => closeMany([id]);
-    const tabs: { id: PanelTabId; label: string; icon: React.ReactNode; title?: string; pending?: boolean }[] = [
-        ...open.map((t) => ({ id: t.id as PanelTabId, label: t.label, icon: <t.icon className="size-3" /> })),
+    const tabs: {
+        id: PanelTabId;
+        label: string;
+        icon: React.ReactNode;
+        title?: string;
+        pending?: boolean;
+        pinned?: boolean;
+    }[] = [
+        ...open.map((t) => ({
+            id: t.id as PanelTabId,
+            label: t.label,
+            icon: <t.icon className="size-3" />,
+            pinned: t.id === 'build',
+        })),
         ...files.map((f) => ({
             id: `file:${f}` as PanelTabId,
             label: fileTitle(f),
@@ -186,7 +218,7 @@ export function RightPanel({ projectId, dev, onRestart }: { projectId: string; d
                             if (e.target === e.currentTarget) setUi({ panelTab: t.id });
                         }}
                         onAuxClick={(e) => {
-                            if (e.button === 1) close(t.id);
+                            if (e.button === 1 && !t.pinned) close(t.id);
                         }}
                         onContextMenu={(e) => {
                             e.preventDefault();
@@ -200,24 +232,30 @@ export function RightPanel({ projectId, dev, onRestart }: { projectId: string; d
                                 : 'text-muted-foreground hover:bg-accent/60 hover:text-foreground'
                         )}
                     >
-                        <button
-                            type="button"
-                            aria-label={`Close ${t.label}`}
-                            onClick={() => close(t.id)}
-                            className="group/close relative flex size-4 shrink-0 cursor-pointer items-center justify-center rounded-sm hover:bg-muted"
-                        >
-                            <span className="flex group-hover/tab:hidden group-focus-visible/close:hidden">
+                        {t.pinned ? (
+                            <span className="flex size-4 shrink-0 items-center justify-center" aria-hidden>
                                 {t.icon}
                             </span>
-                            {/* A file with a write still pending shows a dot on its icon. */}
-                            {t.pending && (
-                                <span
-                                    className="absolute -right-0.5 -bottom-0.5 size-1.5 rounded-full bg-current group-hover/tab:hidden"
-                                    aria-hidden
-                                />
-                            )}
-                            <XIcon className="hidden size-3 group-hover/tab:block group-focus-visible/close:block" />
-                        </button>
+                        ) : (
+                            <button
+                                type="button"
+                                aria-label={`Close ${t.label}`}
+                                onClick={() => close(t.id)}
+                                className="group/close relative flex size-4 shrink-0 cursor-pointer items-center justify-center rounded-sm hover:bg-muted"
+                            >
+                                <span className="flex group-hover/tab:hidden group-focus-visible/close:hidden">
+                                    {t.icon}
+                                </span>
+                                {/* A file with a write still pending shows a dot on its icon. */}
+                                {t.pending && (
+                                    <span
+                                        className="absolute -right-0.5 -bottom-0.5 size-1.5 rounded-full bg-current group-hover/tab:hidden"
+                                        aria-hidden
+                                    />
+                                )}
+                                <XIcon className="hidden size-3 group-hover/tab:block group-focus-visible/close:block" />
+                            </button>
+                        )}
                         <button
                             type="button"
                             aria-pressed={ui.panelTab === t.id}
@@ -255,7 +293,9 @@ export function RightPanel({ projectId, dev, onRestart }: { projectId: string; d
                 )}
             </div>
             <div className="min-h-0 flex-1 border-t">
-                {ui.panelTab === 'preview' ? (
+                {ui.panelTab === 'build' ? (
+                    <BuildPlanTab projectId={projectId} />
+                ) : ui.panelTab === 'preview' ? (
                     <Preview projectId={projectId} dev={dev} onRestart={onRestart} />
                 ) : ui.panelTab === 'agent' ? (
                     <AgentTab projectId={projectId} />

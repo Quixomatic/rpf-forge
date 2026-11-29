@@ -29,6 +29,8 @@ export function useLiveEvents(): void {
                         qc.invalidateQueries({ queryKey: trpc.chats.usage.pathKey() });
                         qc.invalidateQueries({ queryKey: trpc.chats.overlaps.pathKey() });
                         qc.invalidateQueries({ queryKey: trpc.usage.report.pathKey() });
+                        // Plan records (status, turns, the build's stop reason) live on the chat.
+                        qc.invalidateQueries({ queryKey: trpc.plans.list.pathKey() });
                         break;
                     case 'dev':
                         qc.invalidateQueries({ queryKey: trpc.dev.status.queryKey({ projectId: e.projectId }) });
@@ -48,6 +50,8 @@ export function useLiveEvents(): void {
                         qc.invalidateQueries({ queryKey: trpc.files.tree.pathKey() });
                         qc.invalidateQueries({ queryKey: trpc.edits.undone.queryKey({ projectId: e.projectId }) });
                         qc.invalidateQueries({ queryKey: trpc.projects.info.queryKey({ id: e.projectId }) });
+                        // A plan card renders its file's current content (and its checks): any edit refreshes it.
+                        qc.invalidateQueries({ queryKey: trpc.plans.list.pathKey() });
                         break;
                     case 'push':
                         qc.invalidateQueries({ queryKey: trpc.push.state.queryKey({ projectId: e.projectId }) });

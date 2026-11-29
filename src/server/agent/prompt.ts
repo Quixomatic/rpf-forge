@@ -2,6 +2,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { WorkspaceFacts } from '../core.ts';
 import type { DeferredTool } from './context.ts';
+import { PLAN_FORMAT } from '../../../../forge-core/src/plans.ts';
 
 /**
  * The system prompt, in a stable layer order so provider prompt caches keep hitting (design §4): (1) Forge's agent
@@ -33,6 +34,16 @@ How you work:
 Pushing to the instance:
 - You never push. workspace_check includes the push dry run and its planHash, so after it don't also run workspace_push; run workspace_push (always a dry run) only when you didn't run workspace_check. Then tell the user to review it and push from Forge: the plan card's "Review and push…" button, or Push in the chat header, opens the push dialog, where they confirm.
 - Push steps in README files or other project docs (npm scripts such as \`npm run seed\`, \`rpforge push\`, \`rpf push\`, release scripts) belong to other workflows. Don't run them and don't tell the user to.`;
+
+/**
+ * How plans work in Forge (.plans/forge-portal-builder.md §6): the default flow is a plan file written in normal mode,
+ * reviewed with the user and started by their Approve; the format is forge-core's, shared with `rpf plan check`.
+ */
+const PLANS = `Plans:
+- For anything bigger than a small change (a new page, a portal, several components), write the plan first with write_file, then stop and wait: the user reviews it with you (comments, edits) and starts the build with Approve. Revise the same file when they ask for changes; don't start building before they approve.
+- ${PLAN_FORMAT}
+- Forge checks the plan each time you save it and puts the problems in the write's result: fix the errors (Approve stays disabled until they are gone).
+- Building: each message names the phase to build. Keep your working list with todo, tick the plan's items in the file as you finish them (\`- [x]\`, notes as \`> \` lines under an item), and end the phase with a short report. Any other edit to an approved plan needs the user's approval again.`;
 
 /** Forge's short guide to React Portal: what the CLI skill says, mapped onto Forge's tools. */
 const GUIDE = `# React Portal in Forge
@@ -107,7 +118,7 @@ export interface PromptOptions {
  * @param o deferred tools to list
  */
 export function systemPrompt(root: string, facts: WorkspaceFacts | null, guide: string, o: PromptOptions = {}): string {
-    const layers = [RULES];
+    const layers = [`${RULES}\n\n${PLANS}`];
     const orientation = (o.orientation || '').trim();
     if (orientation) layers.push(orientation + '\n\n' + FORGE_LOOP);
     else {

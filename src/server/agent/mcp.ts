@@ -217,13 +217,15 @@ export class McpManager {
      * The project's MCP tools as AI SDK tools for one run.
      * @param projectId the project
      * @param safety the chat's switches (remote write tools appear only with remoteWrites)
+     * @param readOnly plan mode: only the read tools
      * @returns the tools, or an error text explaining why none are available (no profile, start failure)
      */
     async tools(
         projectId: string,
         safety: Safety,
         chatId = '',
-        onCreate?: (rel: string, text: string) => void
+        onCreate?: (rel: string, text: string) => void,
+        readOnly = false
     ): Promise<{ tools: ToolSet; error?: string }> {
         const project = this.ctx.store.project(projectId);
         if (!project) return { tools: {}, error: 'Unknown project' };
@@ -238,6 +240,7 @@ export class McpManager {
             const effect = classifyMcpTool(d.name, d.annotations?.readOnlyHint !== false);
             if (effect === 'never') continue;
             if (effect === 'remote-write' && !safety.remoteWrites) continue;
+            if (readOnly && effect !== 'read') continue;
             const schema = structuredClone(d.inputSchema || { type: 'object', properties: {} });
             const pinned = !!schema.properties?.workspace;
             if (pinned) {

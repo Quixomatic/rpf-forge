@@ -1,0 +1,364 @@
+/**
+ * Plans in Forge (.plans/forge-portal-builder.md §6, B4), BYOK path, with the development replay model (no network):
+ * a plan file written with write_file is recognized and recorded on the chat, its checks come back in the write's
+ * result and block Approve, "Approve anyway" records the problems, Approve sends the reference app's prefix with the
+ * path and the phase, auto-continue goes on after a progress-only edit and stops on a real change, "Pause after each
+ * phase" stops it, a second plan supersedes the first, plan mode removes the write tools and saves propose_plan's plan
+ * to .plans/, Plan Ready shows in the chat list, and review comments reach the model as context records.
+ *
+ *   bun run test/plans.ts
+ */
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { startForge, type ForgeCore } from '../src/server/index.ts';
+import { MOCK_PLAN, MOCK_PLAN_CLEAN } from '../src/server/agent/mock.ts';
+import { withReviewComments } from '../src/client/lib/review-comments.ts';
+import { chatStatus } from '../src/client/components/sidebar-card.tsx';
+
+process.env.FORGE_MOCK_DELAY_MS = '0';
+let failed = 0;
+/** Prints one check. */
+const ok = (name: string, cond: boolean, extra: unknown = '') => {
+    if (!cond) failed++;
+    console.log(
+        `${cond ? 'ok  ' : 'FAIL'}  ${name}${extra && !cond ? `  (${JSON.stringify(extra).slice(0, 400)})` : ''}`
+    );
+};
+
+const TMP = mkdtempSync(join(tmpdir(), 'forge-plans-'));
+const HOME = join(TMP, 'home');
+const PROJ = join(TMP, 'proj');
+mkdirSync(PROJ, { recursive: true });
+writeFileSync(join(PROJ, 'README.md'), '# Plans test\n');
+
+const core: ForgeCore = {
+    version: 'plans-test',
+    home: HOME,
+    secrets: null,
+    findWorkspace: () => '',
+    workspaceFacts: () => null,
+    mcpCommand: () => ({ command: 'false', args: [] }),
+    agentGuide: () => '',
+    // What rpf's planContext would say for an instance with these two patterns and no references.
+    planContext: async () => ({ patternIds: ['home-search', 'list-page'], referenceIds: [] }),
+};
+
+const srv = await startForge({ core, appDir: join(TMP, 'noapp'), open: PROJ, devMock: true });
+const st = JSON.parse(readFileSync(join(HOME, 'forge-server.json'), 'utf8'));
+const H = {
+    cookie: `forge_run=${st.run}; forge_csrf=${st.csrf}`,
+    'x-forge-token': st.csrf,
+    'content-type': 'application/json',
+};
+
+/** tRPC call (query = GET, mutation = POST); throws with the server's message. */
+async function trpc(path: string, input?: unknown, mutation = false): Promise<any> {
+    const url =
+        `${srv.url}/api/trpc/${path}` +
+        (mutation || input === undefined ? '' : `?input=${encodeURIComponent(JSON.stringify(input))}`);
+    const r = await fetch(url, {
+        method: mutation ? 'POST' : 'GET',
+        headers: H,
+        body: mutation ? JSON.stringify(input ?? {}) : undefined,
+    });
+    const j: any = await r.json();
+    if (j.error) throw new Error(`${path}: ${j.error.message}`);
+    return j.result.data;
+}
+
+/** One turn with the replay model; returns its stream chunks. */
+async function say(pid: string, chatId: string, text: string): Promise<any[]> {
+    const r = await fetch(`${srv.url}/api/chat`, {
+        method: 'POST',
+        headers: H,
+        body: JSON.stringify({
+            projectId: pid,
+            chatId,
+            message: { id: crypto.randomUUID(), role: 'user', parts: [{ type: 'text', text }] },
+        }),
+    });
+    const body = await r.text();
+    if (!r.ok) throw new Error(body);
+    // The run's last save happens as the stream closes: wait until the chat is free.
+    for (let i = 0; i < 100 && (await trpc('chats.get', { projectId: pid, chatId })).running; i++)
+        await new Promise((res) => setTimeout(res, 20));
+    return body
+        .split('\n')
+        .filter((l) => l.startsWith('data: {'))
+        .map((l) => JSON.parse(l.slice(6)));
+}
+const textOf = (chunks: any[]) =>
+    chunks
+        .filter((x) => x.type === 'text-delta')
+        .map((x) => x.delta)
+        .join('');
+
+/** Expects a tRPC call to fail; returns its message. */
+async function refused(path: string, input: unknown): Promise<string> {
+    try {
+        await trpc(path, input, true);
+        return '';
+    } catch (e) {
+        return (e as Error).message;
+    }
+}
+
+try {
+    const pid = (await trpc('projects.list'))[0].id;
+    await trpc('settings.saveConnection', { connection: { id: 'mock', kind: 'mock', name: 'Replay' } }, true);
+    await trpc('settings.setDefault', { which: 'chat', model: { connectionId: 'mock', model: 'replay' } }, true);
+    const c = await trpc('chats.create', { projectId: pid }, true);
+
+    // 1. Recognition from a normal write_file, with the checks in the write's result.
+    let chunks = await say(pid, c.id, 'write plan replay');
+    const wrote = chunks.find((x) => x.type === 'tool-output-available' && x.output?.path === '.plans/replay.md');
+    ok('write_file of a plan file carries the plan checks', wrote?.output?.plan?.errors === 1, wrote?.output);
+    ok(
+        'the check text names the unchecked query',
+        /check it with data_query in this chat/.test(wrote?.output?.plan?.report || ''),
+        wrote?.output?.plan
+    );
+    ok('the agent saw the checks', /Plan checks: 1 errors/.test(textOf(chunks)), textOf(chunks));
+    let plans = await trpc('plans.list', { projectId: pid, chatId: c.id });
+    ok('one plan record on the chat', plans.length === 1 && plans[0].path === '.plans/replay.md', plans);
+    let p = plans[0];
+    ok('it is a draft from a file', p.status === 'draft' && p.source === 'file' && p.turns.length === 1);
+    ok('the card gets the title and phases from the file', p.title === 'Replay portal' && p.phases.length === 2);
+    ok('the problem is the unchecked query', p.errors === 1 && p.problems[0].code === 'query_unchecked', p.problems);
+
+    // Plan Ready: a draft the newest turn wrote, nothing waiting.
+    let row = (await trpc('chats.list', { projectId: pid })).find((x: any) => x.id === c.id);
+    ok('Plan Ready in the chat list', row?.planReady === true, row);
+    ok('the sidebar shows Plan Ready', chatStatus({ ...row, projectId: pid }, false).status === 'plan');
+
+    // 2. Errors block Approve; Approve anyway records them and sends phase 1.
+    const msg = await refused('plans.approve', { projectId: pid, chatId: c.id, planId: p.id });
+    ok('Approve is refused while problems remain', /1 problem block Approve/.test(msg), msg);
+    const any = await trpc('plans.approve', { projectId: pid, chatId: c.id, planId: p.id, anyway: true }, true);
+    ok(
+        'Approve anyway: the prefix with the path and phase 1',
+        any.chatId === c.id && any.text.startsWith('PLEASE IMPLEMENT PHASE 1 OF THIS PLAN (.plans/replay.md):\n'),
+        any.text.slice(0, 80)
+    );
+    ok('the plan follows the prefix', any.text.includes('### Phase 2: Cases'));
+    p = (await trpc('plans.list', { projectId: pid, chatId: c.id }))[0];
+    ok('approved anyway: the problems are kept', p.approvedAnyway?.length === 1 && p.status === 'implementing');
+    ok('approvedHash is the file hash', typeof p.approvedHash === 'string' && p.approvedHash.length === 64);
+    row = (await trpc('chats.list', { projectId: pid })).find((x: any) => x.id === c.id);
+    ok('Plan Ready clears once approved', row?.planReady === false);
+
+    // 3. Building phase 1 ticks its boxes (progress only): auto-continue sends phase 2.
+    chunks = await say(pid, c.id, any.text);
+    ok('the build turn ticked phase 1', /Phase 1 is done/.test(textOf(chunks)), textOf(chunks));
+    const ticked = readFileSync(join(PROJ, '.plans', 'replay.md'), 'utf8');
+    ok('the file has phase 1 ticked', /- \[x\] P1\.1/.test(ticked) && /- \[x\] P1\.2/.test(ticked));
+    p = (await trpc('plans.list', { projectId: pid, chatId: c.id }))[0];
+    ok('checkbox-only edits are not a change since approval', p.changedSinceApproval === false, p);
+    let next = await trpc('plans.next', { projectId: pid, chatId: c.id }, true);
+    ok(
+        'auto-continue: phase 2 next',
+        next.action === 'continue' && next.text.startsWith('PLEASE IMPLEMENT PHASE 2 OF THIS PLAN (.plans/replay.md):'),
+        next
+    );
+
+    // 4. A real edit after approval stops auto-continue at the boundary.
+    chunks = await say(pid, c.id, 'revise plan replay');
+    p = (await trpc('plans.list', { projectId: pid, chatId: c.id }))[0];
+    ok('a real edit is a change since approval', p.changedSinceApproval === true);
+    next = await trpc('plans.next', { projectId: pid, chatId: c.id }, true);
+    ok('auto-continue does not follow an unrelated turn', next.action === 'none', next);
+    chunks = await say(pid, c.id, next.text || 'PLEASE IMPLEMENT PHASE 2 OF THIS PLAN (.plans/replay.md):\n' + ticked);
+    next = await trpc('plans.next', { projectId: pid, chatId: c.id }, true);
+    ok(
+        'a changed plan stops auto-continue',
+        next.action === 'stopped' && /changed since approval/.test(next.reason),
+        next
+    );
+    p = (await trpc('plans.list', { projectId: pid, chatId: c.id }))[0];
+    ok('the stop reason is on the plan', /changed since approval/.test(p.stopped || ''));
+    const phaseMsg = await refused('plans.buildPhase', { projectId: pid, chatId: c.id, planId: p.id });
+    ok('Build phase is refused until approved again', /approve it again/.test(phaseMsg), phaseMsg);
+
+    // 5. A second plan file supersedes the first.
+    chunks = await say(pid, c.id, 'write checked plan second');
+    plans = await trpc('plans.list', { projectId: pid, chatId: c.id });
+    const first = plans.find((x: any) => x.path === '.plans/replay.md');
+    const second = plans.find((x: any) => x.path === '.plans/second.md');
+    ok('the second plan is a draft', second?.status === 'draft');
+    ok('the first is superseded only while not being built', first?.status === 'implementing', first?.status);
+    ok('the clean plan has no errors', second?.errors === 0, second?.problems);
+
+    // 6. A clean plan approves directly; "Pause after each phase" stops after phase 1.
+    await trpc('plans.setPause', { projectId: pid, chatId: c.id, planId: second.id, pause: true }, true);
+    const go = await trpc('plans.approve', { projectId: pid, chatId: c.id, planId: second.id }, true);
+    ok('a clean plan approves without anyway', go.phase === '1' && !go.text.includes('PHASE 2'));
+    plans = await trpc('plans.list', { projectId: pid, chatId: c.id });
+    ok(
+        'approving it leaves one plan being built in the chat: the earlier build is superseded',
+        plans.filter((x: any) => x.status === 'implementing').length === 1 &&
+            plans.find((x: any) => x.path === '.plans/replay.md')?.status === 'superseded',
+        plans.map((x: any) => [x.path, x.status])
+    );
+    await say(pid, c.id, go.text);
+    next = await trpc('plans.next', { projectId: pid, chatId: c.id }, true);
+    ok(
+        'Pause after each phase stops at the boundary',
+        next.action === 'stopped' && /Paused after phase 1/.test(next.reason),
+        next
+    );
+    const resume = await trpc('plans.buildPhase', { projectId: pid, chatId: c.id, planId: second.id }, true);
+    ok(
+        'Build phase 2 on demand',
+        resume.phase === '2' && /PHASE 2 OF THIS PLAN \(\.plans\/second\.md\)/.test(resume.text)
+    );
+    await say(pid, c.id, resume.text);
+    next = await trpc('plans.next', { projectId: pid, chatId: c.id }, true);
+    ok('the last phase completes the plan', next.action === 'done', next);
+    p = (await trpc('plans.list', { projectId: pid, chatId: c.id })).find((x: any) => x.id === second.id);
+    ok('completed', p.status === 'completed');
+
+    // 7. A human edit to the plan file (the Edit button's autosave) counts as a change since approval.
+    {
+        const c2 = await trpc('chats.create', { projectId: pid }, true);
+        await say(pid, c2.id, 'write checked plan human');
+        const hp = (await trpc('plans.list', { projectId: pid, chatId: c2.id }))[0];
+        await trpc('plans.approve', { projectId: pid, chatId: c2.id, planId: hp.id }, true);
+        const f = await trpc('files.read', { projectId: pid, path: '.plans/human.md' });
+        await trpc(
+            'files.write',
+            {
+                projectId: pid,
+                path: '.plans/human.md',
+                content: f.content.replace('Home page', 'Home page with tiles'),
+                baseHash: f.hash,
+            },
+            true
+        );
+        const after = (await trpc('plans.list', { projectId: pid, chatId: c2.id }))[0];
+        ok('a human edit after approval: changed since approval', after.changedSinceApproval === true);
+        const f2 = await trpc('files.read', { projectId: pid, path: '.plans/human.md' });
+        await trpc(
+            'files.write',
+            {
+                projectId: pid,
+                path: '.plans/human.md',
+                content: f2.content.replace('Home page with tiles', 'Home page').replace('- [ ] P1.1', '- [x] P1.1'),
+                baseHash: f2.hash,
+            },
+            true
+        );
+        const back = (await trpc('plans.list', { projectId: pid, chatId: c2.id }))[0];
+        ok('a tick after reverting the change is progress only', back.changedSinceApproval === false);
+
+        // Approve and build in a new chat: the record moves there, the build message is for that chat.
+        await trpc('plans.approve', { projectId: pid, chatId: c2.id, planId: hp.id }, true).catch(() => null);
+        const c3 = await trpc('chats.create', { projectId: pid }, true);
+        await say(pid, c3.id, 'write checked plan moved');
+        const mp = (await trpc('plans.list', { projectId: pid, chatId: c3.id }))[0];
+        const moved = await trpc(
+            'plans.approve',
+            { projectId: pid, chatId: c3.id, planId: mp.id, newChat: true },
+            true
+        );
+        ok('in a new chat: another chat', moved.chatId !== c3.id);
+        const there = await trpc('plans.list', { projectId: pid, chatId: moved.chatId });
+        ok('the plan is being built there', there[0]?.status === 'implementing' && there[0].path === '.plans/moved.md');
+        const here = (await trpc('plans.list', { projectId: pid, chatId: c3.id }))[0];
+        ok('the source plan says where it went', here.handedTo === moved.chatId);
+    }
+
+    // 8. Plan mode: write tools absent, propose_plan saved to .plans/ and answered.
+    {
+        const pm = await trpc('chats.create', { projectId: pid }, true);
+        await trpc('chats.setInteractionMode', { projectId: pid, chatId: pm.id, mode: 'plan' }, true);
+        const names = textOf(await say(pid, pm.id, 'list tools'))
+            .replace(/^Tools: /, '')
+            .split(', ');
+        ok(
+            'plan mode: no write tools',
+            !['write_file', 'edit_file', 'rename_path', 'delete_path'].some((n) => names.includes(n)),
+            names
+        );
+        ok(
+            'plan mode: propose_plan offered, reads stay',
+            names.includes('propose_plan') && names.includes('read_file')
+        );
+        const build = await trpc('chats.create', { projectId: pid }, true);
+        const buildNames = textOf(await say(pid, build.id, 'list tools'))
+            .replace(/^Tools: /, '')
+            .split(', ');
+        ok(
+            'build mode: no propose_plan, todo offered',
+            !buildNames.includes('propose_plan') && buildNames.includes('todo')
+        );
+        chunks = await say(pid, pm.id, 'propose plan Mode Plan');
+        ok(
+            'propose_plan streamed as a tool call',
+            chunks.some((x) => x.type === 'tool-input-available' && x.toolName === 'propose_plan')
+        );
+        const saved = join(PROJ, '.plans', 'mode-plan.md');
+        ok(
+            'the plan is saved to .plans/<slug>.md with the marker',
+            existsSync(saved) && readFileSync(saved, 'utf8').startsWith('<!-- forge-plan -->\n# Mode Plan')
+        );
+        const rec = await trpc('chats.get', { projectId: pid, chatId: pm.id });
+        const part = rec.messages.at(-1).parts.find((x: any) => x.type === 'tool-propose_plan');
+        ok(
+            'the call is answered with the captured text',
+            part?.state === 'output-available' &&
+                part.output.path === '.plans/mode-plan.md' &&
+                /client captured your proposed plan/.test(part.output.message),
+            part
+        );
+        const mp = (await trpc('plans.list', { projectId: pid, chatId: pm.id }))[0];
+        ok('recorded as a plan-mode draft', mp?.source === 'plan-mode' && mp.status === 'draft');
+        const go2 = await trpc('plans.approve', { projectId: pid, chatId: pm.id, planId: mp.id }, true);
+        const after = await trpc('chats.get', { projectId: pid, chatId: pm.id });
+        ok('Approve switches the chat to Build mode', after.interactionMode === 'build' && go2.phase === '1');
+        // The next turn is valid (the captured call has a result).
+        const t = textOf(await say(pid, pm.id, 'list tools'));
+        ok('the next turn runs in Build mode', /write_file/.test(t) && !/propose_plan/.test(t), t.slice(0, 120));
+    }
+
+    // 9. Review comments reach the model as context records (the composer appends them to the message).
+    {
+        const rc = await trpc('chats.create', { projectId: pid }, true);
+        const text = withReviewComments('review comments?', [
+            {
+                id: 'c1',
+                filePath: '.plans/replay.md',
+                startLine: 3,
+                endLine: 3,
+                text: 'Drop approvals',
+                lines: '## Summary',
+            },
+        ]);
+        const reply = textOf(await say(pid, rc.id, text));
+        ok(
+            'the model sees the review comment and its file',
+            /I see 1 review comment on \.plans\/replay\.md/.test(reply),
+            reply
+        );
+    }
+
+    // Plans outside .plans/ or without the marker are not plans.
+    {
+        writeFileSync(join(PROJ, 'notes.md'), MOCK_PLAN);
+        mkdirSync(join(PROJ, '.plans'), { recursive: true });
+        writeFileSync(join(PROJ, '.plans', 'nomarker.md'), MOCK_PLAN_CLEAN.replace('<!-- forge-plan -->\n', ''));
+        const all = await trpc('plans.list', { projectId: pid });
+        ok(
+            'only recorded plans are listed',
+            !all.some((x: any) => x.path === 'notes.md' || x.path === '.plans/nomarker.md')
+        );
+    }
+} catch (e) {
+    failed++;
+    console.log('FAIL  threw', e);
+} finally {
+    await srv.close();
+    rmSync(TMP, { recursive: true, force: true });
+}
+console.log(failed ? `${failed} failed` : 'all passed');
+process.exit(failed ? 1 : 0);

@@ -29,6 +29,7 @@ import {
     toolName,
     type ToolPart,
 } from './work-rows';
+import { PlanRevisedRow, ProposedPlanCard } from './plan-card';
 
 /**
  * The chat timeline (design §3.4): centered at 46rem; user messages in a tinted bubble on the right; assistant text
@@ -96,10 +97,33 @@ function UserMessage({ m, busy }: { m: ForgeMessage; busy: boolean }) {
         () => new Map((skills.data || []).map((s) => [s.name, s.description] as const)),
         [skills.data]
     );
+    // A build message (Approve and build, auto-continue) carries the whole plan: the bubble shows its first line and
+    // folds the plan, which the card above already shows (Forge's deviation: the reference app shows the text raw).
+    const build = /^(PLEASE IMPLEMENT (?:PHASE \S+ OF )?THIS PLAN \([^)]+\)):\n/.exec(text);
+    const [planOpen, setPlanOpen] = React.useState(false);
     return (
         <div className="group flex flex-col items-end gap-1 pb-4" data-timeline-message={m.id}>
             <div className="max-w-[80%] rounded-2xl bg-message p-3 text-sm leading-relaxed break-words whitespace-pre-wrap text-message-foreground ring-1 ring-[var(--bubble-ring)] ring-inset">
-                <PromptText text={text} skills={skillMap} />
+                {build ? (
+                    <>
+                        {build[1]}
+                        <button
+                            type="button"
+                            onClick={() => setPlanOpen(!planOpen)}
+                            className="ms-1.5 inline-flex items-center gap-0.5 text-xs text-muted-foreground hover:text-foreground"
+                        >
+                            {planOpen ? 'Hide the plan' : 'Show the plan'}
+                            {planOpen ? (
+                                <ChevronDownIcon className="size-3" />
+                            ) : (
+                                <ChevronRightIcon className="size-3" />
+                            )}
+                        </button>
+                        {planOpen && <div className="mt-2 text-xs opacity-80">{text.slice(build[0].length)}</div>}
+                    </>
+                ) : (
+                    <PromptText text={text} skills={skillMap} />
+                )}
             </div>
             <UserMessageMeta at={m.metadata?.createdAt} text={text} busy={busy} onRevert={() => onRewind(m.id)} />
         </div>
@@ -200,8 +224,28 @@ function AssistantMessage({
     onApprove: (approvalId: string, approved: boolean, always?: boolean) => void;
 }) {
     const [open, setOpen] = React.useState(false);
-    const { onUndoTurn } = React.useContext(ChatContext);
+    const { onUndoTurn, plans, projectId, onBuild, busy } = React.useContext(ChatContext);
     const list = blocks(m, streaming);
+    // Plans this turn wrote: the card sits under the newest turn that touched a plan; older turns (and a superseded
+    // plan's place) keep a one-line row (.plans/forge-portal-builder.md §6.4).
+    const planViews =
+        turnId && plans?.length
+            ? plans
+                  .filter((p) => p.turns.includes(turnId))
+                  .map((p) =>
+                      p.turns[p.turns.length - 1] === turnId && p.status !== 'superseded' && !streaming ? (
+                          <ProposedPlanCard
+                              key={p.id}
+                              plan={p}
+                              projectId={projectId}
+                              busy={!!busy}
+                              onBuild={(r) => onBuild?.(r)}
+                          />
+                      ) : (
+                          <PlanRevisedRow key={p.id} plan={p} written={p.turns[0] === turnId} />
+                      )
+                  )
+            : null;
     const hasEdits = (m.parts as any[]).some(
         (p) => ['tool-edit_file', 'tool-write_file', 'tool-delete_path'].includes(p.type) && p.output?.editId
     );
@@ -286,6 +330,7 @@ function AssistantMessage({
         return (
             <div className="flex flex-col pb-4" data-timeline-message={m.id}>
                 {list.map(render)}
+                {planViews}
                 {storedError}
                 {trailingMeta}
             </div>
@@ -304,9 +349,33 @@ function AssistantMessage({
                 {list.filter((_, i) => open || !hidden.has(i)).map(render)}
                 {/* A push plan stays in view under a folded turn (as the reference UI's proposed-plan card does). */}
                 {!open && planPart && <PlanCard part={planPart} />}
+                {planViews}
                 {storedError}
                 {trailingMeta}
             </div>
+        </div>
+    );
+}
+
+/**
+ * Plans approved into this chat from another one ("Approve and build in a new chat"): no turn of this chat wrote
+ * them, so their card leads the timeline.
+ */
+function HandedPlans() {
+    const { plans, projectId, onBuild, busy } = React.useContext(ChatContext);
+    const handed = (plans || []).filter((p) => p.turns.length === 0 && p.status !== 'superseded');
+    if (!handed.length) return null;
+    return (
+        <div className="pb-4">
+            {handed.map((p) => (
+                <ProposedPlanCard
+                    key={p.id}
+                    plan={p}
+                    projectId={projectId}
+                    busy={!!busy}
+                    onBuild={(r) => onBuild?.(r)}
+                />
+            ))}
         </div>
     );
 }
@@ -460,6 +529,7 @@ export function Timeline({
                 className="fade-top min-h-0 flex-1 overflow-y-auto px-3 sm:px-12"
             >
                 <div className="mx-auto w-full max-w-[var(--chat-max)] pt-4 pb-6" data-timeline-root>
+                    <HandedPlans />
                     {messages.map((m, i) => (
                         <React.Fragment key={m.id}>
                             {m.role === 'user' ? (

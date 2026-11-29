@@ -19,7 +19,7 @@ import { csrfToken, isMac } from '@/lib/utils';
 import { Button } from '../ui/button';
 import { WorkspaceBar } from '../workspace-bar';
 import { MenuContent, MenuItem, MenuRoot, MenuSeparator, MenuTrigger, Tip } from '../ui/primitives';
-import { Composer, type ModelChoice, type PendingApproval, type SafetyState } from './composer';
+import { Composer, type InteractionMode, type ModelChoice, type PendingApproval, type SafetyState } from './composer';
 import { Timeline, fmtTokens, fmtUsd, type ForgeMessage } from './timeline';
 import { BrowserWrites } from './browser-writes';
 import { ChatContext, describe, toolName, type ToolPart } from './work-rows';
@@ -79,6 +79,7 @@ export function ChatView({ projectId, chatId }: { projectId: string; chatId: str
             initial={chat.data!.messages as ForgeMessage[]}
             initialModel={chat.data!.model}
             initialSafety={chat.data!.safety}
+            initialMode={chat.data!.interactionMode || 'build'}
             serverRunning={chat.data!.running}
             onDone={() => {
                 qc.invalidateQueries({ queryKey: trpc.chats.get.queryKey({ projectId, chatId }) });
@@ -96,6 +97,7 @@ function ChatInner({
     initial,
     initialModel,
     initialSafety,
+    initialMode,
     serverRunning,
     onDone,
 }: {
@@ -106,6 +108,7 @@ function ChatInner({
     initial: ForgeMessage[];
     initialModel: ModelChoice | null;
     initialSafety?: SafetyState;
+    initialMode: InteractionMode;
     serverRunning: boolean;
     onDone: () => void;
 }) {
@@ -126,6 +129,11 @@ function ChatInner({
     });
     const [safety, setSafety] = React.useState<SafetyState | undefined>(initialSafety);
     const safetyMut = useMutation(trpc.chats.setSafety.mutationOptions());
+    // Build / Plan (the reference app's interaction mode): saved on the chat before the next send.
+    const [mode, setMode] = React.useState<InteractionMode>(initialMode);
+    const modeMut = useMutation(trpc.chats.setInteractionMode.mutationOptions());
+    const plansQ = useQuery(trpc.plans.list.queryOptions({ projectId, chatId }));
+    const nextMut = useMutation(trpc.plans.next.mutationOptions());
     const [runStarted, setRunStarted] = React.useState(Date.now());
     const [error, setError] = React.useState<string>();
 
@@ -168,8 +176,50 @@ function ChatInner({
             // copy, which offers Approve / Decline once more, instead of the answered one in this tab.
             if ((e as Error & { code?: string }).code === 'approval_expired') void reloadMessages();
         },
-        onFinish: () => onDone(),
+        onFinish: () => {
+            onDone();
+            void continuePlan();
+        },
     });
+
+    /**
+     * Auto-continue (.plans/forge-portal-builder.md §6.6): after a build turn, the server decides whether the next
+     * phase starts (its items done, nothing waiting, the plan unchanged since approval, no pause); its message is sent
+     * from here so the phase streams in this chat. The run may still be closing: ask again a few times.
+     */
+    const continuePlan = async () => {
+        for (let i = 0; i < 6; i++) {
+            await new Promise((r) => setTimeout(r, 250 + i * 250));
+            let r;
+            try {
+                r = await nextMut.mutateAsync({ projectId, chatId });
+            } catch {
+                return;
+            }
+            qc.invalidateQueries({ queryKey: trpc.plans.list.pathKey() });
+            if (r.action === 'none' && r.running) continue;
+            if (r.action === 'continue') {
+                setRunStarted(Date.now());
+                c.sendMessage({ text: r.text });
+            }
+            return;
+        }
+    };
+
+    /** A plan card's build message: sent here, or the new chat opens and sends it (Approve and build in a new chat). */
+    const onBuild = (r: { chatId: string; text: string }) => {
+        setError(undefined);
+        qc.invalidateQueries({ queryKey: trpc.plans.list.pathKey() });
+        if (r.chatId === chatId) {
+            // The server switched the chat to Build mode for the build.
+            setMode('build');
+            setRunStarted(Date.now());
+            c.sendMessage({ text: r.text });
+            return;
+        }
+        queueDraft(r.chatId, r.text, modelRef.current);
+        navigate({ to: '/p/$projectId/c/$chatId', params: { projectId, chatId: r.chatId } });
+    };
     /** Replaces this tab's messages with the stored chat (after the server changed it outside a stream). */
     const reloadMessages = async () => {
         const fresh = await qc.fetchQuery({ ...trpc.chats.get.queryOptions({ projectId, chatId }), staleTime: 0 });
@@ -282,6 +332,9 @@ function ChatInner({
                 value={{
                     projectId,
                     chatId,
+                    plans: plansQ.data,
+                    onBuild,
+                    busy: running || !!serverRunning,
                     onRewind: async (messageId) => {
                         setError(undefined);
                         try {
@@ -346,6 +399,11 @@ function ChatInner({
                     onSafety={(s) => {
                         setSafety(s);
                         safetyMut.mutate({ projectId, chatId, safety: s });
+                    }}
+                    mode={mode}
+                    onMode={(m) => {
+                        setMode(m);
+                        modeMut.mutate({ projectId, chatId, mode: m });
                     }}
                     pending={running && !pending?.id.startsWith('sdk:') ? null : pending}
                     onAnswer={(ok, always) => pending && answer(pending.id, ok, always)}

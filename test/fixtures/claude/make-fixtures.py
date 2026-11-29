@@ -197,7 +197,102 @@ OPEN_RPF = {
     },
 }
 
+# Plans (.plans/forge-portal-builder.md §6.3): the plan Claude presents with ExitPlanMode in plan mode, the file Forge
+# saves it as (the marker added), and the reference app's answer to the captured plan.
+PLAN_MD = """# HR employee portal
+
+## Summary
+Employee self-service for HR cases.
+
+## Phases
+### Phase 1: Shell
+- [ ] P1.1 Layout with the rail
+### Phase 2: Pages
+- [ ] P2.1 Cases list"""
+PLAN_FILE = '<!-- forge-plan -->\n' + PLAN_MD + '\n'
+PLAN_PATH = '.plans/hr-employee-portal.md'
+PLAN_CAPTURED = "The client captured your proposed plan. Stop here and wait for the user's feedback or implementation request in a later turn."
+PLAN_MODE_REFUSAL = 'Plan mode is read-only: investigate, then present the plan with ExitPlanMode. Building starts after the user approves it.'
+# Approve and build's first message: the reference app's prefix with the path and the phase.
+IMPLEMENT_1 = f'PLEASE IMPLEMENT PHASE 1 OF THIS PLAN ({PLAN_PATH}):\n' + PLAN_FILE.rstrip()
+PLAN_TICKED = PLAN_FILE.replace('- [ ] P1.1', '- [x] P1.1')
+
+OPEN_PLAN = {
+    'type': 'query.open',
+    'options': {**OPEN['options'], 'permissionMode': 'plan', 'tools': {'$includes': ['Read', 'Write', 'ExitPlanMode']}},
+}
+
+
+def deny_with(name, inp, tid, message):
+    """A permission request Forge denies with exactly this message."""
+    return [
+        emit(f'permission.request:{name}', {'type': 'permission.request', 'toolName': name, 'input': inp, 'options': {'toolUseID': tid}}),
+        out(f'permission.response:{name}', {'type': 'permission.response', 'result': {'behavior': 'deny', 'message': message}}),
+    ]
+
+
+def write_file(mid, tid, path, content, before_tool='Write'):
+    """A Write that passes the gate, with Claude Code's hooks around it and the file written."""
+    return [
+        *tool_call(mid, tid, before_tool, {'file_path': path, 'content': content}),
+        *permission(before_tool, {'file_path': path, 'content': content}, tid, 'allow'),
+        emit('hook:pre', {'type': 'hook.invoke', 'event': 'PreToolUse', 'tool_name': before_tool, 'tool_input': {'file_path': path}, 'tool_use_id': tid}),
+        emit('fs.write', {'type': 'fs.write', 'file_path': path, 'content': content}),
+        emit('hook:post', {'type': 'hook.invoke', 'event': 'PostToolUse', 'tool_name': before_tool, 'tool_input': {'file_path': path}, 'tool_use_id': tid}),
+        tool_result(tid, 'File written'),
+    ]
+
+
 SCENARIOS = {
+    # Plan mode: permission mode 'plan' with ExitPlanMode in the tools; a command outside the read list is refused
+    # without asking; ExitPlanMode's plan is captured (Forge saves it to .plans/) and the call denied with the
+    # reference app's text, so Claude stops and waits.
+    'plan_mode': [
+        start('plan_mode', ['Plan an HR portal']),
+        out('query.open', OPEN_PLAN),
+        prompt(1, 'Plan an HR portal'),
+        init(),
+        *tool_call('msg_p1', 'toolu_pread1', 'Read', {'file_path': 'README.md'}),
+        *permission('Read', {'file_path': 'README.md'}, 'toolu_pread1', 'allow'),
+        tool_result('toolu_pread1', '# Demo'),
+        *tool_call('msg_p2', 'toolu_pnpm1', 'Bash', {'command': 'npm install left-pad'}),
+        *deny_with('Bash', {'command': 'npm install left-pad'}, 'toolu_pnpm1', PLAN_MODE_REFUSAL),
+        tool_result('toolu_pnpm1', PLAN_MODE_REFUSAL, True),
+        *tool_call('msg_p3', 'toolu_exit1', 'ExitPlanMode', {'plan': PLAN_MD}),
+        *deny_with('ExitPlanMode', {'plan': PLAN_MD}, 'toolu_exit1', PLAN_CAPTURED),
+        tool_result('toolu_exit1', PLAN_CAPTURED, True),
+        *text_message('msg_p4', 'The plan is ready for your review.'),
+        result(1),
+        EXIT,
+    ],
+    # Approve and build after plan mode: the session reopens in permission mode 'default' (the chat is in Build mode
+    # again), the first prompt is the build message, and the build keeps a todo list and ticks P1.1 in the plan file
+    # (a progress-only edit).
+    'plan_build': [
+        start('plan_build', [IMPLEMENT_1]),
+        out('query.open', {**OPEN, 'options': {**OPEN['options'], 'permissionMode': 'default'}}),
+        prompt(1, IMPLEMENT_1),
+        init(),
+        *tool_call('msg_b1', 'toolu_todo1', 'TodoWrite', {'todos': [{'content': 'Build the layout', 'status': 'in_progress', 'activeForm': 'Building the layout'}, {'content': 'Tick P1.1', 'status': 'pending', 'activeForm': 'Ticking P1.1'}]}),
+        *permission('TodoWrite', {'todos': [{'content': 'Build the layout', 'status': 'in_progress', 'activeForm': 'Building the layout'}, {'content': 'Tick P1.1', 'status': 'pending', 'activeForm': 'Ticking P1.1'}]}, 'toolu_todo1', 'allow'),
+        tool_result('toolu_todo1', 'Todos have been modified successfully'),
+        *write_file('msg_b2', 'toolu_tick1', PLAN_PATH, PLAN_TICKED),
+        *text_message('msg_b3', 'Phase 1 is built.'),
+        result(1),
+        EXIT,
+    ],
+    # The default flow: a plan file written with Write in Build mode is recognized (the marker) and recorded; its
+    # check problems go back with the write (the PostToolUse hook's context; the write's output carries them).
+    'plan_file': [
+        start('plan_file', ['Write a plan for the HR portal']),
+        out('query.open', OPEN),
+        prompt(1, 'Write a plan for the HR portal'),
+        init(),
+        *write_file('msg_f1', 'toolu_pw1', '.plans/file-plan.md', PLAN_FILE.replace('HR employee portal', 'File plan').replace('- [ ] P2.1 Cases list', '- [ ] Cases list')),
+        *text_message('msg_f2', 'I wrote the plan for your review.'),
+        result(1),
+        EXIT,
+    ],
     # A turn whose Claude Code session never answers (seen on a resume): Forge's first-event timeout fails the turn
     # visibly, frees the chat, and drops the session id so the next turn starts a fresh session.
     'resume_stall': [

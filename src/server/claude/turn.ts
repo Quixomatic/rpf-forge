@@ -9,7 +9,9 @@ import { lineStat } from '../agent/file-tools.ts';
 import { resolveInRoot } from '../agent/sandbox.ts';
 import { systemPrompt } from '../agent/prompt.ts';
 import { recordUsage } from '../usage.ts';
-import { CLAUDE_TOOLS, DISALLOWED_TOOLS, RPF_SERVER, WRITE_TOOLS, makeGate, uiTool } from './gate.ts';
+import { CLAUDE_TOOLS, DISALLOWED_TOOLS, RPF_SERVER, WRITE_TOOLS, claudePlanTools, makeGate, uiTool } from './gate.ts';
+import { PLAN_CAPTURED, checkPlanText, notePlanWrite, saveCapturedPlan } from '../plans.ts';
+import { problemsText } from '../../../../forge-core/src/plans.ts';
 import { LOCAL_CREATE_TOOLS, recordCreated, rpfEnv } from '../agent/mcp.ts';
 import { compileEffort } from './model-catalog.ts';
 import { expandSkillsForClaude, listSkills } from '../skills.ts';
@@ -32,8 +34,15 @@ import { contextTokens, outcomeOf, readRateLimit, turnCost, turnTokens, type Usa
  * - Claude Code's compaction (`compact_boundary`) becomes the chat's compaction divider; plan limits
  *   (`rate_limit_event`) the composer banner; the result's usage a usage row with the API-equivalent cost.
  *
+ * - Plan mode (the chat's interaction mode 'plan', the reference app's): the session runs with permission mode 'plan'
+ *   and ExitPlanMode; the gate captures the plan from ExitPlanMode, saves it to `.plans/<slug>.md` and denies the call
+ *   with the reference app's text, so Claude stops and waits. A mode change reopens the session (as a Safety change
+ *   does), so the next turn runs in the chat's mode again.
+ * - A write to a plan file (`.plans/*.md` with the marker) records the plan on the chat, and its check problems go
+ *   back to Claude as the PostToolUse hook's additional context (the BYOK write's result carries the same text).
+ *
  * Isolation: `settingSources: []` (no user, project or local Claude settings, no CLAUDE.md, no hooks or plugins from
- * the machine), `strictMcpConfig` (only Forge's rpf server), permission mode "default", never bypassed.
+ * the machine), `strictMcpConfig` (only Forge's rpf server), permission mode "default" (or "plan"), never bypassed.
  */
 
 /** The state of a turn that the gate and hooks write into. */
@@ -49,6 +58,8 @@ interface TurnState {
     declined: Set<string>;
     /** Questions answered (toolUseID → answer). */
     answers: Map<string, string>;
+    /** Plans captured from ExitPlanMode (toolUseID → the saved path); their denied results show as captured. */
+    captured: Map<string, string>;
     limit: UsageLimit | null;
 }
 
@@ -192,9 +203,11 @@ export function runClaudeTurn(
     /** Opens (or reuses) the chat's query session. */
     const sessionFor = async (): Promise<ChatSession> => {
         const safety = chat.safety || { remoteWrites: false, browserWrites: false };
-        // The tool list is fixed for a session (it is part of the cached prefix): a Safety change reopens the session,
-        // resuming the same conversation.
-        const safetyKey = `${safety.remoteWrites ? 1 : 0}${safety.browserWrites ? 1 : 0}`;
+        const planMode = chat.interactionMode === 'plan';
+        // The tool list and permission mode are fixed for a session (part of the cached prefix): a Safety or mode
+        // change reopens the session, resuming the same conversation (the reference app restores the mode from plan
+        // the same way, before the next turn).
+        const safetyKey = `${safety.remoteWrites ? 1 : 0}${safety.browserWrites ? 1 : 0}${planMode ? 'p' : 'b'}`;
         const open = provider.sessions.get(chat.id);
         if (open && open.safetyKey === safetyKey) return open;
         if (open) provider.closeSession(chat.id);
@@ -236,6 +249,7 @@ export function runClaudeTurn(
             mcpReadOnly: (name) => info.get(name)?.readOnly,
             mcpPinned: (name) => !!info.get(name)?.pinned,
             ask: (req) => askUser(cs, req),
+            planMode,
             remember: (prefix) => {
                 const c = ctx.store.chat(project.id, chat.id);
                 if (c && !(c.allowPrefixes || []).includes(prefix)) {
@@ -257,11 +271,11 @@ export function runClaudeTurn(
                 // Fixed for the session (part of Claude Code's cached prefix): no per-turn text goes in.
                 append: systemPrompt(project.path, facts, ctx.core.agentGuide(), { claude: true, orientation }),
             },
-            tools: CLAUDE_TOOLS,
+            tools: planMode ? claudePlanTools() : CLAUDE_TOOLS,
             settingSources: [],
             strictMcpConfig: true,
             mcpServers: mcp ? { [RPF_SERVER]: mcp } : {},
-            permissionMode: 'default',
+            permissionMode: planMode ? 'plan' : 'default',
             includePartialMessages: true,
             disallowedTools: [...DISALLOWED_TOOLS, ...hidden],
             thinking: { type: 'adaptive', display: 'summarized' } as any,
@@ -277,6 +291,7 @@ export function runClaudeTurn(
                 const turn = cs.turn as TurnState | null;
                 if (!turn) return { behavior: 'deny', message: 'Forge has no active turn for this tool request.' };
                 if (toolName === 'AskUserQuestion') return answerQuestion(cs, turn, input, opts.toolUseID, opts.signal);
+                if (toolName === 'ExitPlanMode') return capturePlan(turn, input, opts.toolUseID);
                 return gate(toolName, input, { toolUseID: opts.toolUseID });
             },
             hooks: {
@@ -358,14 +373,41 @@ export function runClaudeTurn(
                 b.text,
                 after
             );
-            (cs.turn as TurnState | null)?.edits.set(id, {
+            const edit: Record<string, unknown> = {
                 editId: rec.editId,
                 created: b.text === null,
                 ...lineStat(b.text, after ?? ''),
-            });
+            };
+            (cs.turn as TurnState | null)?.edits.set(id, edit);
             ctx.bus.emit({ type: 'files', projectId: project.id });
-            return {};
+            // A plan file: record it on the chat, and hand its check problems to Claude with the tool's result.
+            const plan = notePlanWrite(ctx, project.id, chat.id, turnId, b.rel, after);
+            if (!plan || after === null) return {};
+            const problems = await checkPlanText(ctx, project, chat.id, after).catch(() => []);
+            const errors = problems.filter((p) => p.severity === 'error').length;
+            edit.plan = { id: plan.id, errors, warnings: problems.length - errors };
+            return {
+                hookSpecificOutput: {
+                    hookEventName: 'PostToolUse',
+                    additionalContext: problemsText(b.rel, problems),
+                },
+            };
         };
+
+    /**
+     * ExitPlanMode in plan mode: the plan is saved to `.plans/<slug>.md` and recorded, its tool part shows as Forge's
+     * propose_plan, and the call is denied with the reference app's text so Claude stops and waits for the user.
+     */
+    const capturePlan = (turn: TurnState, input: Record<string, unknown>, toolUseID: string | undefined) => {
+        const markdown = typeof input.plan === 'string' ? input.plan.trim() : '';
+        const id = toolUseID || randomUUID();
+        if (markdown) {
+            ensureTool(turn, id, 'ExitPlanMode', input);
+            const saved = saveCapturedPlan(ctx, project, chat.id, turnId, markdown);
+            turn.captured.set(id, saved.path);
+        }
+        return { behavior: 'deny' as const, message: PLAN_CAPTURED };
+    };
 
     /** Writes a tool part for a tool use the stream hasn't shown yet. */
     const ensureTool = (turn: TurnState, id: string, sdkName: string, input: Record<string, unknown>) => {
@@ -439,6 +481,7 @@ export function runClaudeTurn(
                 edits: new Map(),
                 declined: new Set(),
                 answers: new Map(),
+                captured: new Map(),
                 limit: null,
             };
             cs.turn = turn;
@@ -567,6 +610,15 @@ export function runClaudeTurn(
                             // The agent browser may have moved: the Preview's "Open <route>" chip follows it.
                             if (t.name.startsWith('dev_'))
                                 ctx.bus.emit({ type: 'agent', projectId: project.id, running: true });
+                            const captured = turn.captured.get(block.tool_use_id);
+                            if (captured) {
+                                writer.write({
+                                    type: 'tool-output-available',
+                                    toolCallId: block.tool_use_id,
+                                    output: { path: captured, captured: true, message: PLAN_CAPTURED },
+                                });
+                                continue;
+                            }
                             if (turn.declined.has(block.tool_use_id)) {
                                 writer.write({ type: 'tool-output-denied', toolCallId: block.tool_use_id });
                                 continue;

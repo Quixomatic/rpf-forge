@@ -34,12 +34,14 @@ import {
     BracesIcon,
     TableIcon,
     MapPinIcon,
+    ListTodoIcon,
+    FileTextIcon,
     type LucideIcon,
 } from 'lucide-react';
 import { cn, clock } from '@/lib/utils';
 import { setUi } from '@/lib/ui-state';
 import { useMutation, useQuery } from '@tanstack/react-query';
-import { useTRPC } from '@/lib/trpc';
+import { useTRPC, type PlanRow } from '@/lib/trpc';
 import { MenuContent, MenuItem, MenuRoot, MenuTrigger } from '../ui/primitives';
 
 const DiffView = React.lazy(() => import('../diff-view'));
@@ -98,6 +100,52 @@ interface RowView {
     stat?: { added: number; removed: number };
 }
 
+/** One step of the agent's working list (the reference app's todo_list step). */
+export interface TodoStep {
+    text: string;
+    status: 'pending' | 'running' | 'completed';
+}
+
+/**
+ * The steps of a todo call: BYOK's `todo { todos: [{ text, status }] }` or Claude's TodoWrite
+ * `{ todos: [{ content, status: pending | in_progress | completed }] }` (the reference app's claudeTodoSteps).
+ * @param input the call's input
+ */
+export function todoSteps(input: any): TodoStep[] {
+    const list = Array.isArray(input?.todos) ? input.todos : [];
+    return list.flatMap((t: any) => {
+        const text = String(t?.text ?? t?.content ?? '').trim();
+        if (!text) return [];
+        const s = t?.status;
+        return [
+            {
+                text,
+                status:
+                    s === 'completed' ? 'completed' : s === 'running' || s === 'in_progress' ? 'running' : 'pending',
+            },
+        ];
+    });
+}
+
+/**
+ * The todo row's label, as the reference app words it (session-logic.ts): "Tasks 3/7 · current step", or
+ * "Tasks 7/7" when nothing is left.
+ * @param steps the list
+ */
+export function todoLabel(steps: TodoStep[]): string {
+    const done = steps.filter((s) => s.status === 'completed').length;
+    const current = steps.find((s) => s.status === 'running') ?? steps.find((s) => s.status === 'pending');
+    return current ? `Tasks ${done}/${steps.length} · ${current.text}` : `Tasks ${done}/${steps.length}`;
+}
+
+/** The plan check summary a plan-file write carries ("plan: 2 errors"). */
+function planMeta(o: any): string | undefined {
+    if (!o?.plan) return undefined;
+    const { errors = 0, warnings = 0 } = o.plan;
+    if (!errors && !warnings) return 'plan checks passed';
+    return `plan: ${errors ? `${errors} error${errors === 1 ? '' : 's'}` : `${warnings} warning${warnings === 1 ? '' : 's'}`}`;
+}
+
 /** How one tool call reads in the timeline. */
 export function describe(p: ToolPart): RowView {
     const i = p.input || {};
@@ -105,6 +153,19 @@ export function describe(p: ToolPart): RowView {
     const running = isLive(p);
     const path = (s: unknown) => <span className="font-mono text-[12.5px]">{String(s ?? '')}</span>;
     switch (toolName(p)) {
+        case 'todo':
+            return { icon: ListTodoIcon, label: todoLabel(todoSteps(i)) };
+        case 'propose_plan':
+            return {
+                icon: FileTextIcon,
+                label: (
+                    <>
+                        {running ? 'Proposing a plan' : 'Proposed a plan'}
+                        {o.path ? <> {path(o.path)}</> : null}
+                    </>
+                ),
+                meta: o.captured ? 'saved for review' : undefined,
+            };
         case 'read_file':
             return {
                 icon: EyeIcon,
@@ -146,6 +207,7 @@ export function describe(p: ToolPart): RowView {
                     </>
                 ),
                 stat: o.added !== undefined ? { added: o.added, removed: o.removed } : undefined,
+                meta: planMeta(o),
             };
         case 'edit_file':
             return {
@@ -156,7 +218,7 @@ export function describe(p: ToolPart): RowView {
                     </>
                 ),
                 stat: o.added !== undefined ? { added: o.added, removed: o.removed } : undefined,
-                meta: o.error,
+                meta: o.error || planMeta(o),
             };
         case 'rename_path':
             return {
@@ -470,6 +532,12 @@ export const ChatContext = React.createContext<{
     onRewind: (messageId: string) => void;
     /** Undo every edit of a turn (the turn's user message id). */
     onUndoTurn: (turnId: string) => void;
+    /** The chat's plans (cards under the turns that wrote them). */
+    plans?: PlanRow[];
+    /** Sends a build message from a plan card (Approve and build, Build phase N): here or in a new chat. */
+    onBuild?: (r: { chatId: string; text: string }) => void;
+    /** The chat is running (plan actions wait). */
+    busy?: boolean;
 }>({ projectId: '', chatId: '', onAnswer: () => {}, onRewind: () => {}, onUndoTurn: () => {} });
 
 /** Tools whose rows are file edits (diff stat, View diff, Undo). */
@@ -767,6 +835,33 @@ function Details({ part }: { part: ToolPart }) {
     );
 }
 
+/** A todo call's list under its row (the reference app's ✓ ◉ ○ list, V2ItemInspector.tsx). */
+function TodoList({ steps }: { steps: TodoStep[] }) {
+    return (
+        <ul
+            onClick={(e) => e.stopPropagation()}
+            className="ms-7 flex cursor-auto flex-col gap-0.5 py-1 text-sm select-text"
+        >
+            {steps.map((s, i) => (
+                <li
+                    key={i}
+                    className={cn(
+                        'flex min-w-0 items-baseline gap-2',
+                        s.status === 'completed'
+                            ? 'text-muted-foreground line-through decoration-muted-foreground/40'
+                            : 'text-secondary-label'
+                    )}
+                >
+                    <span aria-hidden className="w-3 shrink-0 text-center font-mono text-xs">
+                        {s.status === 'completed' ? '✓' : s.status === 'running' ? '◉' : '○'}
+                    </span>
+                    <span className="min-w-0">{s.text}</span>
+                </li>
+            ))}
+        </ul>
+    );
+}
+
 /** One tool call row (non-grouped), with its approval line when one is pending. */
 export function ToolRow({
     part,
@@ -846,7 +941,13 @@ export function ToolRow({
                 <Shots ids={part.output.screenshots} />
             )}
             {open && ed && !ed.isUndone && <EditDiff editId={ed.editId} />}
-            {open && toolName(part) !== 'shell' && !ed && <Details part={part} />}
+            {open && toolName(part) === 'todo' && <TodoList steps={todoSteps(part.input)} />}
+            {open && part.output?.plan?.report && (
+                <div className="ms-7 py-1 text-xs whitespace-pre-wrap text-muted-foreground select-text">
+                    {part.output.plan.report}
+                </div>
+            )}
+            {open && !['shell', 'todo', 'propose_plan'].includes(toolName(part)) && !ed && <Details part={part} />}
         </RowLine>
     );
 }

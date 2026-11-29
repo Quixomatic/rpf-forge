@@ -13,8 +13,45 @@ import type { LanguageModelV4, LanguageModelV4Prompt, LanguageModelV4StreamPart 
  * - `fail`: the model call fails (tests: the error reaches the turn's message);
  * - `delete <path> then fail`: ask to delete, and fail on the call after the answer (tests: an approval continuation
  *   that fails);
+ * - `write plan <slug>` / `write checked plan <slug>`: write `.plans/<slug>.md` (MOCK_PLAN, whose Data query was
+ *   never checked, or MOCK_PLAN_CLEAN), then report (tests: plan recognition, the checks in the write's result);
+ * - `revise plan <slug>`: change an item's text in that plan (a real change, not progress);
+ * - `propose plan <title>`: plan mode's propose_plan with a two-phase plan (tests: the capture);
+ * - `PLEASE IMPLEMENT PHASE <n> OF THIS PLAN (<path>):…`: tick phase n's items in the plan file (edit_file built
+ *   from the plan text in the message), then report the phase done (tests: auto-continue);
+ * - `keep todos`: one todo call with three steps (tests: the todo row);
+ * - `review comments?`: say how many review comments the message carried (tests: comments reach the model);
  * - anything else: list the project root, read a README if there is one, then summarize.
  */
+
+/** A plan whose Data query this chat never checked with data_query (one check error), patterns list-page / home-search. */
+export const MOCK_PLAN = `<!-- forge-plan -->
+# Replay portal
+
+## Summary
+A two-phase plan from the replay model.
+
+## Pages
+| Route | Purpose | Pattern | Primitives | Data |
+|---|---|---|---|---|
+| home | Landing | \`home-search\` | search | — |
+| cases | My cases | \`list-page\` | app/data-table | — |
+
+## Data
+| Table | Query | Roles |
+|---|---|---|
+| incident | \`active=true\` | itil |
+
+## Phases
+### Phase 1: Shell and home
+- [ ] P1.1 Layout
+- [ ] P1.2 Home page
+### Phase 2: Cases
+- [ ] P2.1 Cases list
+`;
+
+/** The same plan without the unchecked query: no errors once the patterns are known. */
+export const MOCK_PLAN_CLEAN = MOCK_PLAN.replace(/## Data[\s\S]*?(?=## Phases)/, '');
 
 /** Text of the last user message. */
 function lastUserText(prompt: LanguageModelV4Prompt): string {
@@ -83,6 +120,97 @@ export function nextStep(prompt: LanguageModelV4Prompt, toolNames: string[] = []
         const more = text.split('# More tools')[1] || '';
         const names = [...more.matchAll(/^- ([a-z_]+):/gm)].map((m) => m[1]!);
         return { text: 'Deferred: ' + names.sort().join(', ') };
+    }
+    const writePlan = /^write (checked )?plan (\S+)$/i.exec(user);
+    if (writePlan) {
+        if (done.length === 0)
+            return {
+                text: 'I wrote the plan for your review.',
+                calls: [
+                    {
+                        name: 'write_file',
+                        input: {
+                            path: `.plans/${writePlan[2]}.md`,
+                            content: writePlan[1] ? MOCK_PLAN_CLEAN : MOCK_PLAN,
+                        },
+                    },
+                ],
+            };
+        const plan = done[0]!.output?.plan;
+        return { text: plan ? `Plan checks: ${plan.errors} errors.` : 'The plan is written.' };
+    }
+    const revise = /^revise plan (\S+)$/i.exec(user);
+    if (revise) {
+        if (done.length === 0)
+            return {
+                calls: [
+                    {
+                        name: 'edit_file',
+                        input: {
+                            path: `.plans/${revise[1]}.md`,
+                            edits: [{ oldText: 'P2.1 Cases list', newText: 'P2.1 Cases list with filters' }],
+                        },
+                    },
+                ],
+            };
+        return { text: 'Revised the plan.' };
+    }
+    const propose = /^propose plan (.+)$/i.exec(user);
+    if (propose) {
+        return {
+            text: 'Here is the plan.',
+            calls: [
+                {
+                    name: 'propose_plan',
+                    input: {
+                        markdown: `# ${propose[1]}\n\n## Phases\n### Phase 1: First\n- [ ] P1.1 Do the first thing\n### Phase 2: Second\n- [ ] P2.1 Do the second thing\n`,
+                    },
+                },
+            ],
+        };
+    }
+    const implement = /^PLEASE IMPLEMENT PHASE (\S+) OF THIS PLAN \(([^)]+)\):/.exec(user);
+    if (implement) {
+        if (done.length === 0) {
+            // The plan arrives in the message: tick this phase's open items in the file.
+            const lines = user.split(/\r?\n/).filter((l) => new RegExp(`^- \\[ \\] P${implement[1]}\\.`).test(l));
+            if (!lines.length) return { text: `Phase ${implement[1]} has nothing open.` };
+            return {
+                calls: [
+                    {
+                        name: 'edit_file',
+                        input: {
+                            path: implement[2],
+                            edits: lines.map((l) => ({ oldText: l, newText: l.replace('- [ ]', '- [x]') })),
+                        },
+                    },
+                ],
+            };
+        }
+        return { text: `Phase ${implement[1]} is done.` };
+    }
+    if (/^keep todos$/i.test(user)) {
+        if (done.length === 0)
+            return {
+                calls: [
+                    {
+                        name: 'todo',
+                        input: {
+                            todos: [
+                                { text: 'Read the plan', status: 'completed' },
+                                { text: 'Build the layout', status: 'running' },
+                                { text: 'Tick the plan items', status: 'pending' },
+                            ],
+                        },
+                    },
+                ],
+            };
+        return { text: 'Working through the list.' };
+    }
+    if (/^review comments\?/i.test(user)) {
+        const n = (user.match(/<review_comment /g) || []).length;
+        const path = /filePath="([^"]+)"/.exec(user)?.[1] || '';
+        return { text: `I see ${n} review comment${n === 1 ? '' : 's'}${path ? ` on ${path}` : ''}.` };
     }
     const run = /^run (.+)$/i.exec(user);
     if (run) {

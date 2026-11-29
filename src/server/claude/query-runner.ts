@@ -152,9 +152,15 @@ export type OutboundFrame =
           type: 'permission.response';
           /**
            * `updatedInput`, when given, must equal the input Forge lets the tool run with, exactly (`$ROOT` stands for
-           * the project folder): the check that only tools taking `workspace` get it pinned.
+           * the project folder): the check that only tools taking `workspace` get it pinned. `message`, when given,
+           * must equal a denial's message exactly (plan mode's "captured" answer).
            */
-          result: { behavior: 'allow' | 'deny'; toolUseID?: string; updatedInput?: Record<string, unknown> };
+          result: {
+              behavior: 'allow' | 'deny';
+              toolUseID?: string;
+              updatedInput?: Record<string, unknown>;
+              message?: string;
+          };
       }
     | { type: 'query.interrupt' };
 
@@ -339,6 +345,11 @@ export function replayRunner(file: string, opts: { delayMs?: number } = {}): Que
                             if (next.frame.result.behavior !== r.behavior)
                                 throw new ReplayMismatch(
                                     `${where}: expected ${next.frame.result.behavior} for ${req.toolName}, Forge answered ${r.behavior}`
+                                );
+                            const wantMessage = next.frame.result.message;
+                            if (wantMessage !== undefined && (r as any).message !== wantMessage)
+                                throw new ReplayMismatch(
+                                    `${where}: ${req.toolName} was answered ${JSON.stringify((r as any).message)}, expected ${JSON.stringify(wantMessage)}`
                                 );
                             const want = next.frame.result.updatedInput;
                             if (want && r.behavior === 'allow') {

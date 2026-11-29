@@ -117,6 +117,12 @@ export interface ForgeCore {
     orientation?(dir: string): Promise<string>;
     /** rpf's bundled skills folder (the composer's `$` menu); undefined when this install has none. */
     skillsDir?(): string | undefined;
+    /**
+     * What the plan checks need beyond the file (forge-core plans-check planContext, the same as `rpf plan check`):
+     * the pattern ids find_pattern knows (null when the instance's patterns can't be read) and the reference ids in
+     * references/index.json. Never rejects for an unreachable instance.
+     */
+    planContext?(dir: string): Promise<{ patternIds: string[] | null; referenceIds: string[] }>;
 }
 
 /** The local extras the wizard offers (rpf init's "Also write"). */

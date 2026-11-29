@@ -5,6 +5,7 @@ import {
     CircleAlertIcon,
     CircleCheckIcon,
     CircleDashedIcon,
+    ListChecksIcon,
     MessageCircleQuestionIcon,
     PinIcon,
     PinOffIcon,
@@ -17,7 +18,7 @@ import { ActivityShimmerOverlay } from './ui/activity';
  * The sidebar's chat rows (the reference sidebar's thread row): the card variant (4.875rem: the project's monogram
  * and name with a status or relative-time slot, the title, and a meta line with the chat's model) and the folder
  * variant used inside a project group (the title with the status in the time slot). Statuses: Working, Approval,
- * Input, Failed, Done (a finished turn not opened yet). Read rows recede (normal weight, 75% foreground); unread,
+ * Input, Failed, Plan Ready (a draft plan the last turn wrote), Done (a finished turn not opened yet). Read rows recede (normal weight, 75% foreground); unread,
  * waiting and active rows stay medium.
  */
 
@@ -122,12 +123,14 @@ export interface CardChat {
     projectName?: string;
     modelName?: string;
     waiting?: 'approval' | 'input' | 'failed' | null;
+    /** A draft plan written by the newest turn, nothing waiting (server store.ts planReady). */
+    planReady?: boolean;
     finishedAt?: string | null;
     visitedAt?: string | null;
     pinned?: boolean;
 }
 
-type Status = 'working' | 'approval' | 'input' | 'failed' | 'done';
+type Status = 'working' | 'approval' | 'input' | 'failed' | 'plan' | 'done';
 
 /** Label, icon and tone per status (the reference sidebar's top status). */
 const STATUS: Record<Status, { label: string; icon: typeof CircleDashedIcon; tone: string }> = {
@@ -135,12 +138,15 @@ const STATUS: Record<Status, { label: string; icon: typeof CircleDashedIcon; ton
     approval: { label: 'Approval', icon: ShieldQuestionIcon, tone: 'text-warning-foreground' },
     input: { label: 'Input', icon: MessageCircleQuestionIcon, tone: 'text-indigo-600 dark:text-indigo-300' },
     failed: { label: 'Failed', icon: CircleAlertIcon, tone: 'text-destructive-foreground' },
+    // The reference app's violet "Plan Ready" (Sidebar.logic.ts).
+    plan: { label: 'Plan Ready', icon: ListChecksIcon, tone: 'text-violet-600 dark:text-violet-300/90' },
     done: { label: 'Done', icon: CircleCheckIcon, tone: 'text-success-foreground' },
 };
 
 /**
  * A chat's status and whether its row recedes, as the reference sidebar decides: a pending request wins, then a live
- * run, then a failure or a finished turn the user hasn't opened since (never-opened chats aren't "unread").
+ * run, then a failure, then a plan ready for review, then a finished turn the user hasn't opened since (never-opened
+ * chats aren't "unread").
  * @param c the chat summary
  * @param active whether it is the open chat
  */
@@ -152,11 +158,13 @@ export function chatStatus(c: CardChat, active: boolean): { status: Status | nul
     else if (c.waiting === 'input') status = 'input';
     else if (c.running) status = 'working';
     else if (c.waiting === 'failed' && !seen(c.updatedAt)) status = 'failed';
+    else if (c.planReady) status = 'plan';
     else if (unread) status = 'done';
     // Active rows and rows asking for the user never recede; working rows and read rows do.
     const recede =
         !active &&
         status !== 'input' &&
+        status !== 'plan' &&
         (status === 'working' || ((status === null || status === 'approval') && !unread));
     return { status, recede };
 }

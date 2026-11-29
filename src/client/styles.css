@@ -486,6 +486,24 @@
 .prose-forge ol {
     list-style: decimal;
 }
+/* GFM task lists (plan items): the checkbox replaces the bullet. */
+.prose-forge ul.contains-task-list {
+    list-style: none;
+    padding-left: 0.25rem;
+}
+.prose-forge li.task-list-item > input[type='checkbox'] {
+    margin: 0 0.4rem 0 0;
+    vertical-align: -0.1em;
+}
+/* The plan card shifts headings down three levels (the reference app's headingLevelOffset): keep h5 / h6 headings. */
+.prose-forge h5 {
+    font-size: 0.875rem;
+    font-weight: 600;
+}
+.prose-forge h6 {
+    font-size: 0.8125rem;
+    font-weight: 600;
+}
 .prose-forge li + li {
     margin-top: 0.25rem;
 }

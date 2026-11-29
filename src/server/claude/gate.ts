@@ -18,9 +18,9 @@ export const FORGE_SERVER = 'forge';
 
 /**
  * The Claude Code built-in tools a Forge turn offers (the SDK's `tools` list): files, ONE shell, todos, questions, and the
- * tool search that loads MCP tools. Everything else (web access, subagents, notebooks, background tasks, plan mode,
- * worktrees, schedules, skills) doesn't apply in Forge, so the model never sees it instead of being refused after the
- * call. Only the platform's shell is offered (PowerShell on Windows, Bash elsewhere): each definition is 1-2k tokens
+ * tool search that loads MCP tools. Everything else (web access, subagents, notebooks, background tasks, worktrees,
+ * schedules, skills) doesn't apply in Forge, so the model never sees it instead of being refused after the call;
+ * ExitPlanMode joins only in plan-mode sessions (claudePlanTools). Only the platform's shell is offered (PowerShell on Windows, Bash elsewhere): each definition is 1-2k tokens
  * of the fixed prefix on every request, and two shells invite the model to mix their syntax.
  * @param platform the OS (process.platform)
  * @returns the tool names
@@ -42,6 +42,15 @@ export function claudeTools(platform: NodeJS.Platform = process.platform): strin
 
 /** The tool list for this machine. */
 export const CLAUDE_TOOLS = claudeTools();
+
+/**
+ * The tool list of a plan-mode session: the same tools plus ExitPlanMode, the call that ends plan mode with the plan
+ * (Forge captures it and denies the call, as the reference app does).
+ * @param platform the OS (process.platform)
+ */
+export function claudePlanTools(platform: NodeJS.Platform = process.platform): string[] {
+    return [...claudeTools(platform), 'ExitPlanMode'];
+}
 
 /** Kept as a second fence in case a Claude Code version adds them to the list anyway (egress, subagents, notebooks). */
 export const DISALLOWED_TOOLS = ['WebFetch', 'WebSearch', 'Task', 'Agent', 'NotebookEdit', 'KillShell', 'BashOutput'];
@@ -83,7 +92,16 @@ export interface GateContext {
     }>;
     /** Called when the user chose "Always allow" for a command prefix. */
     remember(prefix: string): void;
+    /**
+     * Plan mode (the reference app's interaction mode 'plan'): read-only. Writes, commands outside the read-only list
+     * and every rpf tool that isn't a read are refused; Claude Code's own plan mode stops them first, this is the fence.
+     */
+    planMode?: boolean;
 }
+
+/** The refusal a write gets in plan mode. */
+export const PLAN_MODE_REFUSAL =
+    'Plan mode is read-only: investigate, then present the plan with ExitPlanMode. Building starts after the user approves it.';
 
 /** The path argument of a built-in file tool. */
 function pathArg(input: Record<string, unknown>): string | undefined {
@@ -104,6 +122,7 @@ export function makeGate(g: GateContext) {
         if (DISALLOWED_TOOLS.includes(toolName)) return deny(`${toolName} isn't available in Forge`);
         if (toolName === 'TodoWrite' || toolName === 'WaitForMcpServers') return allow(input);
 
+        if (g.planMode && WRITE_TOOLS.has(toolName)) return deny(PLAN_MODE_REFUSAL);
         if (READ_TOOLS.has(toolName) || WRITE_TOOLS.has(toolName)) {
             const p = pathArg(input);
             // Glob / Grep without a path search the working directory, which is the project.
@@ -134,6 +153,7 @@ export function makeGate(g: GateContext) {
                     'Pushes run from the push dialog: plan one with workspace_push { dryRun: true } and ask the user to review it'
                 );
             if (v.kind === 'read') return allow(input);
+            if (g.planMode) return deny(PLAN_MODE_REFUSAL);
             if (v.kind === 'command' && g.allowPrefixes.includes(commandPrefix(cmd))) return allow(input);
             const a = await g.ask({
                 toolUseID: opts.toolUseID,
@@ -153,6 +173,7 @@ export function makeGate(g: GateContext) {
             const ro = g.mcpReadOnly(name);
             const effect: McpEffect = classifyMcpTool(name, ro !== false);
             if (effect === 'never') return deny(`${name} isn't offered in Forge`);
+            if (g.planMode && effect !== 'read') return deny(PLAN_MODE_REFUSAL);
             // Only tools whose schema has `workspace` get it: the others reject unknown fields (additionalProperties).
             const pinned = g.mcpPinned(name) ? { ...input, workspace: g.root } : input;
             if (effect === 'push') {
@@ -235,6 +256,9 @@ export function uiTool(
             return { name: 'shell', input: { command: input.command, timeout: input.timeout } };
         case 'TodoWrite':
             return { name: 'todo', input };
+        case 'ExitPlanMode':
+            // Plan mode's capture point shows as Forge's propose_plan (the BYOK tool of the same role).
+            return { name: 'propose_plan', input: { markdown: typeof input.plan === 'string' ? input.plan : '' } };
     }
     if (name.startsWith(`mcp__${RPF_SERVER}__`)) {
         const { workspace: _w, ...rest } = input;

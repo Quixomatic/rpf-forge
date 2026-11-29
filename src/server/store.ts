@@ -66,6 +66,44 @@ export interface ChatContextState {
     tools?: string[];
 }
 
+/**
+ * A plan file one of the chat's turns wrote (.plans/forge-portal-builder.md §6.2): one record per file. Title, phases,
+ * the checklist and the checks are read from the file when shown (server/plans.ts), so the file stays the truth.
+ */
+export interface PlanRecord {
+    /** Stable per chat and path. */
+    id: string;
+    /** Project-relative, forward slashes (`.plans/hr-portal.md`). */
+    path: string;
+    /** The reference app's plan statuses plus Forge's approval: draft → approved → implementing → completed. */
+    status: 'draft' | 'approved' | 'implementing' | 'completed' | 'superseded';
+    /** 'file': written with the file tools (the default flow); 'plan-mode': captured in plan mode and saved by Forge. */
+    source: 'file' | 'plan-mode';
+    createdAt: string;
+    updatedAt: string;
+    /** The turns (user message ids) that wrote it, oldest first: the card sits under the newest. */
+    turns: string[];
+    /** Writes after the first ("Revised 3×"). */
+    revisions: number;
+    /** sha256 of the approved file (forge-core planHash). */
+    approvedHash?: string;
+    /** The approved text, to tell progress (ticked boxes, notes) from real changes. */
+    approvedContent?: string;
+    approvedAt?: string;
+    /** "Approve anyway": the errors the user approved over. */
+    approvedAnyway?: { severity: string; code: string; section: string; line: number; message: string }[];
+    /** The phase being built (its id as written, "1"). */
+    phase?: string;
+    /** "Pause after each phase": auto-continue off. */
+    pauseAfterPhase?: boolean;
+    /** Why the build stopped at its last phase boundary (shown on the card until it goes on). */
+    stopped?: string;
+    /** "Approve and build in a new chat": the chat the build moved to. */
+    handedTo?: string;
+    /** The plan that replaced this one. */
+    supersededBy?: string;
+}
+
 export interface ChatRecord {
     format: 1;
     id: string;
@@ -88,6 +126,13 @@ export interface ChatRecord {
     visitedAt?: string;
     /** Pinned chats sort first in the sidebar. */
     pinned?: boolean;
+    /**
+     * The reference app's interaction mode (absent = 'build'): 'plan' investigates read-only and ends in a proposed
+     * plan (Claude's permission mode 'plan', BYOK's read-only tool set and propose_plan). Effective from the next turn.
+     */
+    interactionMode?: 'build' | 'plan';
+    /** Plan files this chat's turns wrote (one record per file). */
+    plans?: PlanRecord[];
     messages: ForgeUIMessage[];
 }
 
@@ -110,6 +155,12 @@ export interface ChatSummary {
     finishedAt: string | null;
     visitedAt: string | null;
     pinned: boolean;
+    /**
+     * The reference app's "Plan Ready" (Sidebar.logic.ts): a draft plan the newest turn wrote and nothing waiting on
+     * the user. Forge counts it in either mode (the reference app only in plan mode), since its default plan flow
+     * runs in Build mode.
+     */
+    planReady: boolean;
 }
 
 /**
@@ -128,6 +179,17 @@ export function chatWaitState(c: ChatRecord): { waiting: ChatWaitState; finished
         return { waiting: 'input', finishedAt };
     if (meta.error) return { waiting: 'failed', finishedAt };
     return { waiting: null, finishedAt };
+}
+
+/**
+ * Whether a chat shows "Plan Ready": a draft plan written by its newest turn, and no approval, question or failure
+ * waiting (the running state is the caller's: a live run shows Working first).
+ * @param c the stored chat
+ */
+export function planReady(c: ChatRecord): boolean {
+    if (!c.plans?.length || chatWaitState(c).waiting) return false;
+    const turn = [...c.messages].reverse().find((m) => m.role === 'user')?.id;
+    return !!turn && c.plans.some((p) => p.status === 'draft' && p.turns[p.turns.length - 1] === turn);
 }
 
 export interface ProjectEntry {
@@ -241,6 +303,7 @@ export class Store {
                         ...chatWaitState(c),
                         visitedAt: c.visitedAt || null,
                         pinned: !!c.pinned,
+                        planReady: planReady(c),
                     };
                 } catch {
                     return null;

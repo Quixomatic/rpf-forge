@@ -522,6 +522,100 @@ try {
     ok('result error: sign-in message', /claude auth login/.test(e2?.errorText || ''), e2?.errorText);
     await waitIdle(c.id);
 
+    // Plans (.plans/forge-portal-builder.md §6.3, B4). plan_mode: the chat in Plan mode opens the query with
+    // permissionMode 'plan' and ExitPlanMode (the transcript checks both); a command outside the read list is refused;
+    // ExitPlanMode's plan is saved to .plans/ and the call denied with the reference app's text (checked exactly).
+    {
+        use('plan_mode');
+        const pc = await trpc('chats.create', { projectId: pid }, true);
+        await trpc('chats.setModel', { projectId: pid, chatId: pc.id, model: sel }, true);
+        await trpc('chats.setInteractionMode', { projectId: pid, chatId: pc.id, mode: 'plan' }, true);
+        const pr = await send(pid, pc.id, 'Plan an HR portal');
+        ok(
+            'plan mode: no replay mismatch (permissionMode plan, ExitPlanMode offered, denial texts exact)',
+            !pr.chunks.some((x) => x.type === 'error'),
+            JSON.stringify(pr.chunks.filter((x) => x.type === 'error'))
+        );
+        const proposed = pr.chunks.find((x) => x.type === 'tool-input-available' && x.toolName === 'propose_plan');
+        ok(
+            'plan mode: ExitPlanMode shows as propose_plan',
+            /# HR employee portal/.test(proposed?.input?.markdown || '')
+        );
+        const captured = pr.chunks.find(
+            (x) => x.type === 'tool-output-available' && x.toolCallId === 'toolu_exit1' && x.output?.captured
+        );
+        ok('plan mode: the denied call shows as captured', captured?.output?.path === '.plans/hr-employee-portal.md');
+        const planFile = join(PROJ, '.plans', 'hr-employee-portal.md');
+        ok(
+            'plan mode: saved to .plans/<slug>.md with the marker',
+            readFileSync(planFile, 'utf8').startsWith('<!-- forge-plan -->\n# HR employee portal')
+        );
+        ok(
+            'plan mode: the refused command shows as failed',
+            pr.chunks.some((x) => x.type === 'tool-output-error' && /Plan mode is read-only/.test(x.errorText))
+        );
+        await waitIdle(pc.id);
+        const plans = await trpc('plans.list', { projectId: pid, chatId: pc.id });
+        ok(
+            'plan mode: one plan-mode draft',
+            plans.length === 1 && plans[0].source === 'plan-mode' && plans[0].status === 'draft',
+            plans
+        );
+        const listed = (await trpc('chats.list', { projectId: pid })).find((x: any) => x.id === pc.id);
+        ok('plan mode: Plan Ready', listed?.planReady === true);
+
+        // Approve and build: the build message, the chat back in Build mode; the session reopens with permissionMode
+        // 'default' (plan_build's query.open) and the prompt is exactly the prefix + path + phase + plan.
+        const approved = await trpc('plans.approve', { projectId: pid, chatId: pc.id, planId: plans[0].id }, true);
+        ok(
+            'approve: the reference app prefix with the path and phase 1',
+            approved.text.startsWith('PLEASE IMPLEMENT PHASE 1 OF THIS PLAN (.plans/hr-employee-portal.md):\n')
+        );
+        use('plan_build');
+        const br = await send(pid, pc.id, approved.text);
+        ok(
+            'build: the session reopened in default mode and the prompt matched (no replay mismatch)',
+            !br.chunks.some((x) => x.type === 'error'),
+            JSON.stringify(br.chunks.filter((x) => x.type === 'error'))
+        );
+        const todo = br.chunks.find((x) => x.type === 'tool-input-available' && x.toolName === 'todo');
+        ok('build: TodoWrite becomes a todo row', todo?.input?.todos?.[0]?.content === 'Build the layout');
+        await waitIdle(pc.id);
+        ok('build: P1.1 ticked in the file', /- \[x\] P1\.1/.test(readFileSync(planFile, 'utf8')));
+        const after = (await trpc('plans.list', { projectId: pid, chatId: pc.id }))[0];
+        ok(
+            'build: the tick is not a change since approval',
+            after.changedSinceApproval === false && after.status === 'implementing'
+        );
+        const next = await trpc('plans.next', { projectId: pid, chatId: pc.id }, true);
+        ok(
+            'build: auto-continue goes on to phase 2',
+            next.action === 'continue' && /PHASE 2 OF THIS PLAN/.test(next.text),
+            next
+        );
+    }
+
+    // plan_file: the default flow. A plan file written with Write in Build mode is recorded, and its checks travel
+    // with the write's output (an item without an id is an error).
+    {
+        use('plan_file');
+        const fc = await trpc('chats.create', { projectId: pid }, true);
+        await trpc('chats.setModel', { projectId: pid, chatId: fc.id, model: sel }, true);
+        const fr = await send(pid, fc.id, 'Write a plan for the HR portal');
+        const w = fr.chunks.find((x) => x.type === 'tool-output-available' && x.output?.path === '.plans/file-plan.md');
+        ok('plan file: the write carries the plan checks', w?.output?.plan?.errors === 1, w?.output);
+        await waitIdle(fc.id);
+        const fp = await trpc('plans.list', { projectId: pid, chatId: fc.id });
+        ok('plan file: recorded as a file draft', fp[0]?.source === 'file' && fp[0].title === 'File plan');
+        let blocked = '';
+        try {
+            await trpc('plans.approve', { projectId: pid, chatId: fc.id, planId: fp[0].id }, true);
+        } catch (e) {
+            blocked = (e as Error).message;
+        }
+        ok('plan file: Approve blocked by the error', /block Approve/.test(blocked), blocked);
+    }
+
     // A prompt that differs from the transcript fails the replay (Forge's side is checked too).
     use('simple');
     c = await trpc('chats.create', { projectId: pid }, true);

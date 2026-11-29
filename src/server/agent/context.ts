@@ -491,6 +491,9 @@ export const CORE_TOOLS = new Set([
     'ask',
     'read_output',
     'load_tools',
+    // plans: the working list, and plan mode's capture point (present only in plan mode)
+    'todo',
+    'propose_plan',
     // rpf: docs and the catalog (search_catalog replaced list_components, which stays loadable)
     'search_docs',
     'read_doc',

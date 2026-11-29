@@ -3,6 +3,7 @@ import { useQuery } from '@tanstack/react-query';
 import {
     BarChart3Icon,
     BotIcon,
+    ListChecksIcon,
     FolderIcon,
     Minimize2Icon,
     PackageIcon,
@@ -24,7 +25,7 @@ import { Tip } from '../ui/primitives';
  */
 
 /** Forge's built-in slash commands (the reference app's set, mapped to what Forge does). */
-export type ForgeCommand = 'model' | 'clear' | 'compact' | 'push' | 'usage';
+export type ForgeCommand = 'model' | 'plan' | 'clear' | 'compact' | 'push' | 'usage';
 
 export interface SkillItem {
     name: string;
@@ -42,6 +43,8 @@ export type MenuItem =
 /** The commands Forge offers, with the reference app's wording where the command is the same. */
 const COMMANDS: { command: ForgeCommand; description: string; startOnly?: boolean }[] = [
     { command: 'model', description: 'Switch response model for this chat' },
+    // The reference app's Build / Plan interaction mode (.plans/forge-portal-builder.md §6.3), toggled.
+    { command: 'plan', description: 'Toggle plan mode: investigate read-only, then propose a plan', startOnly: true },
     { command: 'clear', description: 'Start a new chat; this one stays in the sidebar', startOnly: true },
     { command: 'compact', description: 'Compact the history now; the newest four turns stay', startOnly: true },
     { command: 'push', description: 'Plan a push: dry run, then review', startOnly: true },
@@ -49,7 +52,17 @@ const COMMANDS: { command: ForgeCommand; description: string; startOnly?: boolea
 ];
 
 /** Claude Code commands the menu leaves out: Forge does these itself (or they need Claude Code's own terminal UI). */
-const HIDDEN_CLAUDE_COMMANDS = new Set(['clear', 'compact', 'model', 'login', 'logout', 'exit', 'quit', 'config']);
+const HIDDEN_CLAUDE_COMMANDS = new Set([
+    'clear',
+    'compact',
+    'model',
+    'plan',
+    'login',
+    'logout',
+    'exit',
+    'quit',
+    'config',
+]);
 
 /** The path search's result cap (the reference app's composer limit). */
 const PATH_LIMIT = 80;
@@ -215,6 +228,7 @@ export function useComposerMenuItems(o: {
 
 const COMMAND_ICONS: Record<ForgeCommand, LucideIcon> = {
     model: BotIcon,
+    plan: ListChecksIcon,
     clear: SquarePenIcon,
     compact: Minimize2Icon,
     push: UploadIcon,
