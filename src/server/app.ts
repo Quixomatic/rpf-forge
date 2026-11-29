@@ -10,6 +10,7 @@ import { readBlob } from './agent/mcp.ts';
 import { resolveInRoot } from './agent/sandbox.ts';
 import { AttachmentError, readAttachment, saveAttachment } from './attachments.ts';
 import { getRef, REF_IMAGE_TYPES, resolveInRef } from '../../../forge-core/src/refs/refs.ts';
+import { evidenceFile } from '../../../forge-core/src/compare/evidence.ts';
 
 /**
  * The Hono app (design §1b): the guard, the enter link, the AI SDK chat endpoint, tRPC, and the prebuilt client.
@@ -169,6 +170,20 @@ export function createApp(ctx: ForgeContext, keys: Keys, appDir: string, port: (
         return c.body(new Uint8Array(readFileSync(abs)), 200, {
             'Content-Type': type,
             'Cache-Control': 'no-store',
+            'Content-Security-Policy': "default-src 'none'; sandbox",
+        });
+    });
+
+    // A saved comparison's or kept screenshot's image (the Compare tab, the Build plan tab's thumbnails), by evidence id.
+    app.get('/api/compare/:projectId/:id/:file', (c) => {
+        const project = ctx.store.project(c.req.param('projectId'));
+        if (!project || project.missing) return c.text('not found', 404);
+        const buf = evidenceFile(project.path, c.req.param('id'), c.req.param('file'));
+        if (!buf) return c.text('not found', 404);
+        return c.body(new Uint8Array(buf), 200, {
+            'Content-Type': 'image/png',
+            // A result's images never change (a new comparison gets a new id).
+            'Cache-Control': 'private, max-age=31536000, immutable',
             'Content-Security-Policy': "default-src 'none'; sandbox",
         });
     });

@@ -6,7 +6,7 @@
 export type FoldBlock =
     | { kind: 'text' | 'reasoning' }
     | { kind: 'tool'; part: { type: string; state?: string; output?: any } }
-    | { kind: 'group'; parts: { type: string; state?: string; output?: any }[] };
+    | { kind: 'group' | 'subagents'; parts: { type: string; state?: string; output?: any }[] };
 
 const name = (p: { type: string }) => p.type.replace(/^tool-/, '');
 /** The same failure test as the work rows' (an error, an error result, a non-zero exit). */

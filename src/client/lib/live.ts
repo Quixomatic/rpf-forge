@@ -31,11 +31,20 @@ export function useLiveEvents(): void {
                         qc.invalidateQueries({ queryKey: trpc.usage.report.pathKey() });
                         // Plan records (status, turns, the build's stop reason) live on the chat.
                         qc.invalidateQueries({ queryKey: trpc.plans.list.pathKey() });
+                        qc.invalidateQueries({ queryKey: trpc.chats.childApprovals.pathKey() });
                         break;
                     case 'dev':
                         qc.invalidateQueries({ queryKey: trpc.dev.status.queryKey({ projectId: e.projectId }) });
                         qc.invalidateQueries({ queryKey: trpc.projects.info.queryKey({ id: e.projectId }) });
                         qc.invalidateQueries({ queryKey: trpc.projects.list.queryKey() });
+                        break;
+                    case 'subagent':
+                        // A sub-agent's record changed: the parent's rows, its children's approvals, the side pane.
+                        qc.invalidateQueries({ queryKey: trpc.chats.get.pathKey() });
+                        qc.invalidateQueries({ queryKey: trpc.chats.childApprovals.pathKey() });
+                        qc.invalidateQueries({ queryKey: trpc.chats.list.queryKey({ projectId: e.projectId }) });
+                        qc.invalidateQueries({ queryKey: trpc.chats.usage.pathKey() });
+                        qc.invalidateQueries({ queryKey: trpc.plans.list.pathKey() });
                         break;
                     case 'browserWrite':
                         qc.invalidateQueries({ queryKey: trpc.agent.writes.queryKey({ chatId: e.chatId }) });
@@ -54,9 +63,13 @@ export function useLiveEvents(): void {
                         qc.invalidateQueries({ queryKey: trpc.projects.info.queryKey({ id: e.projectId }) });
                         // A plan card renders its file's current content (and its checks): any edit refreshes it.
                         qc.invalidateQueries({ queryKey: trpc.plans.list.pathKey() });
+                        // The reuse report reads the workspace's component files and portal.mjs.
+                        qc.invalidateQueries({ queryKey: trpc.compare.reuse.pathKey() });
                         break;
                     case 'refs':
                         qc.invalidateQueries({ queryKey: trpc.refs.list.queryKey({ projectId: e.projectId }) });
+                        // Comparisons are saved with the references' events (ref_compare, the Compare tab).
+                        qc.invalidateQueries({ queryKey: trpc.compare.list.pathKey() });
                         break;
                     case 'push':
                         qc.invalidateQueries({ queryKey: trpc.push.state.queryKey({ projectId: e.projectId }) });

@@ -1,5 +1,6 @@
 import { EventEmitter } from 'node:events';
 import type { UpdaterState } from './core.ts';
+import type { SubagentRecord } from './store.ts';
 
 /**
  * The live event bus behind the one tRPC SSE subscription (design §1b): run state, approvals, chat list changes,
@@ -25,6 +26,8 @@ export type ForgeEvent =
     | { type: 'refs'; projectId: string }
     | { type: 'push'; projectId: string; state: 'planned' | 'pushing' | 'done' }
     | { type: 'agent'; projectId: string; running: boolean; headless?: boolean }
+    /** A sub-agent's status record changed (the reference app's subagent.updated): `chatId` is the parent. */
+    | { type: 'subagent'; projectId: string; chatId: string; subagent: SubagentRecord }
     | {
           type: 'browserWrite';
           projectId: string;

@@ -3,13 +3,16 @@ import { useParams } from '@tanstack/react-router';
 import {
     CheckIcon,
     CircleIcon,
+    GitCompareArrowsIcon,
+    RecycleIcon,
     ListChecksIcon,
     MessageSquareTextIcon,
     PencilIcon,
     TriangleAlertIcon,
 } from 'lucide-react';
 import { useTRPC, type PlanRow } from '@/lib/trpc';
-import { openFileTab } from '@/lib/ui-state';
+import { openCompare, openFileTab, openSubagentTab } from '@/lib/ui-state';
+import { STATUS_VISUALS, useSubagents } from './chat/subagents';
 import { cn } from '@/lib/utils';
 import { Button } from './ui/button';
 import { Badge, Tip } from './ui/primitives';
@@ -20,7 +23,8 @@ import { Empty } from './empty';
  * multi-phase build stands, pinned while the chat (or, outside a chat, the project) has plans. The active plan's
  * phases and items as the file ticks them, the parity checklist, the checks' problems and "Pause after each phase";
  * older and superseded plans below. The reference app has only its historical todo rows; this tab is Forge's addition
- * for builds that span many turns. B6 adds parity results and evidence, B7 sub-agent owners.
+ * for builds that span many turns. The parity checklist shows each item's status (plan_check's `> check:` lines),
+ * its evidence thumbnail and a Compare action (§9.4); the reuse report (§3.7) sits at the end. B7 adds owners.
  */
 
 /** The plans the tab shows: the open chat's, else the project's. */
@@ -182,9 +186,12 @@ export function BuildPlanTab({ projectId }: { projectId: string }) {
                                                         {it.text.replace(/\s*\(owner:[^)]*\)\s*$/i, '')}
                                                     </span>
                                                     {it.owner && (
-                                                        <span className="ms-auto shrink-0 rounded-sm bg-foreground/6 px-1 text-2xs text-muted-foreground">
-                                                            {it.owner}
-                                                        </span>
+                                                        <OwnerBadge
+                                                            projectId={projectId}
+                                                            chatId={plan.chatId}
+                                                            owner={it.owner}
+                                                            itemId={it.id}
+                                                        />
                                                     )}
                                                 </li>
                                             ))}
@@ -197,30 +204,9 @@ export function BuildPlanTab({ projectId }: { projectId: string }) {
                 </section>
             )}
 
-            {plan.parity.length > 0 && (
-                <section className="mt-4">
-                    <h4 className="mb-1.5 text-xs font-medium text-muted-foreground">Parity checklist</h4>
-                    <ul className="flex flex-col gap-0.5">
-                        {plan.parity.map((p, i) => (
-                            <li key={`${p.id}-${i}`} className="flex min-w-0 items-baseline gap-2 text-[13px]">
-                                <span
-                                    aria-hidden
-                                    className={cn(
-                                        'w-3 shrink-0 text-center font-mono text-xs',
-                                        p.done ? 'text-success-foreground' : 'text-icon-muted'
-                                    )}
-                                >
-                                    {p.done ? '✓' : '○'}
-                                </span>
-                                <span className="shrink-0 font-mono text-xs text-muted-foreground">{p.id}</span>
-                                <span className="min-w-0 text-secondary-label">
-                                    {p.text.replace(/^[A-Za-z]{1,3}\d+(\.\d+)*\s*/, '')}
-                                </span>
-                            </li>
-                        ))}
-                    </ul>
-                </section>
-            )}
+            {plan.parity.length > 0 && <ParitySection projectId={projectId} plan={plan} />}
+
+            <ReuseSection projectId={projectId} />
 
             {plan.problems.length > 0 && plan.status !== 'superseded' && (
                 <section className="mt-4">
@@ -290,5 +276,255 @@ function PhaseMark({ done, current }: { done: boolean; current: boolean }) {
             aria-hidden
             className={cn('size-4 shrink-0', current ? 'fill-primary/20 text-primary' : 'text-icon-muted')}
         />
+    );
+}
+
+/** A parity item's status mark and its color. */
+const PARITY_MARK: Record<string, { mark: string; tone: string; label: string }> = {
+    pass: { mark: '✓', tone: 'text-success-foreground', label: 'Passed' },
+    fail: { mark: '✕', tone: 'text-destructive-foreground', label: 'Failed' },
+    'n/a': { mark: '–', tone: 'text-muted-foreground', label: 'Not applicable' },
+    open: { mark: '○', tone: 'text-icon-muted', label: 'Not checked yet' },
+    unverified: {
+        mark: '!',
+        tone: 'text-warning-foreground',
+        label: 'Ticked without evidence (a look item needs a comparison)',
+    },
+};
+
+/** An evidence id's thumbnail: a comparison's composite, a kept screenshot's shot ('' for a path or nothing). */
+function evidenceThumb(projectId: string, evidence?: string): string {
+    if (!evidence) return '';
+    const file = evidence.startsWith('cmp-') ? 'composite.png' : evidence.startsWith('shot-') ? 'live.png' : '';
+    return file ? `/api/compare/${encodeURIComponent(projectId)}/${encodeURIComponent(evidence)}/${file}` : '';
+}
+
+/**
+ * The parity checklist (§9.4): each item with its status (from plan_check's `> check:` line), the reference and width
+ * it is compared at, the phase it gates, the evidence thumbnail and the note; Compare opens the item in the Compare
+ * tab, where it can be marked passed or failed.
+ */
+function ParitySection({ projectId, plan }: { projectId: string; plan: PlanRow }) {
+    const passed = plan.parity.filter((p) => p.status === 'pass' || p.status === 'n/a').length;
+    return (
+        <section className="mt-4">
+            <h4 className="mb-1.5 flex items-center gap-2 text-xs font-medium text-muted-foreground">
+                Parity checklist
+                <span className="font-normal tabular-nums">
+                    {passed}/{plan.parity.length}
+                </span>
+            </h4>
+            <ul className="flex flex-col gap-1">
+                {plan.parity.map((p, i) => {
+                    const m = PARITY_MARK[p.status] || PARITY_MARK.open!;
+                    const thumb = evidenceThumb(projectId, p.check?.evidence);
+                    const text = p.text
+                        .replace(/^[A-Za-z]{1,3}\d+(\.\d+)*\s*/, '')
+                        .replace(/\[\s*ref\s*:[^\]]*\]\s*/i, '')
+                        .replace(/\(\s*phase[^)]*\)\s*/i, '')
+                        .replace(/^(look|behaviou?r|content)\s*:\s*/i, '');
+                    return (
+                        <li key={`${p.id}-${i}`} className="group/parity flex min-w-0 items-start gap-2 text-[13px]">
+                            <Tip label={m.label}>
+                                <span
+                                    aria-label={m.label}
+                                    className={cn('mt-px w-3 shrink-0 text-center font-mono text-xs', m.tone)}
+                                >
+                                    {m.mark}
+                                </span>
+                            </Tip>
+                            <span className="mt-px shrink-0 font-mono text-xs text-muted-foreground">{p.id}</span>
+                            <span className="min-w-0 flex-1">
+                                <span
+                                    className={cn(
+                                        p.status === 'pass' ? 'text-muted-foreground' : 'text-secondary-label'
+                                    )}
+                                >
+                                    {text}
+                                </span>
+                                <span className="mt-0.5 flex min-w-0 flex-wrap items-center gap-1 text-2xs text-muted-foreground">
+                                    {p.ref && (
+                                        <span className="rounded-sm bg-foreground/6 px-1">
+                                            {p.ref}
+                                            {p.width ? ` @${p.width}` : ''}
+                                            {p.mode === 'dark' ? ' dark' : ''}
+                                            {p.route ? ` ${p.route}` : ''}
+                                        </span>
+                                    )}
+                                    {p.kind !== 'look' && (
+                                        <span className="rounded-sm bg-foreground/6 px-1">{p.kind}</span>
+                                    )}
+                                    {p.phase && (
+                                        <span className="rounded-sm bg-foreground/6 px-1">phase {p.phase}</span>
+                                    )}
+                                    {p.check?.note && <span className="min-w-0 truncate">{p.check.note}</span>}
+                                </span>
+                            </span>
+                            {thumb && (
+                                <button
+                                    type="button"
+                                    title={`Evidence ${p.check?.evidence}`}
+                                    onClick={() =>
+                                        openCompare({
+                                            ref: p.ref,
+                                            resultId: p.check?.evidence,
+                                            plan: plan.path,
+                                            item: p.id,
+                                        })
+                                    }
+                                    className="shrink-0 cursor-pointer overflow-hidden rounded-sm border border-border/70 hover:border-border"
+                                >
+                                    <img
+                                        src={thumb}
+                                        alt=""
+                                        loading="lazy"
+                                        className="h-8 w-12 object-cover object-top"
+                                    />
+                                </button>
+                            )}
+                            {p.ref && (
+                                <Tip label="Open in Compare">
+                                    <Button
+                                        size="icon-xs"
+                                        variant="ghost-muted"
+                                        aria-label={`Compare ${p.id}`}
+                                        className="shrink-0"
+                                        onClick={() =>
+                                            openCompare({
+                                                ref: p.ref,
+                                                route: p.route.replace(/^\//, ''),
+                                                width: p.width || undefined,
+                                                mode: p.mode,
+                                                plan: plan.path,
+                                                item: p.id,
+                                            })
+                                        }
+                                    >
+                                        <GitCompareArrowsIcon />
+                                    </Button>
+                                </Tip>
+                            )}
+                        </li>
+                    );
+                })}
+            </ul>
+        </section>
+    );
+}
+
+/**
+ * The reuse report (§3.7): placements on new and changed pages split into existing components and components made
+ * here, new components and lines, host-kit imports and hand-rolled equivalents (each opens its file at the line).
+ */
+function ReuseSection({ projectId }: { projectId: string }) {
+    const trpc = useTRPC();
+    const q = useQuery(trpc.compare.reuse.queryOptions({ projectId }));
+    const r: any = q.data;
+    if (!r || (!r.pages.length && !r.components.created.length && !r.lines.written)) return null;
+    return (
+        <section className="mt-4">
+            <h4 className="mb-1.5 flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
+                <RecycleIcon className="size-3.5" /> Reuse
+                <span className="font-normal tabular-nums">
+                    · {r.placements.reusePercent}% of placements reuse existing components
+                </span>
+            </h4>
+            <div className="mb-1.5 h-1 w-full overflow-hidden rounded-full bg-foreground/8" aria-hidden>
+                <div className="h-full rounded-full bg-success" style={{ width: `${r.placements.reusePercent}%` }} />
+            </div>
+            <ul className="flex flex-col gap-0.5 text-xs text-secondary-label">
+                {r.summary.map((line: string, i: number) => (
+                    <li key={i}>{line}</li>
+                ))}
+            </ul>
+            {r.placements.byComponent.length > 0 && (
+                <div className="mt-1.5 flex flex-wrap gap-1">
+                    {r.placements.byComponent.slice(0, 16).map((b: any) => (
+                        <span
+                            key={b.component}
+                            className={cn(
+                                'rounded-sm px-1 font-mono text-2xs',
+                                b.created
+                                    ? 'bg-warning/16 text-warning-foreground'
+                                    : 'bg-foreground/6 text-muted-foreground'
+                            )}
+                            title={b.created ? 'Created in this project' : 'An existing component'}
+                        >
+                            {b.component}
+                            {b.count > 1 ? ` ×${b.count}` : ''}
+                        </span>
+                    ))}
+                </div>
+            )}
+            {r.handRolled.length > 0 && (
+                <ul className="mt-2 flex flex-col gap-0.5 text-xs">
+                    {r.handRolled.slice(0, 12).map((h: any, i: number) => (
+                        <li key={i} className="flex min-w-0 items-baseline gap-1.5 text-muted-foreground">
+                            <button
+                                type="button"
+                                className="shrink-0 font-mono text-2xs text-foreground/80 hover:underline"
+                                onClick={() => openFileTab(h.file, h.line)}
+                            >
+                                {h.file.split('/').slice(-2).join('/')}:{h.line}
+                            </button>
+                            <span className="min-w-0 truncate">
+                                {h.found} → {h.use}
+                            </span>
+                        </li>
+                    ))}
+                </ul>
+            )}
+        </section>
+    );
+}
+
+/**
+ * A phase item's owner (.plans/forge-portal-builder.md §8.4): the name as the plan writes it and, when one of the
+ * chat's sub-agents does that work, its live status dot; a click opens the sub-agent. The match is the sub-agent's
+ * title or brief naming the owner or the item id.
+ * @param props.projectId the project
+ * @param props.chatId the plan's chat (whose sub-agents count)
+ * @param props.owner the item's `(owner: …)`
+ * @param props.itemId the item id (P2.1)
+ */
+function OwnerBadge({
+    projectId,
+    chatId,
+    owner,
+    itemId,
+}: {
+    projectId: string;
+    chatId: string;
+    owner: string;
+    itemId: string;
+}) {
+    const agents = useSubagents(projectId, chatId);
+    const o = owner.trim().toLowerCase();
+    const agent = [...agents]
+        .reverse()
+        .find(
+            (a) =>
+                a.title.toLowerCase() === o ||
+                a.title.toLowerCase().includes(o) ||
+                new RegExp(`\b${itemId.replace(/\./g, '\.')}\b`).test(a.prompt)
+        );
+    const badge = (
+        <span className="ms-auto inline-flex shrink-0 items-center gap-1 rounded-sm bg-foreground/6 px-1 text-2xs text-muted-foreground">
+            {agent && <span aria-hidden className={cn('size-1.5 rounded-full', STATUS_VISUALS[agent.status].dot)} />}
+            {owner}
+        </span>
+    );
+    if (!agent) return badge;
+    return (
+        <Tip label={`${agent.title}: ${STATUS_VISUALS[agent.status].label}`}>
+            <button
+                type="button"
+                className="ms-auto shrink-0 cursor-pointer"
+                aria-label={`Open ${agent.title} (${STATUS_VISUALS[agent.status].label})`}
+                onClick={() => openSubagentTab(agent.childChatId)}
+            >
+                {badge}
+            </button>
+        </Tip>
     );
 }

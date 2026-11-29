@@ -31,6 +31,7 @@ import {
 } from './work-rows';
 import { PlanRevisedRow, ProposedPlanCard } from './plan-card';
 import { MessageAttachments, messageAttachments } from './message-attachments';
+import { SubagentResultsRow, SubagentRows, isSubagentPart } from './subagents';
 
 /**
  * The chat timeline (design §3.4): centered at 46rem; user messages in a tinted bubble on the right; assistant text
@@ -45,7 +46,9 @@ export type Block =
     | { kind: 'text'; key: string; text: string }
     | { kind: 'reasoning'; key: string; text: string; live: boolean }
     | { kind: 'tool'; key: string; part: ToolPart }
-    | { kind: 'group'; key: string; parts: ToolPart[] };
+    | { kind: 'group'; key: string; parts: ToolPart[] }
+    /** Consecutive sub-agent launches: one lifecycle row, or the reference app's V2SubagentGroup. */
+    | { kind: 'subagents'; key: string; parts: ToolPart[] };
 
 /**
  * Turns an assistant message's parts into blocks: text, reasoning, tool rows, and groups of consecutive reads.
@@ -64,6 +67,14 @@ export function blocks(m: ForgeMessage, streaming: boolean): Block[] {
     m.parts.forEach((p: any, i) => {
         if (typeof p.type === 'string' && p.type.startsWith('tool-')) {
             const tp = p as ToolPart;
+            // Sub-agent launches started together share one group row.
+            if (isSubagentPart(tp)) {
+                flush();
+                const prev = out[out.length - 1];
+                if (prev?.kind === 'subagents') prev.parts.push(tp);
+                else out.push({ kind: 'subagents', key: tp.toolCallId, parts: [tp] });
+                return;
+            }
             // Pending approvals never fold: the row must stay visible with its buttons.
             if (isReadTool(tp) && tp.state !== 'approval-requested') {
                 group.push(tp);
@@ -108,6 +119,8 @@ function UserMessage({ m, busy }: { m: ForgeMessage; busy: boolean }) {
     const [planOpen, setPlanOpen] = React.useState(false);
     // Attachments show above the bubble (T3's user message media); a message of only attachments has no bubble.
     const attachments = messageAttachments(m.parts as any[]);
+    // A wake turn (finished sub-agents' reports, sent by Forge): a system row, not the user's words.
+    if (text.startsWith('<subagent_results>')) return <SubagentResultsRow text={text} />;
     return (
         <div className="group flex flex-col items-end gap-1 pb-4" data-timeline-message={m.id}>
             {projectId && attachments.length > 0 && <MessageAttachments items={attachments} projectId={projectId} />}
@@ -319,6 +332,8 @@ function AssistantMessage({
                 );
             case 'group':
                 return <ToolGroup key={b.key} parts={b.parts} at={at} />;
+            case 'subagents':
+                return <SubagentRows key={b.key} parts={b.parts} />;
         }
     };
 

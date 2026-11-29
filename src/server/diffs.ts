@@ -2,7 +2,7 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, readdirSync, readFileSync, statSync, watch, type FSWatcher } from 'node:fs';
 import { join, relative, sep } from 'node:path';
 import type { ForgeContext } from './context.ts';
-import { sha, type EditRecord } from './ledger.ts';
+import { ofChat, sha, type EditRecord } from './ledger.ts';
 import { lineStat } from './agent/file-tools.ts';
 import { gitInfo } from './project-info.ts';
 import { resolveInRoot } from './agent/sandbox.ts';
@@ -148,7 +148,7 @@ export async function changedFiles(
             push(path, base.get(path) ?? null, cur, written.get(path) === curHash ? 'agent' : 'outside');
         }
     } else {
-        const recs = all.filter((r) => r.chatId === chatId);
+        const recs = all.filter((r) => ofChat(r, chatId));
         for (const [path, base] of bases(ctx, projectId, recs, scope, turnId)) {
             const cur = readCurrent(root, path);
             const curHash = cur === null ? null : sha(cur);
@@ -179,7 +179,7 @@ export function fileDiff(
             old: (!LOCAL_ONLY.has(path) && readCurrent(join(project.path, '.forge', 'base'), path)) || '',
             new: cur ?? '',
         };
-    const recs = ctx.ledger.all(projectId).filter((r) => r.chatId === chatId);
+    const recs = ctx.ledger.all(projectId).filter((r) => ofChat(r, chatId));
     const base = bases(ctx, projectId, recs, scope, turnId).get(path);
     return { path, old: base ?? '', new: cur ?? '' };
 }
@@ -199,7 +199,7 @@ export function overlaps(
     const latestTurn = (c: { messages: { id: string; role: string }[] }) =>
         [...c.messages].reverse().find((m) => m.role === 'user')?.id || '';
     const pathsOf = (cid: string, turn: string) =>
-        new Set(all.filter((r) => r.chatId === cid && r.turnId === turn).map((r) => r.path));
+        new Set(all.filter((r) => ofChat(r, cid) && r.turnId === turn).map((r) => r.path));
     const mine = pathsOf(chatId, latestTurn(me));
     if (!mine.size) return [];
     const out: { path: string; chatId: string; title: string; running: boolean }[] = [];

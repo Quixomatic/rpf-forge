@@ -9,6 +9,7 @@ for Claude Code running a Write). Run it after changing a scenario:
     python test/fixtures/claude/make-fixtures.py
 """
 import json
+import zlib
 import os
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -243,6 +244,87 @@ def write_file(mid, tid, path, content, before_tool='Write'):
     ]
 
 
+# Sub-agents (.plans/forge-portal-builder.md §8.2): Forge's agent types in the SDK's `agents` option, Agent offered.
+OPEN_AGENTS = {
+    'type': 'query.open',
+    'options': {
+        **OPEN['options'],
+        'tools': {'$includes': ['Agent', 'Task']},
+        'agents': {'researcher': {'model': 'haiku'}, 'builder': {'model': 'sonnet'}},
+    },
+}
+
+CARD_PROMPT = 'Owns: components/@x_hr/card/**\nBuild the HR case card component and check it on the cases page.'
+CASES_PROMPT = 'Find the tables and queries for my open HR cases.'
+
+
+def agent_launches(mid, launches):
+    """One parent message starting several sub-agents at once (parallel Agent calls), not streamed."""
+    return [
+        ev({'type': 'message_start', 'message': {'id': mid, 'usage': usage(out_=1)}}),
+        emit(
+            'assistant:tool_use:Agent*',
+            {
+                'type': 'assistant',
+                'message': {
+                    'id': mid,
+                    'role': 'assistant',
+                    'content': [{'type': 'tool_use', 'id': tid, 'name': 'Agent', 'input': inp} for tid, inp in launches],
+                },
+                'parent_tool_use_id': None,
+                'session_id': SID,
+            },
+        ),
+        ev({'type': 'message_stop'}),
+    ]
+
+
+def child_assistant(mid, parent, content, model='claude-sonnet-5-5'):
+    """A sub-agent's assistant message: routed by its parent_tool_use_id (the parent's Agent call)."""
+    return emit(
+        f'child:{parent}:assistant',
+        {
+            'type': 'assistant',
+            'message': {'id': mid, 'role': 'assistant', 'model': model, 'content': content, 'usage': usage(300, 20, 100)},
+            'parent_tool_use_id': parent,
+            'session_id': SID,
+        },
+    )
+
+
+def child_result(parent, tid, content, is_error=False):
+    return emit(
+        f'child:{parent}:tool_result:{tid}',
+        {
+            'type': 'user',
+            'message': {'role': 'user', 'content': [{'type': 'tool_result', 'tool_use_id': tid, 'content': content, 'is_error': is_error}]},
+            'parent_tool_use_id': parent,
+            'session_id': SID,
+        },
+    )
+
+
+def child_permission(name, inp, tid, agent, behavior, updated=None):
+    """A permission request from inside a sub-agent (the SDK's agentID option)."""
+    result = {'behavior': behavior}
+    if updated is not None:
+        result['updatedInput'] = updated
+    return [
+        emit(
+            f'permission.request:{agent}:{name}',
+            {'type': 'permission.request', 'toolName': name, 'input': inp, 'options': {'toolUseID': tid, 'agentID': agent}},
+        ),
+        out(f'permission.response:{agent}:{name}', {'type': 'permission.response', 'result': result}),
+    ]
+
+
+def task(subtype, task_id, tool_use_id, **kw):
+    return emit(
+        f'{subtype}:{task_id}',
+        {'type': 'system', 'subtype': subtype, 'task_id': task_id, 'tool_use_id': tool_use_id, 'session_id': SID, 'uuid': f'00000000-0000-4000-8000-{zlib.crc32((subtype + task_id).encode()):012d}', **kw},
+    )
+
+
 SCENARIOS = {
     # Plan mode: permission mode 'plan' with ExitPlanMode in the tools; a command outside the read list is refused
     # without asking; ExitPlanMode's plan is captured (Forge saves it to .plans/) and the call denied with the
@@ -349,6 +431,65 @@ SCENARIOS = {
         EXIT,
     ],
     # A read-only command and a file write: both pass the gate without asking; the write lands in the ledger.
+    # Sub-agents (§8.2): two Agent calls in one message, a frame before its task_started (buffered), SubagentStart
+    # context, a builder's write inside its paths and its refused write to portal.mjs, a command that needs approval
+    # (answered from the parent's view), each child's dev_open on its own page, progress, notifications, the reports.
+    'subagents': [
+        start('subagents', ['Build the HR card and research the case data in parallel']),
+        out('query.open', OPEN_AGENTS),
+        prompt(1, 'Build the HR card and research the case data in parallel'),
+        init(),
+        *agent_launches(
+            'msg_s1',
+            [
+                ('toolu_agentA', {'description': 'HR case card', 'prompt': CARD_PROMPT, 'subagent_type': 'builder'}),
+                ('toolu_agentB', {'description': 'HR case data', 'prompt': CASES_PROMPT, 'subagent_type': 'researcher'}),
+            ],
+        ),
+        emit('permission.request:Agent:A', {'type': 'permission.request', 'toolName': 'Agent', 'input': {'description': 'HR case card', 'prompt': CARD_PROMPT, 'subagent_type': 'builder', 'run_in_background': True, 'isolation': 'worktree'}, 'options': {'toolUseID': 'toolu_agentA'}}),
+        out('permission.response:Agent:A', {'type': 'permission.response', 'result': {'behavior': 'allow', 'updatedInput': {'description': 'HR case card', 'prompt': CARD_PROMPT, 'subagent_type': 'builder', 'run_in_background': False}}}),
+        emit('permission.request:Agent:B', {'type': 'permission.request', 'toolName': 'Agent', 'input': {'description': 'HR case data', 'prompt': CASES_PROMPT, 'subagent_type': 'researcher'}, 'options': {'toolUseID': 'toolu_agentB'}}),
+        out('permission.response:Agent:B', {'type': 'permission.response', 'result': {'behavior': 'allow', 'updatedInput': {'description': 'HR case data', 'prompt': CASES_PROMPT, 'subagent_type': 'researcher', 'run_in_background': False}}}),
+        # A child frame before its task_started: held until the child is registered.
+        child_assistant('msg_a0', 'toolu_agentA', [{'type': 'text', 'text': 'Starting on the card.'}]),
+        task('task_started', 'a1task', 'toolu_agentA', description='HR case card', subagent_type='builder', task_type='local_agent', prompt=CARD_PROMPT, spawn_depth=1),
+        emit('hook:SubagentStart:a1task', {'type': 'hook.invoke', 'event': 'SubagentStart', 'agent_id': 'a1task', 'agent_type': 'builder'}),
+        out('hook.result:a1task', {'type': 'hook.result', 'contains': ['You own: components/@x_hr/card/**', 'belong to the parent agent', 'final report']}),
+        task('task_started', 'b2task', 'toolu_agentB', description='HR case data', subagent_type='researcher', task_type='local_agent', prompt=CASES_PROMPT, spawn_depth=1),
+        emit('hook:SubagentStart:b2task', {'type': 'hook.invoke', 'event': 'SubagentStart', 'agent_id': 'b2task', 'agent_type': 'researcher'}),
+        out('hook.result:b2task', {'type': 'hook.result', 'contains': ['research sub-agent', 'You write nothing']}),
+        # The builder writes inside its paths (recorded on its chat, under the parent's turn)...
+        child_assistant('msg_a1', 'toolu_agentA', [{'type': 'tool_use', 'id': 'toolu_a_write', 'name': 'Write', 'input': {'file_path': 'components/@x_hr/card/main.tsx', 'content': 'export default function Card() {\n    return null;\n}\n'}}]),
+        *child_permission('Write', {'file_path': 'components/@x_hr/card/main.tsx', 'content': 'export default function Card() {\n    return null;\n}\n'}, 'toolu_a_write', 'a1task', 'allow'),
+        emit('hook:pre:a', {'type': 'hook.invoke', 'event': 'PreToolUse', 'tool_name': 'Write', 'tool_input': {'file_path': 'components/@x_hr/card/main.tsx'}, 'tool_use_id': 'toolu_a_write', 'agent_id': 'a1task'}),
+        emit('fs.write:a', {'type': 'fs.write', 'file_path': 'components/@x_hr/card/main.tsx', 'content': 'export default function Card() {\n    return null;\n}\n'}),
+        emit('hook:post:a', {'type': 'hook.invoke', 'event': 'PostToolUse', 'tool_name': 'Write', 'tool_input': {'file_path': 'components/@x_hr/card/main.tsx'}, 'tool_use_id': 'toolu_a_write', 'agent_id': 'a1task'}),
+        child_result('toolu_agentA', 'toolu_a_write', 'File written'),
+        # ...and is refused outside them (portal.mjs belongs to the parent).
+        child_assistant('msg_a2', 'toolu_agentA', [{'type': 'tool_use', 'id': 'toolu_a_portal', 'name': 'Edit', 'input': {'file_path': 'portal.mjs', 'old_string': 'pages: [', 'new_string': 'pages: [card, '}}]),
+        *child_permission('Edit', {'file_path': 'portal.mjs', 'old_string': 'pages: [', 'new_string': 'pages: [card, '}, 'toolu_a_portal', 'a1task', 'deny'),
+        child_result('toolu_agentA', 'toolu_a_portal', '<tool_use_error>portal.mjs is owned by the parent; report it instead</tool_use_error>', True),
+        # The researcher drives its own page of the agent browser.
+        child_assistant('msg_b1', 'toolu_agentB', [{'type': 'tool_use', 'id': 'toolu_b_open', 'name': 'mcp__rpf__dev_open', 'input': {'route': 'cases'}}], model='claude-haiku-5-5'),
+        *child_permission('mcp__rpf__dev_open', {'route': 'cases'}, 'toolu_b_open', 'b2task', 'allow', {'route': 'cases', 'page': 'agent:b2task'}),
+        child_result('toolu_agentB', 'toolu_b_open', '{"url":"http://127.0.0.1:5199/x/312987/portal/site/hr/params/page-id/cases","title":"Cases"}'),
+        task('task_progress', 'b2task', 'toolu_agentB', description='Reading sn_hr_core_case', usage={'total_tokens': 900, 'tool_uses': 1, 'duration_ms': 1200}),
+        task('task_notification', 'b2task', 'toolu_agentB', status='completed', output_file='', summary='Found the case tables'),
+        tool_result('toolu_agentB', 'Research report: use sn_hr_core_case with active=true^opened_by=javascript:gs.getUserID().'),
+        # The builder's own page, then a command that needs the user (its approval shows in the parent's view).
+        child_assistant('msg_a3', 'toolu_agentA', [{'type': 'tool_use', 'id': 'toolu_a_open', 'name': 'mcp__rpf__dev_open', 'input': {'route': 'cases', 'screenshot': True}}]),
+        *child_permission('mcp__rpf__dev_open', {'route': 'cases', 'screenshot': True}, 'toolu_a_open', 'a1task', 'allow', {'route': 'cases', 'screenshot': True, 'page': 'agent:a1task'}),
+        child_result('toolu_agentA', 'toolu_a_open', '{"url":"http://127.0.0.1:5199/x/312987/portal/site/hr/params/page-id/cases","title":"Cases"}'),
+        child_assistant('msg_a4', 'toolu_agentA', [{'type': 'tool_use', 'id': 'toolu_a_npm', 'name': 'Bash', 'input': {'command': 'npm install left-pad'}}]),
+        *child_permission('Bash', {'command': 'npm install left-pad'}, 'toolu_a_npm', 'a1task', 'allow'),
+        child_result('toolu_agentA', 'toolu_a_npm', 'added 1 package'),
+        child_assistant('msg_a5', 'toolu_agentA', [{'type': 'text', 'text': 'Built components/@x_hr/card. Proposed for the parent: place the card on the cases page in portal.mjs.'}]),
+        task('task_notification', 'a1task', 'toolu_agentA', status='completed', output_file='', summary='Card built'),
+        tool_result('toolu_agentA', 'Built components/@x_hr/card (main.tsx). Proposed: place it on the cases page in portal.mjs.'),
+        *text_message('msg_s2', 'Both sub-agents finished; placing the card next.'),
+        result(1),
+        EXIT,
+    ],
     'tool_allowed': [
         start('tool_allowed', ['Update the readme']),
         out('query.open', OPEN),

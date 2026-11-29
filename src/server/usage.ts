@@ -41,6 +41,13 @@ export interface UsageRow extends Tokens {
     cost: number | null;
     /** Claude subscription: the SDK's API-equivalent cost (not money spent). */
     apiEquivalent?: number;
+    /** A sub-agent's row (.plans/forge-portal-builder.md §8.2): the parent chat; `chatId` is the child's. */
+    parentChatId?: string;
+    /**
+     * The tokens are already in the parent's row (a Claude sub-agent: the parent turn's result counts its children),
+     * so totals skip it; the row says what the child used.
+     */
+    inParent?: boolean;
 }
 
 /**
@@ -123,6 +130,8 @@ export function totals(rows: UsageRow[]): Totals {
         unpricedTokens: 0,
     };
     for (const r of rows) {
+        // A Claude sub-agent's tokens are in its parent's row already.
+        if (r.inParent) continue;
         t.input += r.input;
         t.cachedInput += r.cachedInput;
         t.output += r.output;
@@ -178,9 +187,27 @@ export function usageReport(rows: UsageRow[], since: string, names: Record<strin
 
 /** One chat's totals (the composer's cost and the per-message figures). */
 export function chatUsage(home: string, projectId: string, chatId: string) {
-    const rows = readUsage(home, projectId).filter((r) => r.chatId === chatId);
+    const all = readUsage(home, projectId);
+    const rows = all.filter((r) => r.chatId === chatId);
+    // A parent's cost includes its sub-agents' runs (their rows carry its id).
+    const children = all.filter((r) => r.parentChatId === chatId);
     return {
-        totals: totals(rows),
+        totals: totals([...rows, ...children]),
+        /** Per sub-agent chat: what each child used (tokens always; cost when known and not already in the parent). */
+        children: Object.fromEntries(
+            [...new Set(children.map((r) => r.chatId))].map((id) => {
+                const rs = children.filter((r) => r.chatId === id);
+                return [
+                    id,
+                    {
+                        tokens: rs.reduce((n, r) => n + r.input + r.output, 0),
+                        cost: rs.some((r) => r.cost !== null && !r.inParent)
+                            ? rs.reduce((n, r) => n + (r.inParent ? 0 : r.cost || 0), 0)
+                            : null,
+                    },
+                ];
+            })
+        ),
         messages: Object.fromEntries(
             rows.filter((r) => r.messageId).map((r) => [r.messageId, { cost: r.cost, tokens: r.input + r.output }])
         ),

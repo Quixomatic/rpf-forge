@@ -13,11 +13,15 @@ export type PanelTab =
     | 'files'
     | 'file'
     | 'refs'
+    | 'compare'
     | 'terminal'
     | 'problems'
     | 'plan';
-/** A right panel tab: one of the fixed tabs, or an open file's own tab (`file:<root-relative path>`). */
-export type PanelTabId = PanelTab | `file:${string}`;
+/**
+ * A right panel tab: one of the fixed tabs, an open file's own tab (`file:<root-relative path>`), or a sub-agent's
+ * chat (`sub:<child chat id>`, the reference app's side thread surface).
+ */
+export type PanelTabId = PanelTab | `file:${string}` | `sub:${string}`;
 export type Theme = 'system' | 'light' | 'dark';
 
 export interface UiState {
@@ -41,6 +45,8 @@ export interface UiState {
     openFile: string;
     /** Files open in their own right panel tabs, in tab order (root-relative paths). */
     openFiles: string[];
+    /** Sub-agent chats open in their own right panel tabs, in tab order (child chat ids). */
+    openSubagents: string[];
     /** The line to reveal in a file tab, set by whoever opened it (not saved). */
     fileReveal: { path: string; line: number | null; id: number } | null;
     /** The push dialog is open (it re-plans every time it opens). */
@@ -50,6 +56,21 @@ export interface UiState {
     theme: Theme;
     /** The sidebar's view: chats by recency (cards) or grouped under their projects. */
     sidebarView: 'recent' | 'projects';
+    /** What the Compare tab shows: a reference, our route, width and mode, a saved result, the parity item in view. */
+    compareTarget: CompareTarget | null;
+}
+
+/** The Compare tab's subject (.plans/forge-portal-builder.md §9.2), set by "Open in Compare" and the parity checklist. */
+export interface CompareTarget {
+    ref: string;
+    route?: string;
+    width?: number;
+    mode?: 'light' | 'dark';
+    /** A saved result to show (else the newest of this reference). */
+    resultId?: string;
+    /** The parity item in view (Mark passed / failed): its plan file and id. */
+    plan?: string;
+    item?: string;
 }
 
 const DEFAULTS: UiState = {
@@ -67,11 +88,13 @@ const DEFAULTS: UiState = {
     diffPath: '',
     openFile: '',
     openFiles: [],
+    openSubagents: [],
     fileReveal: null,
     pushOpen: false,
     newProject: '',
     theme: 'system',
     sidebarView: 'projects',
+    compareTarget: null,
 };
 
 const KEY = 'forge.ui';
@@ -176,4 +199,34 @@ export function openFileTab(path: string, line: number | null = null): void {
 /** The path of a file tab id, or null for a fixed tab. */
 export function fileOfTab(tab: PanelTabId): string | null {
     return tab.startsWith('file:') ? tab.slice(5) : null;
+}
+
+/**
+ * Opens a sub-agent's chat in its own right panel tab ("Agent: <title>", the reference app's SideThreadPane), or
+ * focuses it when it's open already.
+ * @param childChatId the child chat (`<parentChatId>:<id>`)
+ */
+export function openSubagentTab(childChatId: string): void {
+    const open = state.openSubagents.includes(childChatId)
+        ? state.openSubagents
+        : [...state.openSubagents, childChatId];
+    setUi({ openSubagents: open, panelTab: `sub:${childChatId}`, panelOpen: true });
+}
+
+/** The child chat id of a sub-agent tab id, or null. */
+export function subOfTab(tab: PanelTabId): string | null {
+    return tab.startsWith('sub:') ? tab.slice(4) : null;
+}
+
+/**
+ * Opens the Compare tab on a reference (and the parity item in view), reopening the tab if it was closed.
+ * @param target the reference, route, width, mode, saved result and parity item
+ */
+export function openCompare(target: CompareTarget): void {
+    setUi({
+        compareTarget: target,
+        panelTab: 'compare',
+        panelOpen: true,
+        closedTabs: state.closedTabs.filter((t) => t !== 'compare'),
+    });
 }

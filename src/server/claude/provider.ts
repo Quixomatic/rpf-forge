@@ -69,6 +69,8 @@ export interface ChatSession {
     safetyKey?: string;
     /** The last result's `total_cost_usd`: the SDK reports it cumulative for the session (turn cost = the difference). */
     costTotal?: number;
+    /** The session's Claude sub-agents (claude/turn.ts NativeRegistry): its gate and hooks outlive a turn. */
+    native?: unknown;
 }
 
 const PROBE_TTL_MS = 5 * 60_000;

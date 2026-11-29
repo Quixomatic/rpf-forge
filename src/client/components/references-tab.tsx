@@ -6,6 +6,7 @@ import {
     CameraIcon,
     FileIcon,
     FolderSymlinkIcon,
+    GitCompareArrowsIcon,
     GlobeIcon,
     ImageIcon,
     LibraryBigIcon,
@@ -18,6 +19,7 @@ import { useTRPC } from '@/lib/trpc';
 import { cn } from '@/lib/utils';
 import { uploadAttachment } from '@/lib/attachments';
 import { insertIntoComposer } from '@/lib/review-comments';
+import { openCompare } from '@/lib/ui-state';
 import { Empty } from './empty';
 import { Button } from './ui/button';
 import { Checkbox, Input, Select, Switch, Textarea } from './ui/form';
@@ -29,8 +31,8 @@ import { MenuContent, MenuItem, MenuRoot, MenuTrigger, Tip } from './ui/primitiv
  * reference), link a folder (typed path: browsers can't hand over paths, as with the certificate fields), or capture
  * a URL with the capture browser (the user's own capture: no approval row). A reference opens to its detail: the
  * images by width and mode, title, the license select (study-only by default), notes, the cached description (the
- * vision helper makes one for models without vision), files, "Mention in chat" (`@ref:<id>`, a context chip) and
- * Remove.
+ * vision helper makes one for models without vision), files, "Open in Compare" (the Compare tab at the shown
+ * capture's width and mode), "Mention in chat" (`@ref:<id>`, a context chip) and Remove.
  */
 
 /** A reference as the list returns it. */
@@ -426,6 +428,24 @@ function RefDetail({
                 <span className="min-w-0 truncate text-xs font-medium">{r.title}</span>
                 <span className="truncate font-mono text-2xs text-muted-foreground">{r.id}</span>
                 <span className="ms-auto" />
+                <Tip label="Compare it with a page of the portal">
+                    <Button
+                        size="xs"
+                        variant="ghost"
+                        onClick={() => {
+                            // The shown capture's width and mode ("1440-dark.png"), else the reference's first.
+                            const m = /^(\d+)-(light|dark)\.png$/.exec(shown || '');
+                            openCompare({
+                                ref: r.id,
+                                width: m ? Number(m[1]) : r.widths?.[0],
+                                mode: m ? (m[2] as 'light' | 'dark') : 'light',
+                            });
+                        }}
+                    >
+                        <GitCompareArrowsIcon />
+                        Open in Compare
+                    </Button>
+                </Tip>
                 <Tip label={mentioned ? 'Added to the composer' : `Mention in chat (@ref:${r.id})`}>
                     <Button size="xs" variant="ghost" onClick={() => setMentioned(insertIntoComposer(`@ref:${r.id} `))}>
                         <AtSignIcon />

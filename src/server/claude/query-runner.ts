@@ -33,6 +33,8 @@ export interface QuerySession extends AsyncIterable<SDKMessage> {
     interrupt(): Promise<void>;
     /** Ends the session (closes the prompt stream and the process). */
     close(): void;
+    /** Stops one running task (a sub-agent) without interrupting the turn (the SDK's Query.stopTask). */
+    stopTask?(taskId: string): Promise<void>;
 }
 
 /** A Claude user content block Forge sends besides text: a base64 image (chat attachments). */
@@ -147,6 +149,10 @@ export const sdkRunner: QueryRunner = {
                 await ready;
                 await q?.interrupt();
             },
+            stopTask: async (taskId: string) => {
+                await ready;
+                await q?.stopTask(taskId);
+            },
             close: () => {
                 prompts.end();
                 void ready.then(() => q?.close?.()).catch(() => {});
@@ -191,7 +197,14 @@ export type OutboundFrame =
               message?: string;
           };
       }
-    | { type: 'query.interrupt' };
+    | { type: 'query.interrupt' }
+    /** A sub-agent stopped through the SDK (Query.stopTask). */
+    | { type: 'query.stopTask'; taskId: string }
+    /**
+     * The answer of the hook callbacks the previous `hook.invoke` ran: each `contains` text must appear in their
+     * `additionalContext` (the SubagentStart hook's rules and owned paths).
+     */
+    | { type: 'hook.result'; contains: string[] };
 
 /** What the SDK sends at this point: a message, or a permission request (`canUseTool`). */
 export type InboundFrame =
@@ -200,15 +213,19 @@ export type InboundFrame =
           type: 'permission.request';
           toolName: string;
           input: Record<string, unknown>;
-          options?: { toolUseID?: string; suggestions?: unknown[] };
+          /** `agentID`: the call comes from inside a sub-agent (the SDK's canUseTool option). */
+          options?: { toolUseID?: string; suggestions?: unknown[]; agentID?: string };
       }
     /** Replay only: runs the query's hook callbacks for an event, as Claude Code would around a tool. */
     | {
           type: 'hook.invoke';
-          event: 'PreToolUse' | 'PostToolUse';
-          tool_name: string;
-          tool_input: any;
-          tool_use_id: string;
+          event: 'PreToolUse' | 'PostToolUse' | 'SubagentStart';
+          tool_name?: string;
+          tool_input?: any;
+          tool_use_id?: string;
+          /** SubagentStart, and tool hooks fired inside a sub-agent. */
+          agent_id?: string;
+          agent_type?: string;
       }
     /** Replay only: writes a file under the query's cwd, standing in for Claude Code's own Write / Edit. */
     | { type: 'fs.write'; file_path: string; content: string };
@@ -259,6 +276,7 @@ export function replayRunner(file: string, opts: { delayMs?: number } = {}): Que
             let promptWaiter: (() => void) | null = null;
             let interrupted = false;
             let interruptWaiter: (() => void) | null = null;
+            const stopped: string[] = [];
             let closed = false;
             const wake = () => {
                 promptWaiter?.();
@@ -274,6 +292,10 @@ export function replayRunner(file: string, opts: { delayMs?: number } = {}): Que
                 },
                 interrupt: async () => {
                     interrupted = true;
+                    wake();
+                },
+                stopTask: async (taskId: string) => {
+                    stopped.push(taskId);
                     wake();
                 },
                 close: () => {
@@ -314,6 +336,12 @@ export function replayRunner(file: string, opts: { delayMs?: number } = {}): Que
                                     );
                                 continue;
                             }
+                            if (o.type === 'query.stopTask') {
+                                while (!stopped.includes(o.taskId) && !closed)
+                                    await new Promise<void>((r) => (interruptWaiter = r));
+                                continue;
+                            }
+                            if (o.type === 'hook.result') continue;
                             if (o.type === 'query.interrupt') {
                                 while (!interrupted && !closed) await new Promise<void>((r) => (interruptWaiter = r));
                                 interrupted = false;
@@ -330,18 +358,39 @@ export function replayRunner(file: string, opts: { delayMs?: number } = {}): Que
                             const file = isAbsolute(String(h.tool_input?.file_path || ''))
                                 ? h.tool_input.file_path
                                 : resolve(String(options.cwd || '.'), String(h.tool_input?.file_path || ''));
+                            const contexts: string[] = [];
                             for (const group of (options.hooks as any)?.[h.event] || [])
-                                for (const fn of group.hooks || [])
-                                    await fn(
-                                        {
-                                            hook_event_name: h.event,
-                                            tool_name: h.tool_name,
-                                            tool_input: { ...h.tool_input, file_path: file },
-                                            tool_use_id: h.tool_use_id,
-                                        },
+                                for (const fn of group.hooks || []) {
+                                    const out = await fn(
+                                        h.event === 'SubagentStart'
+                                            ? {
+                                                  hook_event_name: h.event,
+                                                  agent_id: h.agent_id,
+                                                  agent_type: h.agent_type,
+                                              }
+                                            : {
+                                                  hook_event_name: h.event,
+                                                  tool_name: h.tool_name,
+                                                  tool_input: { ...h.tool_input, file_path: file },
+                                                  tool_use_id: h.tool_use_id,
+                                                  ...(h.agent_id ? { agent_id: h.agent_id } : {}),
+                                              },
                                         h.tool_use_id,
                                         { signal: ac.signal }
                                     );
+                                    const extra = out?.hookSpecificOutput?.additionalContext;
+                                    if (typeof extra === 'string') contexts.push(extra);
+                                }
+                            const next = frames[i + 1];
+                            if (next?.type === 'expect_outbound' && next.frame.type === 'hook.result') {
+                                const text = contexts.join('\n');
+                                const missing = next.frame.contains.find((c) => !text.includes(c));
+                                if (missing !== undefined)
+                                    throw new ReplayMismatch(
+                                        `${where}: the ${h.event} hook's context lacks ${JSON.stringify(missing)}`
+                                    );
+                                i++;
+                            }
                             continue;
                         }
                         if (m.type === 'fs.write') {
@@ -365,6 +414,7 @@ export function replayRunner(file: string, opts: { delayMs?: number } = {}): Que
                                 signal: ac.signal,
                                 toolUseID: req.options?.toolUseID || '',
                                 suggestions: req.options?.suggestions as any,
+                                ...(req.options?.agentID ? { agentID: req.options.agentID } : {}),
                             } as any)) ?? { behavior: 'deny', message: 'No answer' };
                             const next = frames[i + 1];
                             if (next?.type !== 'expect_outbound' || next.frame.type !== 'permission.response')

@@ -41,9 +41,21 @@ export interface EditRecord {
     kind: EditKind;
     /** For undo records: the edit they reverse. */
     undoes?: string;
+    /**
+     * A sub-agent's edit: its parent chat (its `turnId` is the parent's turn), so undoing the parent's turn or phase
+     * covers the children's edits too (.plans/forge-portal-builder.md §8.3).
+     */
+    parentChatId?: string;
 }
 
 export const sha = (text: string) => createHash('sha256').update(text, 'utf8').digest('hex');
+
+/**
+ * Whether an edit belongs to a chat's work: its own edits, or its sub-agents' (they carry the parent's id).
+ * @param r the record
+ * @param chatId the chat
+ */
+export const ofChat = (r: EditRecord, chatId: string) => r.chatId === chatId || r.parentChatId === chatId;
 
 export class Ledger {
     constructor(private readonly home: string) {}
@@ -93,7 +105,7 @@ export class Ledger {
      */
     record(
         projectId: string,
-        e: { chatId: string; turnId: string; path: string; kind: EditKind; undoes?: string },
+        e: { chatId: string; turnId: string; path: string; kind: EditKind; undoes?: string; parentChatId?: string },
         before: string | null,
         after: string | null
     ): EditRecord {
@@ -107,6 +119,7 @@ export class Ledger {
             at: new Date().toISOString(),
             kind: e.kind,
             ...(e.undoes ? { undoes: e.undoes } : {}),
+            ...(e.parentChatId ? { parentChatId: e.parentChatId } : {}),
         };
         const f = this.file(projectId);
         mkdirSync(dirname(f), { recursive: true });

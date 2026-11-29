@@ -498,6 +498,9 @@ export const CORE_TOOLS = new Set([
     // plans: the working list, and plan mode's capture point (present only in plan mode)
     'todo',
     'propose_plan',
+    // parallel agents: the parent's delegate / wait_agents (absent for sub-agents and in plan mode)
+    'delegate',
+    'wait_agents',
     // rpf: docs and the catalog (search_catalog replaced list_components, which stays loadable)
     'search_docs',
     'read_doc',

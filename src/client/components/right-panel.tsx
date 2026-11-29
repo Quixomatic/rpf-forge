@@ -1,10 +1,13 @@
 import * as React from 'react';
 import { Dialog as SheetDialog } from '@base-ui/react/dialog';
+import { useQueries } from '@tanstack/react-query';
 import {
     AppWindowIcon,
+    BotIcon,
     CircleAlertIcon,
     FileDiffIcon,
     FolderTreeIcon,
+    GitCompareArrowsIcon,
     LibraryBigIcon,
     ListChecksIcon,
     MousePointerClickIcon,
@@ -14,7 +17,10 @@ import {
     UploadIcon,
     type LucideIcon,
 } from 'lucide-react';
-import { fileOfTab, setUi, useUi, type PanelTab, type PanelTabId } from '@/lib/ui-state';
+import { fileOfTab, setUi, subOfTab, useUi, type PanelTab, type PanelTabId } from '@/lib/ui-state';
+import { useTRPC } from '@/lib/trpc';
+import { SubagentPane } from './chat/subagents';
+import { Timeline } from './chat/timeline';
 import { flushFileSave, isFileSavePending, useFileSaves } from '@/lib/file-saves';
 import { FileTypeIcon } from '@/lib/file-icons';
 import { cn } from '@/lib/utils';
@@ -25,13 +31,14 @@ import { DiffTab } from './diff-tab';
 import { PointMenu, type PointMenuItem } from './files/surface';
 import { PlanTab } from './plan-tab';
 import { ReferencesTab } from './references-tab';
+import { CompareTab } from './compare-tab';
 import { BuildPlanTab, usePanelPlans } from './build-plan-tab';
 import { Preview, type DevInfo } from './preview';
 import { Button } from './ui/button';
 import { MenuContent, MenuItem, MenuRoot, MenuTrigger } from './ui/primitives';
 
 /**
- * The right panel (design §3.4): tabs for Preview, Agent browser, Diff, Files, References, Terminal, Problems and
+ * The right panel (design §3.4): tabs for Preview, Agent, Diff, Files, References, Compare, Terminal, Problems and
  * Push plan, resizable from its left edge. Tabs fill in phase by phase; each shows what it will hold until then.
  * While the chat (or the project) has plans, a Build plan tab is pinned first (.plans/forge-portal-builder.md §6.4):
  * it has no close button and goes away with the plans.
@@ -46,6 +53,7 @@ const TABS: { id: PanelTab; label: string; icon: LucideIcon }[] = [
     { id: 'diff', label: 'Diff', icon: FileDiffIcon },
     { id: 'files', label: 'Files', icon: FolderTreeIcon },
     { id: 'refs', label: 'References', icon: LibraryBigIcon },
+    { id: 'compare', label: 'Compare', icon: GitCompareArrowsIcon },
     { id: 'terminal', label: 'Terminal', icon: SquareTerminalIcon },
     { id: 'problems', label: 'Problems', icon: CircleAlertIcon },
     { id: 'plan', label: 'Push plan', icon: UploadIcon },
@@ -91,6 +99,7 @@ const LATER: Partial<Record<PanelTab, { icon: LucideIcon; title: string; text: s
  * @param closed the fixed tabs closed before
  * @param files the open file tabs' paths
  * @param projectId the project (to flush file saves)
+ * @param subsOpen the open sub-agent tabs' child chat ids
  */
 function closeTabs(
     ids: PanelTabId[],
@@ -98,7 +107,8 @@ function closeTabs(
     active: PanelTabId,
     closed: PanelTab[],
     files: string[],
-    projectId: string
+    projectId: string,
+    subsOpen: string[] = []
 ) {
     const gone = new Set(ids);
     for (const id of ids) {
@@ -106,9 +116,12 @@ function closeTabs(
         if (f) flushFileSave(projectId, f);
     }
     const rest = open.filter((t) => !gone.has(t));
-    const fixed = ids.filter((t) => !fileOfTab(t)) as PanelTab[];
+    const fixed = ids.filter((t) => !fileOfTab(t) && !subOfTab(t)) as PanelTab[];
     const nextFiles = files.filter((f) => !gone.has(`file:${f}`));
-    if (!rest.length) return setUi({ panelOpen: false, openFiles: nextFiles, closedTabs: [...closed, ...fixed] });
+    // Sub-agent tabs close like file tabs: their chat stays (it belongs to the parent), only the tab goes.
+    const openSubagents = subsOpen.filter((c) => !gone.has(`sub:${c}`));
+    if (!rest.length)
+        return setUi({ panelOpen: false, openFiles: nextFiles, openSubagents, closedTabs: [...closed, ...fixed] });
     let next = active;
     if (gone.has(active)) {
         // The first surviving tab at or after the active one's place, else the last one before it.
@@ -120,7 +133,24 @@ function closeTabs(
                 .reverse()
                 .find((t) => !gone.has(t))!;
     }
-    setUi({ closedTabs: [...closed, ...fixed], openFiles: nextFiles, panelTab: next });
+    setUi({ closedTabs: [...closed, ...fixed], openFiles: nextFiles, openSubagents, panelTab: next });
+}
+
+/**
+ * The open sub-agent tabs of this project with their titles: a tab whose chat isn't in this project (or is gone)
+ * isn't shown.
+ * @param projectId the project
+ * @param ids the open child chat ids
+ */
+function useSubagentTabs(projectId: string, ids: string[]): { id: string; title: string }[] {
+    const trpc = useTRPC();
+    const q = useQueries({
+        queries: ids.map((id) => ({ ...trpc.chats.get.queryOptions({ projectId, chatId: id }), retry: false })),
+    });
+    return ids.flatMap((id, i) => {
+        const c = q[i]?.data as { title?: string; lineage?: unknown } | undefined;
+        return c?.lineage ? [{ id, title: c.title || 'Sub-agent' }] : [];
+    });
 }
 
 // The file surface (editor, highlighter, tree) loads with the first Files or file tab, not with the app.
@@ -133,6 +163,7 @@ export function RightPanel({ projectId, dev, onRestart }: { projectId: string; d
     const ui = useUi();
     const later = LATER[ui.panelTab as PanelTab];
     const files = ui.openFiles || [];
+    const subs = useSubagentTabs(projectId, ui.openSubagents || []);
     const planCount = usePanelPlans(projectId).data?.length || 0;
     useFileSaves();
     const [menu, setMenu] = React.useState<{ at: { x: number; y: number }; id: PanelTabId } | null>(null);
@@ -147,7 +178,11 @@ export function RightPanel({ projectId, dev, onRestart }: { projectId: string; d
     ];
     const reopen = TABS.filter((t) => !open.includes(t));
     // Every open tab in strip order: the fixed tabs, then one per open file.
-    const order: PanelTabId[] = [...open.map((t) => t.id), ...files.map((f) => `file:${f}` as const)];
+    const order: PanelTabId[] = [
+        ...open.map((t) => t.id),
+        ...files.map((f) => `file:${f}` as const),
+        ...subs.map((c) => `sub:${c.id}` as const),
+    ];
     // The pinned Build plan tab never closes (Close others / all leave it).
     const closeMany = (ids: PanelTabId[]) =>
         closeTabs(
@@ -156,7 +191,8 @@ export function RightPanel({ projectId, dev, onRestart }: { projectId: string; d
             ui.panelTab,
             closed,
             files,
-            projectId
+            projectId,
+            ui.openSubagents || []
         );
     const close = (id: PanelTabId) => closeMany([id]);
     const tabs: {
@@ -179,6 +215,13 @@ export function RightPanel({ projectId, dev, onRestart }: { projectId: string; d
             title: f,
             icon: <FileTypeIcon path={f} className="size-3" />,
             pending: isFileSavePending(projectId, f),
+        })),
+        // Sub-agents' chats (the reference app's side thread tabs): "Agent: <title>".
+        ...subs.map((c) => ({
+            id: `sub:${c.id}` as PanelTabId,
+            label: `Agent: ${c.title}`,
+            title: c.title,
+            icon: <BotIcon className="size-3" />,
         })),
     ];
     const menuIndex = menu ? order.indexOf(menu.id) : -1;
@@ -306,12 +349,23 @@ export function RightPanel({ projectId, dev, onRestart }: { projectId: string; d
                     <TerminalPanel projectId={projectId} />
                 ) : ui.panelTab === 'diff' ? (
                     <DiffTab projectId={projectId} />
+                ) : subOfTab(ui.panelTab) ? (
+                    <SubagentPane
+                        key={ui.panelTab}
+                        projectId={projectId}
+                        childChatId={subOfTab(ui.panelTab)!}
+                        timeline={(messages, running) => (
+                            <Timeline messages={messages} running={running} runStarted={0} onApprove={() => {}} />
+                        )}
+                    />
                 ) : fileOfTab(ui.panelTab) ? (
                     <React.Suspense fallback={null}>
                         <FilePanel key={ui.panelTab} projectId={projectId} path={fileOfTab(ui.panelTab)} />
                     </React.Suspense>
                 ) : ui.panelTab === 'refs' ? (
                     <ReferencesTab projectId={projectId} />
+                ) : ui.panelTab === 'compare' ? (
+                    <CompareTab projectId={projectId} />
                 ) : ui.panelTab === 'plan' ? (
                     <PlanTab projectId={projectId} />
                 ) : ui.panelTab === 'files' ? (

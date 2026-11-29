@@ -10,7 +10,30 @@ import { resolveInRoot } from '../agent/sandbox.ts';
 import { attachmentsDir, claudeAttachmentContent } from '../attachments.ts';
 import { systemPrompt } from '../agent/prompt.ts';
 import { recordUsage } from '../usage.ts';
-import { CLAUDE_TOOLS, DISALLOWED_TOOLS, RPF_SERVER, WRITE_TOOLS, claudePlanTools, makeGate, uiTool } from './gate.ts';
+import {
+    CLAUDE_TOOLS,
+    DISALLOWED_TOOLS,
+    RPF_SERVER,
+    SUBAGENT_TYPES,
+    WRITE_TOOLS,
+    claudePlanTools,
+    makeGate,
+    ownsFromPrompt,
+    uiTool,
+    type GateChild,
+} from './gate.ts';
+import {
+    ClaudeChildTranscript,
+    MAX_RUNNING_SUBAGENTS,
+    activeSubagents,
+    finalReport,
+    ownsRefusal,
+    startSubagent,
+    subagentLayer,
+    updateSubagent,
+} from '../subagents.ts';
+import { OWNERSHIP_RULES } from '../../../../forge-core/src/ownership.ts';
+import type { SubagentStatus } from '../store.ts';
 import { PLAN_CAPTURED, checkPlanText, notePlanWrite, saveCapturedPlan } from '../plans.ts';
 import { problemsText } from '../../../../forge-core/src/plans.ts';
 import { LOCAL_CREATE_TOOLS, recordCreated, rpfEnv } from '../agent/mcp.ts';
@@ -42,13 +65,103 @@ import { contextTokens, outcomeOf, readRateLimit, turnCost, turnTokens, type Usa
  * - A write to a plan file (`.plans/*.md` with the marker) records the plan on the chat, and its check problems go
  *   back to Claude as the PostToolUse hook's additional context (the BYOK write's result carries the same text).
  *
+ * - Sub-agents (.plans/forge-portal-builder.md §8.2, the reference app's ClaudeAdapterV2): Forge's `researcher` and
+ *   `builder` go in the SDK's `agents` option. Each Agent / Task call becomes a child chat `<chatId>:<taskId>`,
+ *   registered on `system/task_started` (ClaudeAdapterV2.ts:11381); its frames are routed by `parent_tool_use_id`
+ *   (resolveSubagentByToolUseId, L9257) into the child's transcript, frames that arrive before `task_started` are
+ *   buffered (L6698), `task_progress` / `task_notification` settle its status, and children still running when the
+ *   parent's turn ends become interrupted (endOrphanedNativeSubagent, L479). The `SubagentStart` hook hands each child
+ *   the orientation, its role and its owned paths (L2572); the gate checks its calls against them.
+ *
  * Isolation: `settingSources: []` (no user, project or local Claude settings, no CLAUDE.md, no hooks or plugins from
  * the machine), `strictMcpConfig` (only Forge's rpf server), permission mode "default" (or "plan"), never bypassed.
  */
 
+/** A Claude sub-agent the session knows (registered on task_started). */
+interface NativeChild extends GateChild {
+    taskId: string;
+    /** The parent's Agent / Task call. */
+    toolUseId: string;
+    childChatId: string;
+    /** The parent turn that started it. */
+    turnId: string;
+    transcript: ClaudeChildTranscript;
+    /** The model it ran on (from its messages). */
+    model?: string;
+    settled: boolean;
+}
+
+/** An Agent call the gate allowed whose task_started hasn't come yet. */
+interface PendingLaunch {
+    role: 'research' | 'build';
+    owns?: string[];
+    title: string;
+    prompt: string;
+    model?: string;
+}
+
+/** The sub-agents of one Claude session (kept on the ChatSession: its gate and hooks outlive a turn). */
+interface NativeRegistry {
+    pending: Map<string, PendingLaunch>;
+    byTask: Map<string, NativeChild>;
+    /** The parent's Agent call id → the task id. */
+    byToolUse: Map<string, string>;
+    /** A child's own tool call id → its task id (approvals and hooks find the child by it). */
+    toolAgent: Map<string, string>;
+    /** Frames that arrived before their task_started (Agent call id → frames), at most 200 each. */
+    buffered: Map<string, any[]>;
+}
+
+/**
+ * The session's sub-agent registry.
+ * @param cs the chat's query session
+ */
+function registry(cs: ChatSession): NativeRegistry {
+    if (!cs.native)
+        cs.native = {
+            pending: new Map(),
+            byTask: new Map(),
+            byToolUse: new Map(),
+            toolAgent: new Map(),
+            buffered: new Map(),
+        } satisfies NativeRegistry;
+    return cs.native as NativeRegistry;
+}
+
+/** The task_notification statuses as the reference app's sub-agent statuses. */
+function notificationStatus(m: any): SubagentStatus {
+    if (m.status === 'completed') return 'completed';
+    if (m.status === 'failed') return 'failed';
+    return m.reason === 'worker_restart' ? 'interrupted' : 'cancelled';
+}
+
+/**
+ * Forge's sub-agent types for the SDK's `agents` option (§8.2, models per §10): a researcher reads and reports, a
+ * builder writes only inside the paths its prompt owns. The SubagentStart hook adds the orientation and the child's
+ * own paths; the gate enforces them.
+ */
+export const CLAUDE_AGENTS = {
+    researcher: {
+        description:
+            'Reads and reports: project files, data_* lookups, find_pattern / show_example, search_catalog, references. Writes nothing. Use it for discovery that can run beside other work.',
+        prompt: `You are a research sub-agent in Forge, working in a React Portal workspace. Read, look things up and report; you write no files. Do the work yourself: you can't start sub-agents.\n\n${OWNERSHIP_RULES}`,
+        model: 'haiku',
+        disallowedTools: ['Write', 'Edit', 'MultiEdit', 'NotebookEdit', 'Agent', 'Task'],
+    },
+    builder: {
+        description:
+            'Builds one piece (normally one component) inside the paths it owns. Start its prompt with a line "Owns: components/@<ns>/<key>/**".',
+        prompt: `You are a build sub-agent in Forge, working in a React Portal workspace. Build what your brief asks, only inside the paths you own, check it in your own agent browser page, and end with your final report. Do the work yourself: you can't start sub-agents.\n\n${OWNERSHIP_RULES}`,
+        model: 'sonnet',
+        disallowedTools: ['NotebookEdit', 'Agent', 'Task'],
+    },
+};
+
 /** The state of a turn that the gate and hooks write into. */
 interface TurnState {
     writer: UIMessageStreamWriter<ForgeUIMessage>;
+    /** The query session the turn reads (its sub-agent registry). */
+    session: ChatSession;
     chatId: string;
     turnId: string;
     /** Tool calls already written as tool parts (toolUseID → Forge's tool name and Forge-shaped input). */
@@ -245,6 +358,7 @@ export function runClaudeTurn(
             turn: null,
             safetyKey,
         };
+        const reg = registry(cs);
         const gate = makeGate({
             root: project.path,
             hosts,
@@ -255,6 +369,8 @@ export function runClaudeTurn(
             ask: (req) => askUser(cs, req),
             planMode,
             readRoots: [attachmentsDir(ctx.core.home, project.id)],
+            child: (agentID, toolUseID) => childFor(reg, agentID, toolUseID),
+            launch: (input, toolUseID) => checkLaunch(reg, input, toolUseID),
             remember: (prefix) => {
                 const c = ctx.store.chat(project.id, chat.id);
                 if (c && !(c.allowPrefixes || []).includes(prefix)) {
@@ -274,7 +390,11 @@ export function runClaudeTurn(
                 type: 'preset',
                 preset: 'claude_code',
                 // Fixed for the session (part of Claude Code's cached prefix): no per-turn text goes in.
-                append: systemPrompt(project.path, facts, ctx.core.agentGuide(), { claude: true, orientation }),
+                append: systemPrompt(project.path, facts, ctx.core.agentGuide(), {
+                    claude: true,
+                    orientation,
+                    subagents: 'claude',
+                }),
             },
             tools: planMode ? claudePlanTools() : CLAUDE_TOOLS,
             settingSources: [],
@@ -288,20 +408,33 @@ export function runClaudeTurn(
             ...(conn.binaryPath ? { pathToClaudeCodeExecutable: conn.binaryPath } : {}),
             env: provider.env(conn),
             stderr: () => {},
+            // Forge's sub-agent types (§8.2); the gate refuses any other subagent_type.
+            agents: CLAUDE_AGENTS,
             canUseTool: async (
                 toolName: string,
                 input: Record<string, unknown>,
-                opts: { signal: AbortSignal; toolUseID?: string }
+                opts: { signal: AbortSignal; toolUseID?: string; agentID?: string }
             ) => {
                 const turn = cs.turn as TurnState | null;
                 if (!turn) return { behavior: 'deny', message: 'Forge has no active turn for this tool request.' };
+                // A sub-agent's call: remember whose it is, so its approval card and ledger entry go to its chat.
+                const child = opts.agentID ? childFor(reg, opts.agentID, opts.toolUseID) : null;
+                if (child && 'taskId' in child && opts.toolUseID)
+                    reg.toolAgent.set(opts.toolUseID, (child as NativeChild).taskId);
+                if (child && (toolName === 'AskUserQuestion' || toolName === 'ExitPlanMode'))
+                    return {
+                        behavior: 'deny',
+                        message: "Sub-agents don't ask the user: put the question in your final report.",
+                    };
                 if (toolName === 'AskUserQuestion') return answerQuestion(cs, turn, input, opts.toolUseID, opts.signal);
                 if (toolName === 'ExitPlanMode') return capturePlan(turn, input, opts.toolUseID);
-                return gate(toolName, input, { toolUseID: opts.toolUseID });
+                return gate(toolName, input, { toolUseID: opts.toolUseID, agentID: opts.agentID });
             },
             hooks: {
                 PreToolUse: [{ hooks: [preWrite] }],
                 PostToolUse: [{ hooks: [postWrite(cs)] }],
+                // Native sub-agents start from their task, not this session's prompt (ClaudeAdapterV2.ts:2572).
+                SubagentStart: [{ hooks: [subagentStart(reg, orientation)] }],
             },
         } as any);
         cs.messages = cs.session[Symbol.asyncIterator]();
@@ -335,6 +468,91 @@ export function runClaudeTurn(
             },
         };
     };
+
+    /**
+     * The sub-agent a call comes from: by the SDK's agent id (the task id), else by the child tool call it belongs to.
+     * An agent id Forge doesn't know fails closed: it may read, never write.
+     * @param reg the session's sub-agents
+     * @param agentID the SDK's agentID (absent for the parent's own calls)
+     * @param toolUseID the call
+     */
+    const childFor = (
+        reg: NativeRegistry,
+        agentID: string | undefined,
+        toolUseID: string | undefined
+    ): NativeChild | GateChild | null => {
+        const byId = agentID ? reg.byTask.get(agentID) : undefined;
+        if (byId) return byId;
+        const viaTool = toolUseID ? reg.toolAgent.get(toolUseID) : undefined;
+        if (viaTool && reg.byTask.get(viaTool)) return reg.byTask.get(viaTool)!;
+        if (!agentID) return null;
+        const active = [...reg.byTask.values()].filter((c) => !c.settled);
+        return active.length === 1 ? active[0]! : { role: 'research', pageKey: `agent:${agentID.slice(0, 40)}` };
+    };
+
+    /**
+     * The gate's check of an Agent / Task launch: Forge's type, a builder's `Owns:` paths (valid, never the parent's,
+     * not owned by a running sub-agent), and the concurrency cap. An allowed launch waits for its task_started.
+     * @returns the refusal ('' = start it)
+     */
+    const checkLaunch = (reg: NativeRegistry, input: Record<string, unknown>, toolUseID: string | undefined) => {
+        const role = SUBAGENT_TYPES[String(input.subagent_type) as keyof typeof SUBAGENT_TYPES];
+        const running = activeSubagents(ctx, project.id).length + reg.pending.size;
+        if (running >= MAX_RUNNING_SUBAGENTS)
+            return `${MAX_RUNNING_SUBAGENTS} sub-agents are already running in this project: wait for one to finish.`;
+        let owns: string[] | undefined;
+        if (role === 'build') {
+            owns = ownsFromPrompt(String(input.prompt || ''));
+            if (!owns.length)
+                return 'A builder\'s prompt starts with the paths it owns: "Owns: components/@<ns>/<key>/**".';
+            const why = ownsRefusal(
+                ctx,
+                project.id,
+                owns,
+                [...reg.pending.values()].flatMap((p) => (p.owns ? [p.owns] : []))
+            );
+            if (why) return why;
+        }
+        reg.pending.set(toolUseID || randomUUID(), {
+            role,
+            ...(owns ? { owns } : {}),
+            title: String(input.description || 'Sub-agent'),
+            prompt: String(input.prompt || ''),
+            ...(typeof input.model === 'string' ? { model: input.model } : {}),
+        });
+        return '';
+    };
+
+    /**
+     * The SubagentStart hook: the child's role, owned paths, browser page and the ownership rules, then the
+     * orientation (a native sub-agent doesn't get this session's system prompt).
+     * @param reg the session's sub-agents
+     * @param orientation the session's orientation text
+     */
+    const subagentStart =
+        (reg: NativeRegistry, orientation: string): HookCallback =>
+        async (input: any) => {
+            if (input.hook_event_name !== 'SubagentStart') return {};
+            const c = childFor(reg, String(input.agent_id || ''), undefined);
+            const rec =
+                c && 'taskId' in c
+                    ? ctx.store.chat(project.id, chat.id)?.subagents?.find((s) => s.id === c.taskId)
+                    : undefined;
+            const layer = subagentLayer(
+                rec || {
+                    role: input.agent_type === 'builder' ? 'build' : 'research',
+                    owns: c?.owns,
+                    title: 'Sub-agent',
+                    pageKey: c?.pageKey || '',
+                }
+            );
+            return {
+                hookSpecificOutput: {
+                    hookEventName: 'SubagentStart',
+                    additionalContext: orientation ? `${layer}\n\n---\n\n${orientation}` : layer,
+                },
+            };
+        };
 
     /** File contents before a write, keyed by tool use id (the PostToolUse hook records the edit). */
     const before = new Map<string, { rel: string; text: string | null }>();
@@ -374,9 +592,16 @@ export function runClaudeTurn(
             before.delete(id);
             const { abs } = resolveInRoot(project.path, b.rel);
             const after = existsSync(abs) ? readFileSync(abs, 'utf8') : null;
+            // A sub-agent's write: recorded on its chat with the parent's id and turn, so the parent's undo covers it.
+            const reg = registry(cs);
+            const taskId =
+                (input.agent_id && reg.byTask.has(input.agent_id) && input.agent_id) || reg.toolAgent.get(id);
+            const kid = taskId ? reg.byTask.get(taskId) : undefined;
             const rec = ctx.ledger.record(
                 project.id,
-                { chatId: chat.id, turnId, path: b.rel, kind: 'agent' },
+                kid
+                    ? { chatId: kid.childChatId, parentChatId: chat.id, turnId: kid.turnId, path: b.rel, kind: 'agent' }
+                    : { chatId: chat.id, turnId, path: b.rel, kind: 'agent' },
                 b.text,
                 after
             );
@@ -387,6 +612,8 @@ export function runClaudeTurn(
             };
             (cs.turn as TurnState | null)?.edits.set(id, edit);
             ctx.bus.emit({ type: 'files', projectId: project.id });
+            // Sub-agents never write plans (parent-only), so a plan write is always the parent's.
+            if (kid) return {};
             // A plan file: record it on the chat, and hand its check problems to Claude with the tool's result.
             const plan = notePlanWrite(ctx, project.id, chat.id, turnId, b.rel, after);
             if (!plan || after === null) return {};
@@ -433,6 +660,9 @@ export function runClaudeTurn(
         const turn = cs.turn as TurnState | null;
         if (!turn) return { approved: false };
         const id = req.toolUseID || randomUUID();
+        const reg = registry(cs);
+        const kid = reg.byTask.get(reg.toolAgent.get(id) || '');
+        if (kid) return askForChild(turn, kid, id, req);
         ensureTool(turn, id, req.toolName, req.input);
         const approvalId = `sdk:${randomUUID()}`;
         turn.writer.write({ type: 'tool-approval-request', approvalId, toolCallId: id, reason: req.reason });
@@ -445,6 +675,193 @@ export function runClaudeTurn(
         });
         if (!a.approved) turn.declined.add(id);
         return a;
+    };
+
+    /**
+     * A sub-agent's approval (the reference app's child thread approvals): the request goes into the child's chat, the
+     * parent's view shows it above its composer, and the call stays parked under the child's chat id until answered.
+     */
+    const askForChild = async (
+        turn: TurnState,
+        kid: NativeChild,
+        id: string,
+        req: { toolName: string; input: Record<string, unknown>; reason: string }
+    ) => {
+        const t = uiTool(req.toolName, req.input, project.path);
+        kid.transcript.toolStart(id, t.name, t.input);
+        const approvalId = `sdk:${randomUUID()}`;
+        kid.transcript.approvalRequest(id, approvalId, req.reason);
+        updateSubagent(ctx, project.id, chat.id, kid.taskId, { status: 'waiting', progress: 'Waiting for approval' });
+        const a = await provider.park(approvalId, kid.childChatId, abort.signal);
+        kid.transcript.approvalResponse(id, a.approved);
+        if (!a.approved) turn.declined.add(id);
+        updateSubagent(ctx, project.id, chat.id, kid.taskId, { status: 'running', progress: undefined });
+        return { approved: a.approved };
+    };
+
+    /**
+     * Writes one routed frame into a sub-agent's transcript: its text and tool calls under Forge's names, its tool
+     * results, its model and usage.
+     * @param turn the parent's turn
+     * @param kid the sub-agent
+     * @param m an assistant or user message with its parent_tool_use_id
+     */
+    const routeChild = (turn: TurnState, kid: NativeChild, m: any) => {
+        const reg = registry(turn.session);
+        if (m.type === 'assistant') {
+            const model = String(m.message?.model || '').trim();
+            // "<synthetic>" marks Claude Code's own notices, not the sub-agent's model (ClaudeAdapterV2.ts:8076).
+            if (model && model !== '<synthetic>' && model !== kid.model) {
+                kid.model = model;
+                updateSubagent(ctx, project.id, chat.id, kid.taskId, { executedModel: model });
+            }
+            kid.transcript.usage(String(m.message?.id || ''), m.message?.usage);
+            for (const block of (m.message?.content || []) as any[]) {
+                if (block.type === 'tool_use') {
+                    const t = uiTool(
+                        String(block.name).replace(/^mcp__claude_ai_/, 'mcp__'),
+                        block.input || {},
+                        project.path
+                    );
+                    reg.toolAgent.set(block.id, kid.taskId);
+                    kid.transcript.toolStart(block.id, t.name, t.input);
+                } else if (block.type === 'text' && block.text) kid.transcript.text(block.text);
+            }
+            return;
+        }
+        if (m.type !== 'user' || m.isReplay) return;
+        for (const block of (Array.isArray(m.message?.content) ? m.message.content : []) as any[]) {
+            if (block.type !== 'tool_result') continue;
+            const name = kid.transcript.toolName(block.tool_use_id);
+            if (!name) continue;
+            if (turn.declined.has(block.tool_use_id)) {
+                kid.transcript.toolDenied(block.tool_use_id);
+                continue;
+            }
+            const text = resultText(block.content);
+            if (block.is_error)
+                kid.transcript.toolError(
+                    block.tool_use_id,
+                    text.replace(/^<tool_use_error>|<\/tool_use_error>$/g, '').slice(0, 2000)
+                );
+            else
+                kid.transcript.toolOutput(
+                    block.tool_use_id,
+                    toolOutput(
+                        name,
+                        kid.transcript.toolInput(block.tool_use_id),
+                        text,
+                        turn.edits.get(block.tool_use_id)
+                    )
+                );
+        }
+    };
+
+    /**
+     * A frame from inside a sub-agent (its parent_tool_use_id names the parent's Agent call): routed to the child, or
+     * buffered until its task_started registers the child (ClaudeAdapterV2.ts:6698).
+     */
+    const childFrame = (turn: TurnState, parentToolUseId: string, m: any) => {
+        const reg = registry(turn.session);
+        const kid = reg.byTask.get(reg.byToolUse.get(parentToolUseId) || '');
+        if (kid) return routeChild(turn, kid, m);
+        const frames = reg.buffered.get(parentToolUseId) || [];
+        if (frames.length < 200) frames.push(m);
+        reg.buffered.set(parentToolUseId, frames);
+    };
+
+    /** system/task_started: a sub-agent began (or a resumed one reopened): its child chat and status record. */
+    const taskStarted = (turn: TurnState, m: any) => {
+        const reg = registry(turn.session);
+        const toolUseId = String(m.tool_use_id || '');
+        if (!toolUseId) return;
+        const launch = reg.pending.get(toolUseId);
+        const isAgent =
+            !!launch ||
+            m.task_type === 'local_agent' ||
+            !!m.subagent_type ||
+            turn.tools.get(toolUseId)?.name === 'subagent';
+        if (!isAgent) return;
+        reg.pending.delete(toolUseId);
+        const known = reg.byTask.get(m.task_id);
+        if (known) {
+            // Only task_started reopens a settled task (ClaudeAdapterV2.ts:8753).
+            known.settled = false;
+            updateSubagent(ctx, project.id, chat.id, m.task_id, { status: 'running' }, true);
+            return;
+        }
+        const type = String(m.subagent_type || turn.tools.get(toolUseId)?.input.type || '');
+        const role = launch?.role || (type === 'builder' ? 'build' : 'research');
+        const owns = launch?.owns ?? (role === 'build' ? ownsFromPrompt(String(m.prompt || '')) : undefined);
+        const rec = startSubagent(
+            ctx,
+            project.id,
+            chat.id,
+            {
+                id: String(m.task_id),
+                parentNodeId: toolUseId,
+                origin: 'provider_native',
+                nativeTaskRef: String(m.task_id),
+                prompt: String(m.prompt || launch?.prompt || ''),
+                title: String(m.description || launch?.title || 'Sub-agent'),
+                role,
+                ...(owns?.length ? { owns } : {}),
+                model: launch?.model || '',
+                turnId: turn.turnId,
+            },
+            selection
+        );
+        const kid: NativeChild = {
+            taskId: rec.id,
+            toolUseId,
+            childChatId: rec.childChatId,
+            role: rec.role,
+            ...(rec.owns ? { owns: rec.owns } : {}),
+            pageKey: rec.pageKey,
+            turnId: turn.turnId,
+            transcript: new ClaudeChildTranscript(ctx, project.id, rec.childChatId, rec.prompt, selection),
+            settled: false,
+        };
+        reg.byTask.set(rec.id, kid);
+        reg.byToolUse.set(toolUseId, rec.id);
+        const early = reg.buffered.get(toolUseId) || [];
+        reg.buffered.delete(toolUseId);
+        for (const f of early) routeChild(turn, kid, f);
+    };
+
+    /**
+     * Settles a sub-agent once: its record's status and result, its transcript's end, and its usage row (the tokens
+     * are already in the parent's result, so the row is marked inParent).
+     */
+    const settleChild = (kid: NativeChild, status: SubagentStatus, result?: string, error?: string) => {
+        if (kid.settled) return;
+        kid.settled = true;
+        const current = ctx.store.chat(project.id, chat.id)?.subagents?.find((s) => s.id === kid.taskId);
+        // A Stop from the UI already settled it as cancelled: keep that.
+        const final = current?.status === 'cancelled' ? 'cancelled' : status;
+        kid.transcript.finish(final === 'failed' ? error || result : undefined, kid.model);
+        updateSubagent(ctx, project.id, chat.id, kid.taskId, {
+            status: final,
+            result: result || finalReport(ctx.store.chat(project.id, kid.childChatId)) || undefined,
+            progress: undefined,
+        });
+        provider.declineAll(kid.childChatId);
+        const t = kid.transcript.totals();
+        if (t.input || t.output)
+            recordUsage(ctx.core.home, {
+                at: new Date().toISOString(),
+                projectId: project.id,
+                chatId: kid.childChatId,
+                parentChatId: chat.id,
+                inParent: true,
+                messageId: '',
+                kind: 'run',
+                connectionId: conn.id,
+                connectionKind: conn.kind,
+                model: kid.model || selection.model,
+                ...t,
+                cost: null,
+            });
     };
 
     /** Claude's AskUserQuestion → Forge's ask card; the answer goes back as the tool's answers. */
@@ -482,6 +899,7 @@ export function runClaudeTurn(
             if (cs.idle) clearTimeout(cs.idle);
             const turn: TurnState = {
                 writer,
+                session: cs,
                 chatId: chat.id,
                 turnId,
                 tools: new Map(),
@@ -496,6 +914,7 @@ export function runClaudeTurn(
             // starts fresh from the saved session id.
             const onAbort = () => {
                 provider.declineAll(chat.id);
+                for (const kid of registry(cs).byTask.values()) provider.declineAll(kid.childChatId);
                 void cs.session.interrupt().finally(() => provider.closeSession(chat.id));
             };
             abort.signal.addEventListener('abort', onAbort, { once: true });
@@ -559,6 +978,11 @@ export function runClaudeTurn(
                         (chat as any).sdkSessionId = m.session_id;
                         cs.sessionId = m.session_id;
                     }
+                    // A sub-agent's frames (§8.2): routed by parent_tool_use_id into its own chat.
+                    if ((m.type === 'assistant' || m.type === 'user') && m.parent_tool_use_id) {
+                        childFrame(turn, String(m.parent_tool_use_id), m);
+                        continue;
+                    }
                     if (m.type === 'stream_event') {
                         if (m.parent_tool_use_id) continue;
                         const ev: any = m.event;
@@ -594,7 +1018,6 @@ export function runClaudeTurn(
                         continue;
                     }
                     if (m.type === 'assistant') {
-                        if (m.parent_tool_use_id) continue;
                         const id = m.message?.id || '';
                         for (const block of (m.message?.content || []) as any[]) {
                             if (block.type === 'tool_use') {
@@ -617,7 +1040,7 @@ export function runClaudeTurn(
                         continue;
                     }
                     if (m.type === 'user') {
-                        if (m.parent_tool_use_id || (m as any).isReplay) continue;
+                        if ((m as any).isReplay) continue;
                         const content = Array.isArray(m.message?.content) ? m.message.content : [];
                         for (const block of content as any[]) {
                             if (block.type !== 'tool_result') continue;
@@ -640,6 +1063,28 @@ export function runClaudeTurn(
                                 continue;
                             }
                             const text = resultText(block.content);
+                            // An Agent call's result is its sub-agent's final report (the reference app's
+                            // subagentResultForRun): it settles the child if task_notification hasn't yet.
+                            if (t.name === 'subagent' && !block.is_error) {
+                                const reg = registry(cs);
+                                const kid = reg.byTask.get(reg.byToolUse.get(block.tool_use_id) || '');
+                                if (kid) {
+                                    settleChild(kid, 'completed', text);
+                                    updateSubagent(ctx, project.id, chat.id, kid.taskId, {
+                                        result: text.slice(0, 12_000) || undefined,
+                                        delivered: true,
+                                    });
+                                }
+                                writer.write({
+                                    type: 'tool-output-available',
+                                    toolCallId: block.tool_use_id,
+                                    output: {
+                                        report: text.slice(0, 16_000),
+                                        ...(kid ? { subagentId: kid.taskId, childChatId: kid.childChatId } : {}),
+                                    },
+                                });
+                                continue;
+                            }
                             if (block.is_error) {
                                 writer.write({
                                     type: 'tool-output-error',
@@ -659,6 +1104,26 @@ export function runClaudeTurn(
                         if (stepOpen) {
                             writer.write({ type: 'finish-step' });
                             stepOpen = false;
+                        }
+                        continue;
+                    }
+                    if (m.type === 'system' && m.subtype === 'task_started') {
+                        taskStarted(turn, m);
+                        continue;
+                    }
+                    if (m.type === 'system' && m.subtype === 'task_progress') {
+                        const kid = registry(cs).byTask.get(String((m as any).task_id));
+                        const line = String((m as any).summary || (m as any).description || '').trim();
+                        if (kid && !kid.settled && line)
+                            updateSubagent(ctx, project.id, chat.id, kid.taskId, { progress: line, status: 'running' });
+                        continue;
+                    }
+                    if (m.type === 'system' && m.subtype === 'task_notification') {
+                        const kid = registry(cs).byTask.get(String((m as any).task_id));
+                        if (kid) {
+                            const status = notificationStatus(m);
+                            const summary = String((m as any).summary || '');
+                            settleChild(kid, status, status === 'completed' ? undefined : summary, summary);
                         }
                         continue;
                     }
@@ -711,6 +1176,11 @@ export function runClaudeTurn(
                 }
             } finally {
                 abort.signal.removeEventListener('abort', onAbort);
+                // Sub-agents this turn started that never ended are interrupted (endOrphanedNativeSubagent).
+                for (const kid of registry(cs).byTask.values())
+                    if (!kid.settled && kid.turnId === turnId)
+                        settleChild(kid, 'interrupted', undefined, 'Interrupted: the parent turn ended first.');
+                registry(cs).pending.clear();
                 cs.turn = null;
                 if (provider.sessions.get(chat.id) === cs) provider.touch(cs);
             }

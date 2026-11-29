@@ -36,6 +36,10 @@ import {
     MapPinIcon,
     ListTodoIcon,
     FileTextIcon,
+    GitCompareArrowsIcon,
+    ListChecksIcon,
+    RecycleIcon,
+    CodeXmlIcon,
     type LucideIcon,
 } from 'lucide-react';
 import { cn, clock } from '@/lib/utils';
@@ -305,6 +309,10 @@ const MCP_ICONS: Record<string, LucideIcon> = {
     workspace_status: GitCompareIcon,
     workspace_diff: GitCompareIcon,
     workspace_push: UploadIcon,
+    ref_compare: GitCompareArrowsIcon,
+    ref_facts: CodeXmlIcon,
+    plan_check: ListChecksIcon,
+    reuse_report: RecycleIcon,
 };
 
 /** Past tense of the agent browser's actions. */
@@ -318,6 +326,58 @@ const ACTED: Record<string, string> = {
     select: 'Selected',
 };
 
+/**
+ * The rows of the parity tools (.plans/forge-portal-builder.md §9): "Compared esc-home with /cases" with the result's
+ * counts as meta, "Recorded C1: pass", "Read the reuse report" with the reuse share, "Read source facts of …".
+ */
+function describeParity(name: string, i: any, o: any, running: boolean, icon: LucideIcon): RowView {
+    const r = o.result || {};
+    const mono = (t: string) => <span className="font-mono text-[12.5px]">{t}</span>;
+    const error = o.error ? String(o.error).split('\n')[0]!.slice(0, 80) : o.refused ? 'refused' : undefined;
+    if (name === 'ref_compare') {
+        const bits: string[] = [];
+        if (Array.isArray(r.sourceMismatches)) bits.push(`${r.sourceMismatches.length} source`);
+        if (Array.isArray(r.styleMismatches)) bits.push(`${r.styleMismatches.length} style`);
+        if (r.pixels) bits.push(`${r.pixels.percent}% pixels`);
+        return {
+            icon,
+            label: (
+                <>
+                    {running ? 'Comparing' : 'Compared'} {mono(String(i.ref || ''))} with {mono(`/${i.route || ''}`)}
+                </>
+            ),
+            meta: error || (bits.length ? bits.join(' · ') : undefined),
+        };
+    }
+    if (name === 'plan_check')
+        return {
+            icon,
+            label: (
+                <>
+                    {running ? 'Recording' : 'Recorded'} {mono(String(i.item || ''))}: {String(i.status || '')}
+                </>
+            ),
+            meta:
+                error ||
+                (r.gate?.blocking?.length ? `phase ${r.gate.phase} waits on ${r.gate.blocking.length}` : undefined),
+        };
+    if (name === 'reuse_report')
+        return {
+            icon,
+            label: <>{running ? 'Reading the reuse report' : 'Read the reuse report'}</>,
+            meta: error || (r.placements ? `${r.placements.reusePercent}% reuse` : undefined),
+        };
+    return {
+        icon,
+        label: (
+            <>
+                {running ? 'Reading source facts of' : 'Read source facts of'} {mono(String(i.id || ''))}
+            </>
+        ),
+        meta: error || (r.files ? `${r.files} files` : undefined),
+    };
+}
+
 /** One MCP tool call's row: an icon by tool, a label from its most telling argument. */
 function describeMcp(p: ToolPart, running: boolean): RowView {
     const name = toolName(p);
@@ -326,6 +386,9 @@ function describeMcp(p: ToolPart, running: boolean): RowView {
     const icon = MCP_ICONS[name] || (name.startsWith('dev_') ? GlobeIcon : DiamondIcon);
     // The data tools name their table (the work row shows which tables were read or sampled); data_graphql's query
     // is a document, not a label.
+    // The parity tools: what was compared (reference vs route) or recorded (item and status), with the result's numbers.
+    if (name === 'ref_compare' || name === 'plan_check' || name === 'reuse_report' || name === 'ref_facts')
+        return describeParity(name, i, o, running, icon);
     const arg = name.startsWith('data_')
         ? name === 'data_graphql'
             ? ''

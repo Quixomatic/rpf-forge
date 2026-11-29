@@ -22,6 +22,7 @@ import { MenuContent, MenuItem, MenuRoot, MenuSeparator, MenuTrigger, Tip } from
 import { Composer, type InteractionMode, type ModelChoice, type PendingApproval, type SafetyState } from './composer';
 import { Timeline, fmtTokens, fmtUsd, type ForgeMessage } from './timeline';
 import { BrowserWrites } from './browser-writes';
+import { ChildApprovals } from './subagents';
 import { ChatContext, describe, toolName, type ToolPart } from './work-rows';
 import type { AttachmentFilePart } from '@/lib/attachments';
 
@@ -386,6 +387,7 @@ function ChatInner({
             </ChatContext.Provider>
             <div className="px-3 pt-1.5 pb-3 sm:px-12 sm:pt-2 sm:pb-4">
                 <BrowserWrites chatId={chatId} />
+                <ChildApprovals projectId={projectId} chatId={chatId} />
                 <Composer
                     // A run started before a reload (or in another tab) still shows Stop, which always frees the chat.
                     running={running || !!serverRunning}

@@ -9,6 +9,7 @@ import { projectDir } from '../paths.ts';
 import type { ModelSelection } from '../settings.ts';
 import { describeReferenceImage } from '../describe.ts';
 import { attachmentsDir } from '../attachments.ts';
+import { childMcpRefusal } from '../claude/gate.ts';
 
 /**
  * rpf's MCP tools for the agent (design §5.1): one `rpf mcp --profile <p>` child per open project (stdio, the CLI's
@@ -59,6 +60,8 @@ export function classifyMcpTool(name: string, readOnly: boolean): McpEffect {
     // A capture opens a page in the capture browser; keeping files as a reference only writes references/.
     if (name === 'ref_capture') return 'capture';
     if (name === 'ref_add') return 'local-write';
+    // plan_check only ticks a parity item and writes its `> check:` line in the plan file (§9.4): a local write.
+    if (name === 'plan_check') return 'local-write';
     if (LOCAL_CREATE_TOOLS.has(name)) return 'local-write';
     // workspace_pull / resolve / rename rewrite local files from the instance or change the manifest.
     if (name.startsWith('workspace_')) return readOnly ? 'read' : 'workspace-write';
@@ -244,6 +247,9 @@ export class McpManager {
      * @param projectId the project
      * @param safety the chat's switches (remote write tools appear only with remoteWrites)
      * @param readOnly plan mode: only the read tools
+     * @param model.child a sub-agent's run (.plans/forge-portal-builder.md §8.3): dev_* calls drive its own page
+     *   (`page` pinned, like `workspace`), a research sub-agent gets the read tools only, pushes and workspace writes
+     *   stay with the parent, and scaffold_component only creates inside its owned paths
      * @returns the tools, or an error text explaining why none are available (no profile, start failure)
      */
     async tools(
@@ -252,8 +258,13 @@ export class McpManager {
         chatId = '',
         onCreate?: (rel: string, text: string) => void,
         readOnly = false,
-        model: { vision?: boolean; chatModel?: ModelSelection } = {}
+        model: {
+            vision?: boolean;
+            chatModel?: ModelSelection;
+            child?: { pageKey: string; role: 'research' | 'build'; owns?: string[] };
+        } = {}
     ): Promise<{ tools: ToolSet; error?: string }> {
+        const child = model.child;
         const project = this.ctx.store.project(projectId);
         if (!project) return { tools: {}, error: 'Unknown project' };
         let e: Entry;
@@ -268,6 +279,10 @@ export class McpManager {
             if (effect === 'never') continue;
             if (effect === 'remote-write' && !safety.remoteWrites) continue;
             if (readOnly && effect !== 'read' && !REF_WRITE_TOOLS.has(d.name)) continue;
+            // A sub-agent never sees the tools it may not use (the parent's pushes and workspace writes; a
+            // researcher's writes).
+            if (child && childMcpRefusal(d.name, effect, { id: 'x/probe' }, { role: child.role, owns: ['**'] }))
+                continue;
             const schema = structuredClone(d.inputSchema || { type: 'object', properties: {} });
             const pinned = !!schema.properties?.workspace;
             if (pinned) {
@@ -275,6 +290,10 @@ export class McpManager {
                 if (Array.isArray(schema.required))
                     schema.required = schema.required.filter((r: string) => r !== 'workspace');
             }
+            // A sub-agent's dev_* tools (and ref_compare) drive its own page: the key is pinned, not the model's to choose.
+            const pagePinned =
+                !!child && (d.name.startsWith('dev_') || d.name === 'ref_compare') && !!schema.properties?.page;
+            if (pagePinned) delete schema.properties.page;
             out[d.name] = tool({
                 description: d.description || d.name,
                 inputSchema: jsonSchema(schema),
@@ -286,6 +305,12 @@ export class McpManager {
                     // The chat driving the browser decides about its writes (Browser writes, write-gate.ts).
                     if (d.name.startsWith('dev_') && chatId) this.ctx.writes.browserChat.set(projectId, chatId);
                     if (pinned) args.workspace = project.path;
+                    if (pagePinned) args.page = child!.pageKey;
+                    // A builder creates components only inside the folders it owns.
+                    if (child) {
+                        const why = childMcpRefusal(d.name, effect, args, child);
+                        if (why) return { refused: true, message: why };
+                    }
                     if (effect === 'push') {
                         // A planHash means a real push: that only happens from the push dialog, after the user's review.
                         if (args.planHash)
@@ -301,11 +326,23 @@ export class McpManager {
                     // The agent browser may have moved: the Preview's "Open <route>" chip follows it.
                     if (d.name.startsWith('dev_')) this.ctx.bus.emit({ type: 'agent', projectId, running: true });
                     if (REF_WRITE_TOOLS.has(d.name) && !r?.isError) this.ctx.bus.emit({ type: 'refs', projectId });
+                    // A comparison is saved under .forge/compare (the Compare tab lists them); a parity result edits
+                    // the plan file (the Build plan tab and the plan card re-read it).
+                    if (d.name === 'ref_compare' && !r?.isError) this.ctx.bus.emit({ type: 'refs', projectId });
+                    if (d.name === 'plan_check' && !r?.isError) this.ctx.bus.emit({ type: 'files', projectId });
                     // A model without vision gets ref_view's description instead of the image: made once by the
                     // vision helper and cached in ref.json (§10).
                     if (d.name === 'ref_view' && model.vision === false && !r?.isError)
                         return this.describeView(project, r, model.chatModel);
-                    return this.convert(projectId, r);
+                    const converted: any = this.convert(projectId, r);
+                    // A model without vision compares by numbers (§10): the composite stays out of its context; the
+                    // UI still shows it from the compare id.
+                    if (d.name === 'ref_compare' && model.vision === false && converted.screenshots) {
+                        delete converted.screenshots;
+                        converted.note =
+                            "This model can't see images: comparison uses measurements (the source and style tables, the pixel numbers).";
+                    }
+                    return converted;
                 },
                 toModelOutput: ({ output }: { output: any }) => this.forModel(projectId, output, d.name),
             });

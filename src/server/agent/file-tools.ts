@@ -148,12 +148,21 @@ export function grepForModel(o: any): { type: 'text'; value: string } | { type: 
  * @param root the project folder (absolute)
  * @param onWrite ledger hook
  * @param readRoots folders read_file may also read (absolute paths only): the chat attachment store
+ * @param guard a sub-agent's ownership check (.plans/forge-portal-builder.md §8.3): rel → refusal ('' = allowed),
+ *   applied to every write, rename and delete after the sandbox's own refusals
  */
-export function fileTools(root: string, onWrite: WriteHook = () => {}, readRoots: string[] = []): ToolSet {
+export function fileTools(
+    root: string,
+    onWrite: WriteHook = () => {},
+    readRoots: string[] = [],
+    guard?: (rel: string) => string
+): ToolSet {
+    /** The sandbox's refusals, then the ownership guard. */
+    const refusal = (rel: string) => writeRefusal(rel) || guard?.(rel) || '';
     /** Writes a file inside the root after the refusal checks, creating folders. */
     const write = (path: string, content: string) => {
         const { abs, rel } = resolveInRoot(root, path);
-        const why = writeRefusal(rel);
+        const why = refusal(rel);
         if (why) throw new SandboxError(why);
         if (Buffer.byteLength(content) > MAX_WRITE_BYTES) throw new SandboxError(`${rel}: over 2 MB, refused`);
         const before = existsSync(abs) ? readFileSync(abs, 'utf8') : null;
@@ -299,7 +308,7 @@ export function fileTools(root: string, onWrite: WriteHook = () => {}, readRoots
                 const a = resolveInRoot(root, from);
                 const b = resolveInRoot(root, to);
                 for (const r of [a.rel, b.rel]) {
-                    const why = writeRefusal(r);
+                    const why = refusal(r);
                     if (why) throw new SandboxError(why);
                 }
                 if (!existsSync(a.abs)) return { error: `${a.rel} not found` };
@@ -316,7 +325,7 @@ export function fileTools(root: string, onWrite: WriteHook = () => {}, readRoots
             needsApproval: true,
             execute: async ({ path }) => {
                 const { abs, rel } = resolveInRoot(root, path);
-                const why = writeRefusal(rel);
+                const why = refusal(rel);
                 if (why) throw new SandboxError(why);
                 if (!existsSync(abs)) return { path: rel, error: 'not found' };
                 const isDir = statSync(abs).isDirectory();

@@ -104,6 +104,76 @@ export interface PlanRecord {
     supersededBy?: string;
 }
 
+/**
+ * A sub-agent's status: the reference app's values (OrchestrationV2Subagent, orchestrationV2.ts:1038-1079), so the
+ * timeline, the side pane and the Build plan tab read them the same way.
+ */
+export type SubagentStatus =
+    | 'idle'
+    | 'pending'
+    | 'running'
+    | 'waiting'
+    | 'completed'
+    | 'failed'
+    | 'cancelled'
+    | 'interrupted';
+
+/** Statuses a sub-agent no longer leaves on its own (the reference app's settled set). */
+export const SETTLED_SUBAGENT = new Set<SubagentStatus>(['completed', 'failed', 'cancelled', 'interrupted']);
+
+/**
+ * One sub-agent of a chat (.plans/forge-portal-builder.md §8.2): the reference app's status record, kept on the parent
+ * chat's `subagents[]` and pushed to the browser as a `subagent` event on every change.
+ */
+export interface SubagentRecord {
+    /** Stable id: the Claude task id, or `d<n>` for a delegate call. */
+    id: string;
+    /** The tool call that started it (Claude's Agent / Task call, or the delegate call): its timeline row. */
+    parentNodeId: string;
+    /** 'provider_native': a Claude Agent / Task sub-agent; 'app_owned': started by Forge's delegate tool (BYOK). */
+    origin: 'provider_native' | 'app_owned';
+    /** The child chat (`<parentChatId>:<id>`), never listed in the sidebar. */
+    childChatId: string;
+    /** Claude's task id (provider_native). */
+    nativeTaskRef?: string;
+    prompt: string;
+    title: string;
+    /** research: reads only; build: writes inside `owns`. */
+    role: 'research' | 'build';
+    /** Globs the sub-agent may write (build role). */
+    owns?: string[];
+    /** The model asked for ('' = the parent's). */
+    model: string;
+    /** The model that actually ran (Claude: read from the child's messages). */
+    executedModel?: string;
+    status: SubagentStatus;
+    /** The latest progress line (Claude task_progress, or the child's last tool). */
+    progress?: string;
+    /** The child's final report, once it ended. */
+    result?: string;
+    /** 'always' (default): an idle parent wakes when this child ends; 'settled_only': when all children have. */
+    completionWake?: 'always' | 'settled_only';
+    /** The agent browser page the child drives (its own page of the project's one browser). */
+    pageKey: string;
+    /** The parent turn (user message id) that started it. */
+    turnId: string;
+    startedAt: string;
+    completedAt?: string;
+    /** The child's result reached the parent (wait_agents, a wake turn, or the Claude Agent call's own result). */
+    delivered?: boolean;
+}
+
+/** A child chat's place under its parent (the reference app's thread lineage, orchestrationV2.ts:189-206). */
+export interface ChatLineage {
+    parentChatId: string;
+    rootChatId: string;
+    relationship: 'subagent';
+    /** The parent's turn (user message id) whose sub-agent this is: its edits undo with that turn. */
+    parentTurnId: string;
+    /** The sub-agent record id on the parent. */
+    subagentId: string;
+}
+
 export interface ChatRecord {
     format: 1;
     id: string;
@@ -133,6 +203,10 @@ export interface ChatRecord {
     interactionMode?: 'build' | 'plan';
     /** Plan files this chat's turns wrote (one record per file). */
     plans?: PlanRecord[];
+    /** A sub-agent's chat: its parent. Such chats are never listed and are deleted with the parent. */
+    lineage?: ChatLineage;
+    /** This chat's sub-agents (status records), oldest first. */
+    subagents?: SubagentRecord[];
     messages: ForgeUIMessage[];
 }
 
@@ -205,8 +279,25 @@ interface ProjectsIndex {
     projects: Record<string, { path: string; lastOpened: string; name?: string }>;
 }
 
-/** Chat ids are uuids (or test ids): letters, digits and '-'. */
-const CHAT_ID = /^[A-Za-z0-9-]{1,80}$/;
+/**
+ * Chat ids are uuids (or test ids): letters, digits and '-'. A sub-agent's chat is `<parent id>:<sub-agent id>` (the
+ * reference app's `${providerThread.id}:${taskId}`), stored as `<parent id>~<sub-agent id>.json` since Windows file
+ * names can't hold ':'.
+ */
+const CHAT_ID = /^[A-Za-z0-9-]{1,80}(?::[A-Za-z0-9_-]{1,80})?$/;
+
+/**
+ * What a parent chat's sidebar row shows for its children (the reference sidebar's pendingSubagentRequest,
+ * Sidebar.logic.ts:964-994): a child's pending approval or question bubbles up.
+ * @param own the parent's own wait state
+ * @param children the children's wait states
+ */
+export function bubbleWait(own: ChatWaitState, children: ChatWaitState[]): ChatWaitState {
+    if (own === 'approval' || own === 'input') return own;
+    if (children.includes('approval')) return 'approval';
+    if (children.includes('input')) return 'input';
+    return own;
+}
 
 export class Store {
     constructor(readonly home: string) {}
@@ -282,35 +373,46 @@ export class Store {
 
     private chatFile(projectId: string, chatId: string) {
         if (!CHAT_ID.test(chatId)) throw new Error('invalid chat id');
-        return join(projectDir(this.home, projectId), 'chats', `${chatId}.json`);
+        return join(projectDir(this.home, projectId), 'chats', `${chatId.replace(':', '~')}.json`);
     }
 
     /** The project's chats, newest first (summaries only). */
     chats(projectId: string): ChatSummary[] {
         const dir = join(projectDir(this.home, projectId), 'chats');
         if (!existsSync(dir)) return [];
-        return readdirSync(dir)
-            .filter((f) => f.endsWith('.json'))
-            .map((f) => {
-                try {
-                    const c = readJson<ChatRecord>(join(dir, f), null as any);
-                    return {
-                        id: c.id,
-                        title: c.title,
-                        updatedAt: c.updatedAt,
-                        messages: c.messages.length,
-                        model: c.model,
-                        ...chatWaitState(c),
-                        visitedAt: c.visitedAt || null,
-                        pinned: !!c.pinned,
-                        planReady: planReady(c),
-                    };
-                } catch {
-                    return null;
-                }
-            })
-            .filter((x): x is ChatSummary => !!x)
-            .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+        return (
+            readdirSync(dir)
+                // Sub-agent chats (`<parent>~<id>.json`) are never listed: they open from their parent.
+                .filter((f) => f.endsWith('.json') && !f.includes('~'))
+                .map((f) => {
+                    try {
+                        const c = readJson<ChatRecord>(join(dir, f), null as any);
+                        if (c.lineage) return null;
+                        const own = chatWaitState(c);
+                        // A child's pending approval or question shows on the parent's row.
+                        const kids = (c.subagents || []).map((s) => {
+                            const k = this.chat(projectId, s.childChatId);
+                            return k ? chatWaitState(k).waiting : null;
+                        });
+                        return {
+                            id: c.id,
+                            title: c.title,
+                            updatedAt: c.updatedAt,
+                            messages: c.messages.length,
+                            model: c.model,
+                            ...own,
+                            waiting: bubbleWait(own.waiting, kids),
+                            visitedAt: c.visitedAt || null,
+                            pinned: !!c.pinned,
+                            planReady: planReady(c),
+                        };
+                    } catch {
+                        return null;
+                    }
+                })
+                .filter((x): x is ChatSummary => !!x)
+                .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
+        );
     }
 
     /** One chat, or null. */
@@ -346,9 +448,28 @@ export class Store {
         return true;
     }
 
-    /** Deletes a chat file (the user asked for it in the UI). */
+    /**
+     * Deletes a chat file (the user asked for it in the UI), with its sub-agents' chats (the reference app deletes
+     * side threads with their parent, useThreadActions.ts:649-657).
+     */
     deleteChat(projectId: string, chatId: string): void {
         rmSync(this.chatFile(projectId, chatId), { force: true });
+        for (const id of this.childIds(projectId, chatId)) rmSync(this.chatFile(projectId, id), { force: true });
+    }
+
+    /**
+     * The ids of a chat's sub-agent chats on disk (`<chatId>~*.json`).
+     * @param projectId the project
+     * @param chatId the parent chat
+     */
+    childIds(projectId: string, chatId: string): string[] {
+        const dir = join(projectDir(this.home, projectId), 'chats');
+        if (!existsSync(dir) || chatId.includes(':')) return [];
+        const prefix = `${chatId}~`;
+        return readdirSync(dir)
+            .filter((f) => f.startsWith(prefix) && f.endsWith('.json'))
+            .map((f) => f.slice(0, -5).replace('~', ':'))
+            .filter((id) => CHAT_ID.test(id));
     }
 }
 

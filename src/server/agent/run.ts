@@ -47,6 +47,7 @@ import {
     type AttachmentMeta,
 } from '../../shared/attachments.ts';
 import { PLAN_CAPTURED, PLAN_MODE_INSTRUCTIONS, checkPlanText, notePlanWrite, saveCapturedPlan } from '../plans.ts';
+import { childWriteGuard, delegateTools, subagentLayer, subagentOf } from '../subagents.ts';
 
 /**
  * One agent run (design §4): the chat's history from disk plus the new message, `streamText` with the project's
@@ -416,6 +417,8 @@ export async function runChat(ctx: ForgeContext, body: ChatRequest): Promise<Res
                     at: new Date().toISOString(),
                     projectId: project.id,
                     chatId: chat.id,
+                    // A sub-agent's run: its row carries the parent, whose cost includes it.
+                    ...(chat.lineage ? { parentChatId: chat.lineage.parentChatId } : {}),
                     messageId: last.id,
                     kind: 'run',
                     connectionId: conn.id,
@@ -570,12 +573,23 @@ export async function modelRequest(
     // Cleared tool outputs and loaded tools carry over between turns, so the request prefix stays stable.
     const cleared = new Set(chat.context?.cleared || []);
     const loaded = new Set(chat.context?.tools || []);
-    // Every file write of this turn goes into the edit ledger (undo, diffs), keyed by the turn's user message.
-    const turnId = [...chat.messages].reverse().find((m) => m.role === 'user')?.id || '';
+    // A sub-agent's chat (§8): its role's tools, its ownership guard, its own browser page and its layer.
+    const sub = chat.lineage ? subagentOf(ctx, project.id, chat) : null;
+    // Every file write of this turn goes into the edit ledger (undo, diffs), keyed by the turn's user message. A
+    // sub-agent's writes are keyed by its parent's turn and carry the parent, so the parent's undo covers them.
+    const turnId = chat.lineage
+        ? chat.lineage.parentTurnId
+        : [...chat.messages].reverse().find((m) => m.role === 'user')?.id || '';
     const onWrite = (rel: string, before: string | null, after: string | null) => {
         const id = ctx.ledger.record(
             project.id,
-            { chatId: chat.id, turnId, path: rel, kind: 'agent' },
+            {
+                chatId: chat.id,
+                turnId,
+                path: rel,
+                kind: 'agent',
+                ...(chat.lineage ? { parentChatId: chat.lineage.parentChatId } : {}),
+            },
             before,
             after
         ).editId;
@@ -596,7 +610,11 @@ export async function modelRequest(
             onWrite(rel, null, text);
         },
         planMode,
-        { vision: images !== 'none', chatModel: selection }
+        {
+            vision: images !== 'none',
+            chatModel: selection,
+            ...(sub ? { child: { pageKey: sub.pageKey, role: sub.role, owns: sub.owns } } : {}),
+        }
     );
     // The current content hash of a project file (for "unchanged since your last read").
     const fileHash = (rel: string) => {
@@ -610,8 +628,14 @@ export async function modelRequest(
     const tools: ToolSet = trimTools(
         dedupeReads(
             {
-                // The chat attachment store is readable too (T3 hands agents attachment paths to read).
-                ...fileTools(project.path, onWrite, [attachmentsDir(ctx.core.home, project.id)]),
+                // The chat attachment store is readable too (T3 hands agents attachment paths to read). A sub-agent's
+                // writes pass its ownership guard.
+                ...fileTools(
+                    project.path,
+                    onWrite,
+                    [attachmentsDir(ctx.core.home, project.id)],
+                    sub ? childWriteGuard(sub) : undefined
+                ),
                 ...mcp.tools,
                 ask: askTool,
                 shell: shellTool(ctx, project.id),
@@ -626,6 +650,12 @@ export async function modelRequest(
     );
     tools.read_output = readOutputTool(ctx.ledger, project.id);
     tools.todo = todoTool;
+    // A research sub-agent's tool set has no writes at all (the guard would refuse them anyway).
+    if (sub?.role === 'research')
+        for (const name of ['write_file', 'edit_file', 'rename_path', 'delete_path']) delete tools[name];
+    // The parent's delegation tools (BYOK app-owned sub-agents); sub-agents do the work themselves.
+    const delegating = !planMode && !chat.lineage;
+    if (delegating) Object.assign(tools, delegateTools(ctx, project, chat.id, turnId, selection));
     if (planMode) {
         // Read-only: the file tools that write go, and propose_plan is how the turn ends (Claude: ExitPlanMode).
         for (const name of ['write_file', 'edit_file', 'rename_path', 'delete_path']) delete tools[name];
@@ -665,7 +695,13 @@ export async function modelRequest(
     // instance or the catalog changed.
     const orientation = ctx.core.orientation ? await ctx.core.orientation(project.path).catch(() => '') : '';
     const systemText =
-        systemPrompt(project.path, facts, ctx.core.agentGuide(), { deferred, orientation }) +
+        systemPrompt(project.path, facts, ctx.core.agentGuide(), {
+            deferred,
+            orientation,
+            ...(delegating ? { subagents: 'byok' as const } : {}),
+        }) +
+        // A sub-agent's own layer (role, paths, page, the ownership rules, the final report): after the stable layers.
+        (sub ? `\n\n---\n\n${subagentLayer(sub)}` : '') +
         (mcp.error ? `\n\nInstance tools are unavailable in this run (${mcp.error}). Work with the files only.` : '') +
         // Plan mode's instruction (the reference app's, for providers without a native plan mode): after the stable
         // layers, so a mode change only changes the tail.

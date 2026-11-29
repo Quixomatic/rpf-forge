@@ -139,6 +139,27 @@ export interface ForgeCore {
             title?: string;
         }
     ): Promise<Record<string, any>>;
+    /**
+     * ref_compare for the Compare tab (forge-core compare/compare.ts, the same function as `rpf refs compare` and the
+     * MCP's ref_compare): the reference against a route of the project's dev page, in a page of the agent browser
+     * Forge runs (`attach`). Resolves the saved result (`.forge/compare/<id>/result.json`); rejects with a readable
+     * message and a `code` (not_found, bad_region, no dev server…).
+     */
+    compareReference?(
+        dir: string,
+        input: {
+            ref: string;
+            route?: string;
+            width?: number;
+            mode?: 'light' | 'dark';
+            kind?: 'all' | 'source' | 'styles' | 'pixels';
+            region?: string;
+            file?: string;
+        },
+        o: { attach?: string }
+    ): Promise<Record<string, any>>;
+    /** The reuse report of a workspace (forge-core reuse.ts, the same as `rpf reuse` and the MCP's reuse_report). */
+    reuseReport?(dir: string): Promise<Record<string, any>>;
 }
 
 /** The local extras the wizard offers (rpf init's "Also write"). */

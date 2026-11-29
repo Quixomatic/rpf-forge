@@ -3,6 +3,7 @@ import { join } from 'node:path';
 import type { WorkspaceFacts } from '../core.ts';
 import type { DeferredTool } from './context.ts';
 import { PLAN_FORMAT } from '../../../../forge-core/src/plans.ts';
+import { OWNERSHIP_RULES } from '../../../../forge-core/src/ownership.ts';
 
 /**
  * The system prompt, in a stable layer order so provider prompt caches keep hitting (design §4): (1) Forge's agent
@@ -43,7 +44,8 @@ const PLANS = `Plans:
 - For anything bigger than a small change (a new page, a portal, several components), write the plan first with write_file, then stop and wait: the user reviews it with you (comments, edits) and starts the build with Approve. Revise the same file when they ask for changes; don't start building before they approve.
 - ${PLAN_FORMAT}
 - Forge checks the plan each time you save it and puts the problems in the write's result: fix the errors (Approve stays disabled until they are gone).
-- Building: each message names the phase to build. Keep your working list with todo, tick the plan's items in the file as you finish them (\`- [x]\`, notes as \`> \` lines under an item), and end the phase with a short report. Any other edit to an approved plan needs the user's approval again.`;
+- Building: each message names the phase to build. Keep your working list with todo, tick the plan's items in the file as you finish them (\`- [x]\`, notes as \`> \` lines under an item), and end the phase with a short report. Any other edit to an approved plan needs the user's approval again.
+- Parity: for each parity item of the phase, run ref_compare on its reference and route (when the reference has source, its exact values come first with file:line: fix those instead of guessing; then styles; then pixels with one composite image), then record the result with plan_check (a look item passes only with the compareId as evidence; behavior items are checked with dev_act). The next phase starts only when the phase's parity items pass or are n/a. reuse_report shows how much of the build reused existing components.`;
 
 /** Forge's short guide to React Portal: what the CLI skill says, mapped onto Forge's tools. */
 const GUIDE = `# React Portal in Forge
@@ -77,6 +79,24 @@ This folder is a workspace: a local copy of one portal (portal.mjs, components/@
 
 The loop: edit files → check in the dev browser (pages: dev_open; component workspaces: dev_stage, then dev_open route "stage") → workspace_check (status, lint, the instance compiling every changed component, the push dry run) → the user pushes from Forge. Never publish, never delete records (deactivate with \`active: false\` in portal.mjs), and use workspace_rename (not hand edits) to rename a record.`;
 
+/**
+ * Parallel agents (.plans/forge-portal-builder.md §8): when to start sub-agents and the ownership rules, for the
+ * parent chat. Claude starts them with its own Agent tool (the reference app's native path, run_in_background false);
+ * BYOK models with Forge's delegate / wait_agents.
+ */
+const PARALLEL = {
+    claude: `# Sub-agents
+
+For independent pieces of a bigger build (one component each), or discovery that can run beside your work, start sub-agents with Agent: \`subagent_type: "researcher"\` reads and reports (no writes); \`subagent_type: "builder"\` builds, and its prompt's first line names the paths it owns: \`Owns: components/@<ns>/<key>/**\`. Start several in one message to run them in parallel (up to 4). Each gets a full brief (the goal, what to read, what to build, the checks) and its own agent browser page; its final report is the Agent result.
+${OWNERSHIP_RULES}
+Small tasks need no sub-agents.`,
+    byok: `# Sub-agents
+
+For independent pieces of a bigger build (one component each), or discovery that can run beside your work, start sub-agents with delegate: role "research" reads and reports (no writes); role "build" writes only inside \`owns\` (\`["components/@<ns>/<key>/**"]\`). Start several to run them in parallel (up to 4). Each gets a full brief (the goal, what to read, what to build, the checks) and its own agent browser page. Keep working, or call wait_agents for their final reports; when you're idle, finished reports wake you.
+${OWNERSHIP_RULES}
+Small tasks need no sub-agents.`,
+};
+
 /** Instruction files a project may carry for agents, read in this order. */
 const PROJECT_NOTES = ['AGENTS.md', 'CLAUDE.md'];
 
@@ -108,6 +128,11 @@ export interface PromptOptions {
      * and the skill's hard rules stand in.
      */
     orientation?: string;
+    /**
+     * The parent chat's sub-agent layer: 'claude' (Agent with Forge's agent types) or 'byok' (delegate / wait_agents).
+     * Left out for sub-agents themselves and in plan mode's BYOK runs (no delegate tool there).
+     */
+    subagents?: 'claude' | 'byok';
 }
 
 /**
@@ -148,6 +173,7 @@ export function systemPrompt(root: string, facts: WorkspaceFacts | null, guide: 
             // These come preloaded (rpf's ALWAYS_LOAD_IN_FORGE, anthropic/alwaysLoad).
             '# Tools in this session\n\nThe tools named above are rpf’s, listed as `mcp__rpf__<name>`. dev_open, dev_stage, find_pattern, read_doc, scaffold_component and workspace_check are loaded; load every other rpf tool you will need in one ToolSearch call (for example `select:mcp__rpf__search_docs,mcp__rpf__dev_screenshot,mcp__rpf__dev_inspect`). The `workspace` argument is filled in by Forge.'
         );
+    if (o.subagents) layers.push(PARALLEL[o.subagents]);
     if (o.deferred?.length)
         layers.push(
             '# More tools\n\nThese tools exist but aren’t loaded. Call load_tools with their names before using them.\n\n' +

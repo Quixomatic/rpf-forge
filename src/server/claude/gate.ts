@@ -2,6 +2,7 @@ import { classifyCommand, commandPrefix } from '../agent/commands.ts';
 import { REF_WRITE_TOOLS, classifyMcpTool, type McpEffect, type Safety } from '../agent/mcp.ts';
 import { resolveInRoot, resolveReadable, writeRefusal } from '../agent/sandbox.ts';
 import type { PermissionResult } from '@anthropic-ai/claude-agent-sdk';
+import { normalizeOwns, ownershipRefusal } from '../../../../forge-core/src/ownership.ts';
 
 /**
  * The one gate for Claude subscription turns (design §10a): every tool call Claude Code wants to make passes
@@ -9,7 +10,10 @@ import type { PermissionResult } from '@anthropic-ai/claude-agent-sdk';
  * escape), writes refuse `.git/`, `.forge/`, `forge.workspace.json` and large files, Bash and PowerShell follow the
  * command rules (§5.3), rpf MCP tools follow their effect classes (§5.2) with the `workspace` argument pinned where
  * their schema has it, and anything that
- * needs a human waits for the UI's answer. Web tools and subagents are off.
+ * needs a human waits for the UI's answer. Web tools are off. Sub-agents (Agent / Task, .plans/forge-portal-builder.md §8)
+ * run in the foreground as Forge's `researcher` or `builder`, and their calls pass the same gate plus the ownership
+ * check: a builder writes only inside its owned paths, a researcher writes nothing, and parent-only paths, workspace
+ * writes and pushes stay with the parent.
  */
 
 /** The SDK MCP server names Forge configures. */
@@ -37,6 +41,9 @@ export function claudeTools(platform: NodeJS.Platform = process.platform): strin
         'AskUserQuestion',
         'ToolSearch',
         'WaitForMcpServers',
+        // Sub-agents (§8.2): Claude Code's Agent tool ("Task" in older builds) with Forge's agent definitions.
+        'Agent',
+        'Task',
     ];
 }
 
@@ -52,8 +59,37 @@ export function claudePlanTools(platform: NodeJS.Platform = process.platform): s
     return [...claudeTools(platform), 'ExitPlanMode'];
 }
 
-/** Kept as a second fence in case a Claude Code version adds them to the list anyway (egress, subagents, notebooks). */
-export const DISALLOWED_TOOLS = ['WebFetch', 'WebSearch', 'Task', 'Agent', 'NotebookEdit', 'KillShell', 'BashOutput'];
+/** Kept as a second fence in case a Claude Code version adds them to the list anyway (egress, notebooks, background tasks). */
+export const DISALLOWED_TOOLS = ['WebFetch', 'WebSearch', 'NotebookEdit', 'KillShell', 'BashOutput'];
+
+/** Claude Code's sub-agent tools (Agent; Task in older builds). */
+export const AGENT_TOOLS = new Set(['Agent', 'Task']);
+
+/** Forge's sub-agent types (the SDK `agents` option, claude/turn.ts). */
+export const SUBAGENT_TYPES = { researcher: 'research', builder: 'build' } as const;
+
+/**
+ * The paths a builder's prompt names on its `Owns:` line (`Owns: components/@acme/card/**, components/@acme/list/**`).
+ * @param prompt the Agent call's prompt
+ * @returns the globs, normalized (empty when there is no Owns line)
+ */
+export function ownsFromPrompt(prompt: string): string[] {
+    const m = String(prompt || '').match(/^\s*owns\s*:\s*(.+)$/im);
+    if (!m) return [];
+    return m[1]!
+        .split(/[,\s]+/)
+        .map((g) => g.replace(/^`|`$/g, '').trim())
+        .filter(Boolean)
+        .map(normalizeOwns);
+}
+
+/** A sub-agent's part of the gate: what it may do (from its record, found by the SDK's agent id). */
+export interface GateChild {
+    role: 'research' | 'build';
+    owns?: string[];
+    /** Its agent browser page (pinned into dev_* calls). */
+    pageKey: string;
+}
 
 /** Claude Code's shell tools: Bash, and PowerShell on Windows. Both run through the command rules (§5.3). */
 export const SHELL_TOOLS = new Set(['Bash', 'PowerShell']);
@@ -99,6 +135,16 @@ export interface GateContext {
     planMode?: boolean;
     /** Folders the read tools may open besides the project (absolute paths): the chat attachment store. */
     readRoots?: string[];
+    /**
+     * The sub-agent a call comes from (the SDK's `agentID`, else the tool call's place in a child transcript), or null
+     * for the parent's own calls.
+     */
+    child?: (agentID: string | undefined, toolUseID: string | undefined) => GateChild | null;
+    /**
+     * Checks an Agent / Task launch (the type, the builder's owned paths, the concurrency cap) and remembers it for
+     * `task_started`. Returns the refusal, or '' to let it start.
+     */
+    launch?: (input: Record<string, unknown>, toolUseID: string | undefined) => string;
 }
 
 /** The refusal a write gets in plan mode. */
@@ -119,10 +165,27 @@ export function makeGate(g: GateContext) {
     return async (
         toolName: string,
         input: Record<string, unknown>,
-        opts: { toolUseID?: string } = {}
+        opts: { toolUseID?: string; agentID?: string } = {}
     ): Promise<PermissionResult> => {
         if (DISALLOWED_TOOLS.includes(toolName)) return deny(`${toolName} isn't available in Forge`);
         if (toolName === 'TodoWrite' || toolName === 'WaitForMcpServers') return allow(input);
+        const child = g.child?.(opts.agentID, opts.toolUseID) || null;
+
+        if (AGENT_TOOLS.has(toolName)) {
+            if (child) return deny('Sub-agents do the work themselves: start no sub-agents.');
+            const type = String(input.subagent_type || '');
+            if (!(type in SUBAGENT_TYPES))
+                return deny(
+                    'Use subagent_type "researcher" (reads and reports) or "builder" (writes its Owns: paths).'
+                );
+            if (g.planMode && type !== 'researcher') return deny(PLAN_MODE_REFUSAL);
+            const why = g.launch?.(input, opts.toolUseID) || '';
+            if (why) return deny(why);
+            // Foreground in the shared folder (§8.3): the parent's Agent call returns the child's final report, and
+            // no worktree or remote copy (Forge's one deviation from the reference app's isolation).
+            const { isolation: _i, name: _n, team_name: _t, mode: _m, ...rest } = input;
+            return allow({ ...rest, run_in_background: false });
+        }
 
         if (g.planMode && WRITE_TOOLS.has(toolName)) return deny(PLAN_MODE_REFUSAL);
         if (READ_TOOLS.has(toolName) || WRITE_TOOLS.has(toolName)) {
@@ -141,6 +204,14 @@ export function makeGate(g: GateContext) {
             if (WRITE_TOOLS.has(toolName)) {
                 const why = writeRefusal(rel);
                 if (why) return deny(why);
+                // A sub-agent writes only inside its owned paths (§8.3); a researcher writes nothing.
+                if (child) {
+                    const own =
+                        child.role === 'research'
+                            ? `Research sub-agents don't write files (${rel}): owned by the parent; report it instead`
+                            : ownershipRefusal(rel, child.owns);
+                    if (own) return deny(own);
+                }
                 const size = typeof input.content === 'string' ? input.content.length : 0;
                 if (size > 2 * 1024 * 1024) return deny('Files over 2 MB are not written by the agent');
             }
@@ -179,8 +250,17 @@ export function makeGate(g: GateContext) {
             const effect: McpEffect = classifyMcpTool(name, ro !== false);
             if (effect === 'never') return deny(`${name} isn't offered in Forge`);
             if (g.planMode && effect !== 'read' && !REF_WRITE_TOOLS.has(name)) return deny(PLAN_MODE_REFUSAL);
+            if (child) {
+                const why = childMcpRefusal(name, effect, input, child);
+                if (why) return deny(why);
+            }
             // Only tools whose schema has `workspace` get it: the others reject unknown fields (additionalProperties).
-            const pinned = g.mcpPinned(name) ? { ...input, workspace: g.root } : input;
+            // A sub-agent's dev_* calls drive its own page of the agent browser.
+            const pinned = {
+                ...input,
+                ...(g.mcpPinned(name) ? { workspace: g.root } : {}),
+                ...(child && (name.startsWith('dev_') || name === 'ref_compare') ? { page: child.pageKey } : {}),
+            };
             if (effect === 'push') {
                 if (input.planHash)
                     return deny(
@@ -218,6 +298,43 @@ export function makeGate(g: GateContext) {
 
         return deny(`${toolName} isn't available in Forge`);
     };
+}
+
+/**
+ * What a sub-agent may not do with an rpf tool: a researcher only reads; nobody but the parent pushes or rewrites the
+ * workspace (pull, resolve, rename change the manifest); a builder scaffolds only inside its owned paths.
+ * @param name the rpf tool
+ * @param effect its effect class
+ * @param input the call's input
+ * @param child the sub-agent
+ * @returns the refusal ('' = allowed)
+ */
+export function childMcpRefusal(
+    name: string,
+    effect: McpEffect,
+    input: Record<string, unknown>,
+    child: Pick<GateChild, 'role' | 'owns'>
+): string {
+    if (effect === 'push' || effect === 'workspace-write')
+        return `${name}: pushes and workspace changes are owned by the parent; report it instead`;
+    // plan_check records parity results in .plans/, which belongs to the parent.
+    if (name === 'plan_check')
+        return 'plan_check: plans are owned by the parent; report parity results to the parent instead';
+    if (child.role === 'research' && effect !== 'read' && name !== 'ref_capture')
+        return `${name}: research sub-agents only read; report it instead`;
+    if (name === 'scaffold_component') {
+        // The new folder is components/@<ns>/<key>/ (a bare key takes the workspace namespace): it must be owned.
+        const id = String(input.id || '').replace(/^@/, '');
+        const key = id.split('/').pop() || '';
+        const owned = (child.owns || []).map(normalizeOwns);
+        const ok = id.includes('/')
+            ? !ownershipRefusal(`components/@${id}/main.tsx`, owned) ||
+              !ownershipRefusal(`components/${id}/main.tsx`, owned)
+            : owned.some((g) => g.includes(`/${key}/`));
+        if (!ok)
+            return `scaffold_component ${id}: outside your paths (${owned.join(', ')}): owned by the parent; report it instead`;
+    }
+    return '';
 }
 
 /**
@@ -275,6 +392,17 @@ export function uiTool(
             return { name: 'shell', input: { command: input.command, timeout: input.timeout } };
         case 'TodoWrite':
             return { name: 'todo', input };
+        case 'Agent':
+        case 'Task':
+            // A sub-agent's launch: the timeline shows it as the sub-agent row (the reference app's V2SubagentGroup).
+            return {
+                name: 'subagent',
+                input: {
+                    title: input.description,
+                    prompt: input.prompt,
+                    type: input.subagent_type,
+                },
+            };
         case 'ExitPlanMode':
             // Plan mode's capture point shows as Forge's propose_plan (the BYOK tool of the same role).
             return { name: 'propose_plan', input: { markdown: typeof input.plan === 'string' ? input.plan : '' } };

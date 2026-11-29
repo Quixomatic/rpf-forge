@@ -24,6 +24,11 @@ import type { LanguageModelV4, LanguageModelV4Prompt, LanguageModelV4StreamPart 
  * - `attachments?`: say how many images and saved-path lines and reference entries the message carried (tests:
  *   attachments and `@ref:` mentions reach the model);
  * - the vision helper's describe prompt: a fixed caption naming how many images it got (tests: captions, no network);
+ * - sub-agents (.plans/forge-portal-builder.md §8, tests): `delegate two` (a builder and a researcher, then
+ *   wait_agents, then their statuses), `delegate overlap` (two builders owning the same folder), `delegate five`
+ *   (five researchers: the cap), `delegate deleter` (a builder whose delete waits for approval, then the turn ends);
+ *   children: `write card` (a write inside its paths, then one to portal.mjs), `research cases` (a read, then a
+ *   report); a wake turn (`<subagent_results>`) answers with how many reports it got;
  * - anything else: list the project root, read a README if there is one, then summarize.
  */
 
@@ -220,6 +225,8 @@ export function nextStep(prompt: LanguageModelV4Prompt, toolNames: string[] = []
             };
         return { text: 'Working through the list.' };
     }
+    const sub = subagentStep(user, done);
+    if (sub) return sub;
     if (user.startsWith('Describe this reference image')) {
         const n = lastUserImages(prompt);
         return { text: `Replay caption: a page with a dark header, a centered search and three cards (${n} image).` };
@@ -310,6 +317,92 @@ export function nextStep(prompt: LanguageModelV4Prompt, toolNames: string[] = []
             (dirs.length ? `Folders: ${dirs.slice(0, 8).join(', ')}${dirs.length > 8 ? ', …' : ''}.\n\n` : '') +
             'This reply came from the development replay model, so no tokens were spent.',
     };
+}
+
+/**
+ * The sub-agent scripts (tests of delegate / wait_agents, ownership and the wake turn).
+ * @param user the last user message
+ * @param done the tool results since it
+ * @returns the step, or null when the message isn't one of them
+ */
+function subagentStep(user: string, done: { name: string; output: any }[]): Step | null {
+    const card = { title: 'Card', role: 'build', owns: ['components/@x_hr/card/**'], prompt: 'write card' };
+    const cases = { title: 'Cases data', role: 'research', prompt: 'research cases' };
+    if (user.startsWith('<subagent_results>'))
+        return { text: `Got ${(user.match(/<subagent /g) || []).length} report(s).` };
+    if (/^delegate two$/i.test(user)) {
+        if (done.length === 0)
+            return {
+                text: 'Starting two sub-agents.',
+                calls: [
+                    { name: 'delegate', input: card },
+                    { name: 'delegate', input: cases },
+                ],
+            };
+        if (done.length === 2) return { calls: [{ name: 'wait_agents', input: {} }] };
+        const agents: any[] = done[2]?.output?.agents || [];
+        return { text: `Reports: ${agents.map((a) => `${a.title} ${a.status}`).join('; ')}.` };
+    }
+    if (/^delegate overlap$/i.test(user)) {
+        if (done.length === 0)
+            return {
+                calls: [
+                    { name: 'delegate', input: { ...card, prompt: 'research cases' } },
+                    { name: 'delegate', input: { ...card, title: 'Card 2', prompt: 'research cases' } },
+                ],
+            };
+        return { text: `Overlap: ${done.map((d) => (d.output?.refused ? 'refused' : 'started')).join(', ')}.` };
+    }
+    if (/^delegate five$/i.test(user)) {
+        if (done.length === 0)
+            return {
+                calls: [1, 2, 3, 4, 5].map((n) => ({
+                    name: 'delegate',
+                    input: { ...cases, title: `Research ${n}`, completionWake: 'settled_only' },
+                })),
+            };
+        if (done.length === 5) return { calls: [{ name: 'wait_agents', input: {} }] };
+        return {
+            text: `Cap: ${done
+                .slice(0, 5)
+                .map((d) => (d.output?.refused ? 'refused' : 'started'))
+                .join(', ')}.`,
+        };
+    }
+    if (/^delegate deleter$/i.test(user)) {
+        if (done.length === 0)
+            return {
+                calls: [
+                    {
+                        name: 'delegate',
+                        input: { title: 'Deleter', role: 'build', owns: ['notes/**'], prompt: 'delete notes/a.txt' },
+                    },
+                ],
+            };
+        return { text: 'Started the deleter.' };
+    }
+    if (/^write card$/i.test(user)) {
+        if (done.length === 0)
+            return {
+                calls: [
+                    {
+                        name: 'write_file',
+                        input: {
+                            path: 'components/@x_hr/card/main.tsx',
+                            content: 'export default function Card() {}\n',
+                        },
+                    },
+                ],
+            };
+        if (done.length === 1)
+            return { calls: [{ name: 'write_file', input: { path: 'portal.mjs', content: 'export default {};\n' } }] };
+        return { text: 'Card report: wrote components/@x_hr/card/main.tsx; portal.mjs was refused.' };
+    }
+    if (/^research cases$/i.test(user)) {
+        if (done.length === 0) return { calls: [{ name: 'read_file', input: { path: 'README.md' } }] };
+        return { text: 'Cases report: use sn_hr_core_case.' };
+    }
+    return null;
 }
 
 /** Splits text into small deltas so the UI streams it the way a real model would. */

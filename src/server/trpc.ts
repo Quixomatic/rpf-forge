@@ -5,7 +5,7 @@ import { BUILTIN_MODELS, effectiveModel, needsKey } from './agent/providers.ts';
 import { Connection, ModelSelection } from './settings.ts';
 import { gitInfo, listTree, searchFiles } from './project-info.ts';
 import { resolveInRoot, writeRefusal } from './agent/sandbox.ts';
-import { sha, undoEdit } from './ledger.ts';
+import { ofChat, sha, undoEdit } from './ledger.ts';
 import { changedFiles, fileDiff, overlaps } from './diffs.ts';
 import { compactChat } from './agent/compact.ts';
 import { chatUsage, priceFor, readAllUsage, usageReport } from './usage.ts';
@@ -19,6 +19,7 @@ import { readNotices } from './notices.ts';
 import { codedMessage, userFolder } from './create.ts';
 import { runRpfJson } from './rpf-cli.ts';
 import { settleOpenToolCalls } from './agent/run.ts';
+import { answerChildApproval, childApprovals, stopSubagent } from './subagents.ts';
 import { listSkills } from './skills.ts';
 import { PlanError, approvePlan, buildPhase, nextPhase, viewPlan } from './plans.ts';
 import {
@@ -30,6 +31,11 @@ import {
     removeRef,
     updateRef,
 } from '../../../forge-core/src/refs/refs.ts';
+// Stateless forge-core modules (file work only), so a second copy in the server bundle is harmless (see plans.ts).
+import { listEvidence, readEvidence } from '../../../forge-core/src/compare/evidence.ts';
+import { checkPlanItem } from '../../../forge-core/src/plans-parity.ts';
+import { ParityError } from '../../../forge-core/src/plans.ts';
+import { importPortal } from '../../../forge-core/src/workspace/layout.ts';
 import { readAttachment } from './attachments.ts';
 import { describeReferenceImage, visionHelper } from './describe.ts';
 
@@ -569,9 +575,7 @@ export const router = t.router({
                 const done = ctx.ledger.undone(p.id);
                 const recs = ctx.ledger
                     .all(p.id)
-                    .filter(
-                        (r) => r.chatId === c.id && turns.has(r.turnId) && r.kind === 'agent' && !done.has(r.editId)
-                    )
+                    .filter((r) => ofChat(r, c.id) && turns.has(r.turnId) && r.kind === 'agent' && !done.has(r.editId))
                     .reverse();
                 for (const rec of recs) {
                     const r = undoEdit(ctx.ledger, p.id, p.path, rec, c.id);
@@ -595,6 +599,11 @@ export const router = t.router({
         delete: proc.input(z.object({ projectId: z.string(), chatId: z.string() })).mutation(({ ctx, input }) => {
             ctx.runs.get(input.chatId)?.abort();
             ctx.claude.closeSession(input.chatId);
+            // Its sub-agents go with it (their chats are deleted by the store): stop their runs and parked calls.
+            for (const id of ctx.store.childIds(input.projectId, input.chatId)) {
+                ctx.runs.get(id)?.abort();
+                ctx.claude.declineAll(id);
+            }
             ctx.store.deleteChat(input.projectId, input.chatId);
             ctx.bus.emit({ type: 'chats', projectId: input.projectId });
         }),
@@ -685,6 +694,36 @@ export const router = t.router({
         usage: proc
             .input(z.object({ projectId: z.string(), chatId: z.string() }))
             .query(({ ctx, input }) => chatUsage(ctx.core.home, input.projectId, input.chatId)),
+        /**
+         * Stops one sub-agent (the reference app's subagent.stop): a BYOK child's run is aborted, a Claude child is
+         * stopped through the SDK; its record settles as cancelled.
+         */
+        stopSubagent: proc
+            .input(z.object({ projectId: z.string(), chatId: z.string(), subagentId: z.string() }))
+            .mutation(async ({ ctx, input }) => {
+                projectOr404(ctx, input.projectId);
+                return { stopped: await stopSubagent(ctx, input.projectId, input.chatId, input.subagentId) };
+            }),
+        /** The approvals a chat's sub-agents wait on, shown above its composer (the reference app's child approvals). */
+        childApprovals: proc
+            .input(z.object({ projectId: z.string(), chatId: z.string() }))
+            .query(({ ctx, input }) => childApprovals(ctx, input.projectId, input.chatId)),
+        /** Answers a sub-agent's approval from the parent's view. */
+        answerChild: proc
+            .input(
+                z.object({
+                    projectId: z.string(),
+                    chatId: z.string(),
+                    childChatId: z.string(),
+                    approvalId: z.string(),
+                    approved: z.boolean(),
+                })
+            )
+            .mutation(({ ctx, input }) => {
+                const ok = answerChildApproval(ctx, input.projectId, input.chatId, input);
+                if (!ok) throw new TRPCError({ code: 'CONFLICT', message: 'Nothing is waiting for that answer' });
+                return { answered: true };
+            }),
     }),
 
     /**
@@ -830,6 +869,75 @@ export const router = t.router({
     }),
 
     /**
+     * Visual comparison (.plans/forge-portal-builder.md §9): the Compare tab's saved results, a new comparison (the
+     * same function as ref_compare and `rpf refs compare`, in a page of Forge's agent browser), the portal's routes for
+     * its picker, and the reuse report (§3.7) for the Build plan tab.
+     */
+    compare: t.router({
+        /** Saved comparisons and kept screenshots, newest first (summary fields). */
+        list: proc
+            .input(z.object({ projectId: z.string(), ref: z.string().max(64).optional() }))
+            .query(({ ctx, input }) => {
+                const p = projectOr404(ctx, input.projectId);
+                return listEvidence(p.path, { ref: input.ref, limit: 60 });
+            }),
+        /** One saved result (result.json): the source and style tables, the pixel boxes. */
+        get: proc.input(z.object({ projectId: z.string(), id: z.string().max(40) })).query(({ ctx, input }) => {
+            const p = projectOr404(ctx, input.projectId);
+            const r = readEvidence(p.path, input.id);
+            if (!r) throw new TRPCError({ code: 'NOT_FOUND', message: `No comparison ${input.id}` });
+            return r as Record<string, any>;
+        }),
+        /** Runs a comparison against the project's dev page (the dev server must be running). */
+        run: proc
+            .input(
+                z.object({
+                    projectId: z.string(),
+                    ref: z.string().min(1).max(64),
+                    route: z.string().max(300).optional(),
+                    width: z.number().int().min(320).max(2560).optional(),
+                    mode: z.enum(['light', 'dark']).optional(),
+                    kind: z.enum(['all', 'source', 'styles', 'pixels']).optional(),
+                    region: z.string().max(500).optional(),
+                })
+            )
+            .mutation(async ({ ctx, input }) => {
+                const p = projectOr404(ctx, input.projectId);
+                if (!ctx.core.compareReference)
+                    throw new TRPCError({ code: 'PRECONDITION_FAILED', message: 'Compare needs rpf forge' });
+                const attach = await ctx.browsers.endpoint(p.id).catch(() => '');
+                const { projectId: _p, ...rest } = input;
+                try {
+                    const r = await ctx.core.compareReference(p.path, rest, { attach: attach || undefined });
+                    ctx.bus.emit({ type: 'refs', projectId: p.id });
+                    return r;
+                } catch (e: any) {
+                    throw new TRPCError({ code: 'BAD_REQUEST', message: String(e?.message || e) });
+                }
+            }),
+        /** The portal's page routes (portal.mjs) for the route picker. */
+        routes: proc.input(z.object({ projectId: z.string() })).query(async ({ ctx, input }) => {
+            const p = projectOr404(ctx, input.projectId);
+            const f = join(p.path, 'portal.mjs');
+            if (!existsSync(f)) return [] as string[];
+            try {
+                const def = await importPortal(f);
+                return (Array.isArray(def?.pages) ? def.pages : [])
+                    .map((x: any) => String(x?.route || ''))
+                    .filter(Boolean) as string[];
+            } catch {
+                return [] as string[];
+            }
+        }),
+        /** The reuse report (local: the workspace against its last pull). */
+        reuse: proc.input(z.object({ projectId: z.string() })).query(async ({ ctx, input }) => {
+            const p = projectOr404(ctx, input.projectId);
+            if (!ctx.core.reuseReport) return null;
+            return ctx.core.reuseReport(p.path);
+        }),
+    }),
+
+    /**
      * Plans (.plans/forge-portal-builder.md §6): the plan files chats wrote, with what the file says now; Approve (and
      * build), the next phase after a build turn (auto-continue), a phase on demand, and "Pause after each phase".
      */
@@ -898,6 +1006,40 @@ export const router = t.router({
                 ctx.store.saveChat(input.projectId, c);
                 ctx.bus.emit({ type: 'chats', projectId: input.projectId });
                 return { pause: input.pause };
+            }),
+        /**
+         * Marks a parity item passed, failed or n/a from the Compare tab or the Build plan tab (plan_check's function:
+         * the box and a `> check:` line in the plan file; a look item passes only with evidence, the compare id).
+         */
+        markItem: proc
+            .input(
+                z.object({
+                    projectId: z.string(),
+                    plan: z.string().min(1).max(300),
+                    item: z.string().min(1).max(20),
+                    status: z.enum(['pass', 'fail', 'n/a']),
+                    evidence: z.string().max(300).optional(),
+                    note: z.string().min(1).max(400),
+                })
+            )
+            .mutation(({ ctx, input }) => {
+                const p = projectOr404(ctx, input.projectId);
+                if (!/^\.plans\/[^/\\]+\.md$/i.test(input.plan))
+                    throw new TRPCError({ code: 'BAD_REQUEST', message: 'Plans live in .plans/' });
+                try {
+                    const r = checkPlanItem(p.path, {
+                        plan: input.plan,
+                        item: input.item,
+                        status: input.status,
+                        evidence: input.evidence,
+                        note: input.note,
+                    });
+                    ctx.bus.emit({ type: 'files', projectId: p.id });
+                    return r;
+                } catch (e) {
+                    if (e instanceof ParityError) throw new TRPCError({ code: 'BAD_REQUEST', message: e.message });
+                    throw e;
+                }
             }),
     }),
 
@@ -1338,7 +1480,7 @@ export const router = t.router({
                     .all(p.id)
                     .filter(
                         (r) =>
-                            r.chatId === input.chatId &&
+                            ofChat(r, input.chatId) &&
                             r.turnId === input.turnId &&
                             r.kind === 'agent' &&
                             !done.has(r.editId)

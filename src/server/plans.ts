@@ -10,6 +10,8 @@ import {
     implementPrompt,
     isPlanMarkdown,
     isPlanPath,
+    parityGate,
+    parityStatus,
     parsePlan,
     phaseDone,
     planHash,
@@ -18,6 +20,7 @@ import {
     progressOnly,
     queryKey,
     withPlanMarker,
+    type ParityStatus,
     type PlanProblem,
     type QueryCheck,
 } from '../../../forge-core/src/plans.ts';
@@ -257,7 +260,23 @@ export interface PlanView extends Omit<PlanRecord, 'approvedContent'> {
         items: { id: string; text: string; done: boolean; owner?: string }[];
         done: boolean;
     }[];
-    parity: { id: string; text: string; ref: string; width: number | null; done: boolean }[];
+    /**
+     * The parity checklist (§9.4) with each item's kind, what it is compared at, the phase it gates, its status and
+     * the latest recorded result (plan_check's `> check:` line: status, evidence id, note).
+     */
+    parity: {
+        id: string;
+        text: string;
+        ref: string;
+        width: number | null;
+        done: boolean;
+        kind: 'look' | 'behavior' | 'content';
+        mode: 'light' | 'dark';
+        route: string;
+        phase: string;
+        status: ParityStatus;
+        check?: { status: 'pass' | 'fail' | 'n/a'; evidence: string; note: string; at: string };
+    }[];
 }
 
 /**
@@ -307,7 +326,21 @@ export async function viewPlan(
             })),
             done: phaseDone(p),
         })),
-        parity: plan.parity.map((p) => ({ id: p.id, text: p.text, ref: p.ref, width: p.width, done: p.done })),
+        parity: plan.parity.map((p) => ({
+            id: p.id,
+            text: p.text,
+            ref: p.ref,
+            width: p.width,
+            done: p.done,
+            kind: p.kind,
+            mode: p.mode,
+            route: p.route,
+            phase: p.phase,
+            status: parityStatus(p),
+            ...(p.check
+                ? { check: { status: p.check.status, evidence: p.check.evidence, note: p.check.note, at: p.check.at } }
+                : {}),
+        })),
     };
 }
 
@@ -436,7 +469,8 @@ export type NextStep =
 /**
  * Auto-continue (§6.6), decided after a build turn ends: when the phase's items are all ticked and nothing else
  * stops it, the next phase's message; otherwise why it stops (a failed turn, a pending approval or question, Stop, a
- * plan changed since approval, open items, a failed workspace_check, "Pause after each phase"). The reason is kept on
+ * plan changed since approval, open items, a failed workspace_check, parity items of the phase not passed (§9.4),
+ * "Pause after each phase"). The reason is kept on
  * the plan for the card. Only a turn that was building this plan counts.
  * @param ctx the server context
  * @param project the project
@@ -484,6 +518,18 @@ export function nextPhase(ctx: ForgeContext, project: { id: string; path: string
     const checkPart = [...parts].reverse().find((p) => p.type === 'tool-workspace_check');
     if (checkPart && (checkPart.state === 'output-error' || checkFailed(checkPart.output)))
         return stop('workspace_check found problems in this phase.');
+    // The phase's parity items must pass (or be n/a) before the build goes on (§9.4): items tagged with this phase,
+    // and on the last phase the untagged ones. A look item counts only with evidence (plan_check enforces it).
+    const gate = parityGate(plan, current?.id);
+    if (gate.blocking.length) {
+        const list = gate.blocking
+            .slice(0, 6)
+            .map((b) => `${b.id} (${b.status})`)
+            .join(', ');
+        return stop(
+            `${current ? `Phase ${current.id}` : 'The plan'} waits on parity item${gate.blocking.length === 1 ? '' : 's'} ${list}${gate.blocking.length > 6 ? ', …' : ''}: compare with ref_compare and record each with plan_check.`
+        );
+    }
     const next = plan.phases.slice(at + 1).find((p) => !phaseDone(p));
     if (!next) {
         rec.status = 'completed';
