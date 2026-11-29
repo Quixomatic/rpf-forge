@@ -3,11 +3,12 @@ import { Menu as M } from '@base-ui/react/menu';
 import { Tooltip as T } from '@base-ui/react/tooltip';
 import { Dialog as D } from '@base-ui/react/dialog';
 import { Popover as P } from '@base-ui/react/popover';
+import { ScrollArea as S } from '@base-ui/react/scroll-area';
 import { XIcon } from 'lucide-react';
 import { cn } from '@/lib/utils';
 
 /**
- * Forge's small primitives on Base UI: menu, tooltip, dialog, badge, kbd. Written for Forge; the sizes and surfaces
+ * Forge's small primitives on Base UI: menu, tooltip, dialog, scroll area, badge, kbd. Written for Forge; the sizes and surfaces
  * follow the reference UI (glass popups, 28px menu rows, rounded-2xl dialogs).
  */
 
@@ -130,6 +131,40 @@ export function Tip({
                 </T.Positioner>
             </T.Portal>
         </T.Root>
+    );
+}
+
+/* ---------------- Scroll area ---------------- */
+
+/**
+ * A scroll area (the reference UI's ScrollArea): the viewport is `[data-slot="scroll-area-viewport"]`, for callers that
+ * read its scroll position. Scrollbars are the native ones unless hidden; `scrollFade` masks each edge that has more
+ * content past it (up to 1.5rem, from Base UI's overflow variables) and pads scrollIntoView so a revealed item clears
+ * the fade.
+ * @param props.scrollFade fade the edges that overflow
+ * @param props.hideScrollbars hide the scrollbars (the area still scrolls)
+ */
+export function ScrollArea({
+    className,
+    children,
+    scrollFade = false,
+    hideScrollbars = false,
+    ...props
+}: React.ComponentProps<typeof S.Root> & { scrollFade?: boolean; hideScrollbars?: boolean }) {
+    return (
+        <S.Root className={cn('relative size-full min-h-0 overflow-hidden', className)} {...props}>
+            <S.Viewport
+                className={cn(
+                    'h-full max-h-[inherit] overflow-auto overscroll-contain rounded-[inherit] outline-none transition-shadow focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-background focus-visible:ring-inset data-has-overflow-x:overscroll-x-contain',
+                    scrollFade &&
+                        'scroll-p-[var(--fade-size)] [--fade-size:1.5rem] mask-t-from-[calc(100%-min(var(--fade-size),var(--scroll-area-overflow-y-start)))] mask-r-from-[calc(100%-min(var(--fade-size),var(--scroll-area-overflow-x-end)))] mask-b-from-[calc(100%-min(var(--fade-size),var(--scroll-area-overflow-y-end)))] mask-l-from-[calc(100%-min(var(--fade-size),var(--scroll-area-overflow-x-start)))] focus-visible:mask-none',
+                    hideScrollbars && '[-ms-overflow-style:none] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden'
+                )}
+                data-slot="scroll-area-viewport"
+            >
+                {children}
+            </S.Viewport>
+        </S.Root>
     );
 }
 

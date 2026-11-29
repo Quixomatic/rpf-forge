@@ -12,7 +12,7 @@
         "build": "bun run scripts/build.ts",
         "dev:client": "vite --config vite.config.ts",
         "typecheck": "tsc --noEmit -p tsconfig.json",
-        "test": "bun run test/server.ts && bun run test/claude.ts && bun run test/subagents.ts && bun run test/plans.ts && bun run test/file-saves.ts && bun run test/compare.ts && bun run test/refs.ts && bun run test/settings.ts && bun run test/create.ts && bun run test/create-shapes.ts && bun run test/tools.ts && bun run test/context.ts && bun run test/ledger.ts && bun run test/commands.ts && bun run test/agent.ts && bun run test/approvals.ts && bun run test/minimap.ts && bun run test/composer.ts && bun run test/sidebar.ts && bun run test/updater.ts && bun run build && node test/dist-smoke.mjs",
+        "test": "bun run test/server.ts && bun run test/claude.ts && bun run test/subagents.ts && bun run test/plans.ts && bun run test/file-saves.ts && bun run test/compare.ts && bun run test/refs.ts && bun run test/settings.ts && bun run test/create.ts && bun run test/create-shapes.ts && bun run test/tools.ts && bun run test/context.ts && bun run test/ledger.ts && bun run test/commands.ts && bun run test/agent.ts && bun run test/approvals.ts && bun run test/minimap.ts && bun run test/composer.ts && bun run test/sidebar.ts && bun run test/panel-tabs.ts && bun run test/updater.ts && bun run build && node test/dist-smoke.mjs",
         "probe:mcp": "bun run test/mcp-probe.ts"
     },
     "devDependencies": {
@@ -26,6 +26,10 @@
         "@ai-sdk/zai": "3.0.59",
         "@anthropic-ai/claude-agent-sdk": "0.3.332",
         "@base-ui/react": "1.9.0",
+        "@dnd-kit/core": "6.3.1",
+        "@dnd-kit/modifiers": "9.0.0",
+        "@dnd-kit/sortable": "10.0.0",
+        "@dnd-kit/utilities": "3.2.2",
         "@fontsource-variable/inter": "5.3.0",
         "@hono/node-server": "2.1.11",
         "@lydell/node-pty": "1.1.0",

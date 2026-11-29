@@ -1,4 +1,5 @@
 import { useSyncExternalStore } from 'react';
+import { isTabPinned } from './panel-tabs';
 
 /**
  * Layout state that survives reloads (localStorage): sidebar open and width, the right panel, its active tab, the
@@ -32,6 +33,10 @@ export interface UiState {
     panelTab: PanelTabId;
     /** Right panel tabs the user closed (the + menu opens them again; opening one from elsewhere does too). */
     closedTabs: PanelTab[];
+    /** Pin overrides on the default pinned tabs (panel-tabs.ts DEFAULT_PINNED): tab → pinned. */
+    tabPins: Partial<Record<PanelTab, boolean>>;
+    /** The strip order the user dragged the tabs into ([] until the first drag; see arrangeTabs). */
+    tabOrder: PanelTabId[];
     drawerOpen: boolean;
     /** The terminal drawer's height (px). */
     drawerHeight: number;
@@ -80,6 +85,8 @@ const DEFAULTS: UiState = {
     panelWidth: 540,
     panelTab: 'preview',
     closedTabs: [],
+    tabPins: {},
+    tabOrder: [],
     drawerOpen: false,
     drawerHeight: 280,
     activeTerminal: '',
@@ -175,8 +182,8 @@ let revealSequence = 0;
 
 /**
  * Opens a file in its own right panel tab, the reference app's model: one tab per file, appended after the open tabs;
- * opening a file that already has a tab focuses that tab (and reveals the line). The standalone Files tab gives way to
- * the file tab, whose explorer column shows the same tree beside the file.
+ * opening a file that already has a tab focuses that tab (and reveals the line). An unpinned Files tab gives way to
+ * the file tab, whose explorer column shows the same tree beside the file; a pinned one stays.
  * @param path the root-relative path (forward slashes)
  * @param line a line to scroll to and mark, or null
  */
@@ -184,7 +191,10 @@ export function openFileTab(path: string, line: number | null = null): void {
     const clean = path.replace(/\\/g, '/').replace(/\/+$/, '');
     if (!clean) return;
     const open = state.openFiles.includes(clean) ? state.openFiles : [...state.openFiles, clean];
-    const closed = state.closedTabs.includes('files') ? state.closedTabs : [...state.closedTabs, 'files' as PanelTab];
+    const closed =
+        state.closedTabs.includes('files') || isTabPinned('files', state.tabPins)
+            ? state.closedTabs
+            : [...state.closedTabs, 'files' as PanelTab];
     revealSequence += 1;
     setUi({
         openFiles: open,

@@ -1,9 +1,15 @@
 import * as React from 'react';
 import { Dialog as SheetDialog } from '@base-ui/react/dialog';
 import { useQueries } from '@tanstack/react-query';
+import { closestCenter, DndContext, PointerSensor, useSensor, useSensors, type DragEndEvent } from '@dnd-kit/core';
+import { restrictToFirstScrollableAncestor, restrictToHorizontalAxis } from '@dnd-kit/modifiers';
+import { horizontalListSortingStrategy, SortableContext, useSortable, type SortingStrategy } from '@dnd-kit/sortable';
+import { CSS } from '@dnd-kit/utilities';
 import {
     AppWindowIcon,
     BotIcon,
+    ChevronLeftIcon,
+    ChevronRightIcon,
     CircleAlertIcon,
     FileDiffIcon,
     FolderTreeIcon,
@@ -18,6 +24,7 @@ import {
     type LucideIcon,
 } from 'lucide-react';
 import { fileOfTab, setUi, subOfTab, useUi, type PanelTab, type PanelTabId } from '@/lib/ui-state';
+import { arrangeTabs, closableTabs, isTabPinned, moveTabs, selectionRange } from '@/lib/panel-tabs';
 import { useTRPC } from '@/lib/trpc';
 import { SubagentPane } from './chat/subagents';
 import { Timeline } from './chat/timeline';
@@ -35,19 +42,20 @@ import { CompareTab } from './compare-tab';
 import { BuildPlanTab, usePanelPlans } from './build-plan-tab';
 import { Preview, type DevInfo } from './preview';
 import { Button } from './ui/button';
-import { MenuContent, MenuItem, MenuRoot, MenuTrigger } from './ui/primitives';
+import { MenuContent, MenuItem, MenuRoot, MenuTrigger, ScrollArea, Tip } from './ui/primitives';
 
 /**
  * The right panel (design §3.4): tabs for Preview, Agent, Diff, Files, References, Compare, Terminal, Problems and
  * Push plan, resizable from its left edge. Tabs fill in phase by phase; each shows what it will hold until then.
- * While the chat (or the project) has plans, a Build plan tab is pinned first (.plans/forge-portal-builder.md §6.4):
- * it has no close button and goes away with the plans.
+ * While the chat (or the project) has plans, a Build plan tab leads (.plans/forge-portal-builder.md §6.4) and goes away
+ * with the plans. Build plan, Preview, Agent, Diff, Files and Push plan are pinned by default (panel-tabs.ts): no close
+ * button until the user unpins one from its context menu. The strip is the reference app's RightPanelTabs: it scrolls
+ * sideways with faded edges and scroll buttons, tabs drag to reorder, and Shift+click selects a run of tabs.
  */
 
-/** The pinned Build plan tab (shown only while there are plans). */
-const BUILD_TAB = { id: 'build' as PanelTab, label: 'Build plan', icon: ListChecksIcon };
-
 const TABS: { id: PanelTab; label: string; icon: LucideIcon }[] = [
+    // Shown only while there are plans.
+    { id: 'build', label: 'Build plan', icon: ListChecksIcon },
     { id: 'preview', label: 'Preview', icon: AppWindowIcon },
     { id: 'agent', label: 'Agent', icon: MousePointerClickIcon },
     { id: 'diff', label: 'Diff', icon: FileDiffIcon },
@@ -159,6 +167,28 @@ const FilePanel = React.lazy(() => import('./files/file-panel').then((m) => ({ d
 /** A file tab's title: the file name (the reference app shows just the name; the path is its tooltip). */
 const fileTitle = (path: string) => path.slice(path.lastIndexOf('/') + 1);
 
+/** Scroll positions within this many pixels of an edge count as at the edge (the reference app's tolerance). */
+const TAB_SCROLL_EDGE_TOLERANCE = 1;
+const TAB_DRAG_MODIFIERS = [restrictToHorizontalAxis, restrictToFirstScrollableAncestor];
+
+/**
+ * The tab strip's scrolling viewport inside its ScrollArea root.
+ * @param root the ScrollArea root
+ */
+function tabScrollViewport(root: HTMLDivElement | null): HTMLDivElement | null {
+    return root?.querySelector<HTMLDivElement>('[data-slot="scroll-area-viewport"]') ?? null;
+}
+
+/** One tab in the strip. */
+interface StripTab {
+    id: PanelTabId;
+    label: string;
+    icon: React.ReactNode;
+    title?: string;
+    pending?: boolean;
+    pinned: boolean;
+}
+
 export function RightPanel({ projectId, dev, onRestart }: { projectId: string; dev?: DevInfo; onRestart: () => void }) {
     const ui = useUi();
     const later = LATER[ui.panelTab as PanelTab];
@@ -168,92 +198,213 @@ export function RightPanel({ projectId, dev, onRestart }: { projectId: string; d
     useFileSaves();
     const [menu, setMenu] = React.useState<{ at: { x: number; y: number }; id: PanelTabId } | null>(null);
     const closed = ui.closedTabs || [];
+    const pins = ui.tabPins;
     // A closed tab opened from elsewhere (View diff, a file, the plan card) comes back.
     React.useEffect(() => {
         if (closed.includes(ui.panelTab as PanelTab)) setUi({ closedTabs: closed.filter((t) => t !== ui.panelTab) });
     }, [ui.panelTab, closed]);
-    const open = [
-        ...(planCount ? [BUILD_TAB] : []),
-        ...TABS.filter((t) => !closed.includes(t.id) || t.id === ui.panelTab),
-    ];
-    const reopen = TABS.filter((t) => !open.includes(t));
-    // Every open tab in strip order: the fixed tabs, then one per open file.
-    const order: PanelTabId[] = [
-        ...open.map((t) => t.id),
-        ...files.map((f) => `file:${f}` as const),
-        ...subs.map((c) => `sub:${c.id}` as const),
-    ];
-    // The pinned Build plan tab never closes (Close others / all leave it).
-    const closeMany = (ids: PanelTabId[]) =>
-        closeTabs(
-            ids.filter((t) => t !== 'build'),
-            order,
-            ui.panelTab,
-            closed,
-            files,
-            projectId,
-            ui.openSubagents || []
-        );
-    const close = (id: PanelTabId) => closeMany([id]);
-    const tabs: {
-        id: PanelTabId;
-        label: string;
-        icon: React.ReactNode;
-        title?: string;
-        pending?: boolean;
-        pinned?: boolean;
-    }[] = [
-        ...open.map((t) => ({
-            id: t.id as PanelTabId,
-            label: t.label,
-            icon: <t.icon className="size-3" />,
-            pinned: t.id === 'build',
-        })),
-        ...files.map((f) => ({
-            id: `file:${f}` as PanelTabId,
-            label: fileTitle(f),
-            title: f,
-            icon: <FileTypeIcon path={f} className="size-3" />,
-            pending: isFileSavePending(projectId, f),
-        })),
+    const available = TABS.filter((t) => t.id !== 'build' || planCount > 0);
+    // A pinned tab is always open, even if an older layout listed it as closed.
+    const open = available.filter((t) => isTabPinned(t.id, pins) || !closed.includes(t.id) || t.id === ui.panelTab);
+    const reopen = available.filter((t) => !open.includes(t));
+    const byId = new Map<PanelTabId, StripTab>([
+        ...open.map(
+            (t) =>
+                [
+                    t.id,
+                    {
+                        id: t.id,
+                        label: t.label,
+                        icon: <t.icon className="size-3" />,
+                        pinned: isTabPinned(t.id, pins),
+                    },
+                ] as const
+        ),
+        ...files.map(
+            (f) =>
+                [
+                    `file:${f}` as const,
+                    {
+                        id: `file:${f}` as const,
+                        label: fileTitle(f),
+                        title: f,
+                        icon: <FileTypeIcon path={f} className="size-3" />,
+                        pending: isFileSavePending(projectId, f),
+                        pinned: false,
+                    },
+                ] as const
+        ),
         // Sub-agents' chats (the reference app's side thread tabs): "Agent: <title>".
-        ...subs.map((c) => ({
-            id: `sub:${c.id}` as PanelTabId,
-            label: `Agent: ${c.title}`,
-            title: c.title,
-            icon: <BotIcon className="size-3" />,
-        })),
-    ];
-    // A newly opened or activated tab (an "Agent: …" tab appears at the end of a crowded strip) can sit outside the
-    // scrolled strip: bring it into view (T3's RightPanelTabs). A sub-agent tab renders only once its chat loads, so
-    // its arrival in the strip re-runs this too.
-    const stripRef = React.useRef<HTMLDivElement>(null);
-    const activeShown = tabs.some((t) => t.id === ui.panelTab);
-    React.useEffect(() => {
-        if (!activeShown) return;
-        const strip = stripRef.current;
-        if (!strip || strip.scrollWidth <= strip.clientWidth) return;
-        strip.querySelector<HTMLElement>("[data-active-tab='true']")?.scrollIntoView({
-            block: 'nearest',
-            inline: 'nearest',
+        ...subs.map(
+            (c) =>
+                [
+                    `sub:${c.id}` as const,
+                    {
+                        id: `sub:${c.id}` as const,
+                        label: `Agent: ${c.title}`,
+                        title: c.title,
+                        icon: <BotIcon className="size-3" />,
+                        pinned: false,
+                    },
+                ] as const
+        ),
+    ]);
+    // Every open tab in strip order: the default order (fixed tabs, files, sub-agents) as the user dragged it.
+    const order = arrangeTabs([...byId.keys()], ui.tabOrder);
+    const tabs = order.map((id) => byId.get(id)!);
+    // Pinned tabs never close (Close others / to the right / all leave them).
+    const closeMany = (ids: PanelTabId[]) =>
+        closeTabs(closableTabs(ids, pins), order, ui.panelTab, closed, files, projectId, ui.openSubagents || []);
+    const close = (id: PanelTabId) => closeMany([id]);
+    // An older layout can list a now-pinned tab as closed: drop that, or unpinning would hide the tab at once.
+    const togglePin = (id: PanelTabId) =>
+        setUi({ tabPins: { ...pins, [id]: !isTabPinned(id, pins) }, closedTabs: closed.filter((t) => t !== id) });
+    const moveMany = (ids: PanelTabId[], target: PanelTabId) => setUi({ tabOrder: moveTabs(order, ids, target) });
+
+    // Shift+click selects the run from the active tab to the clicked one (the reference app's selection). It only lives
+    // while its anchor is the active tab and both ends are still in this project's strip.
+    const [selection, setSelection] = React.useState<{ scope: string; anchorId: PanelTabId; endId: PanelTabId } | null>(
+        null
+    );
+    const selectedIds =
+        selection && selection.scope === projectId && selection.anchorId === ui.panelTab
+            ? selectionRange(order, selection.anchorId, selection.endId)
+            : [];
+    const hasSelection = selectedIds.length > 0;
+    if (selection !== null && !hasSelection) setSelection(null);
+    const clearSelection = React.useCallback(() => setSelection(null), []);
+    const activeShown = byId.has(ui.panelTab);
+    /**
+     * Activates a tab, or with Shift extends the selection from the active tab to it.
+     * @param id the tab
+     * @param extend Shift was held
+     */
+    const activate = (id: PanelTabId, extend: boolean) => {
+        if (extend && activeShown) {
+            setSelection(id === ui.panelTab ? null : { scope: projectId, anchorId: ui.panelTab, endId: id });
+            return;
+        }
+        setSelection(null);
+        setUi({ panelTab: id });
+    };
+
+    const tabListRef = React.useRef<HTMLDivElement | null>(null);
+    const [scroll, setScroll] = React.useState({ hasOverflow: false, canScrollLeft: false, canScrollRight: false });
+    /**
+     * Wires the strip's ScrollArea (a ref callback, so it rewires when the panel moves between inline and sheet): the
+     * overflow and edge state, and a vertical wheel turned into sideways scrolling.
+     * @param root the ScrollArea root, or null as it unmounts
+     */
+    const attachTabList = React.useCallback((root: HTMLDivElement | null) => {
+        tabListRef.current = root;
+        const viewport = tabScrollViewport(root);
+        if (!viewport) return;
+        const update = () => {
+            const hasOverflow = viewport.scrollWidth - viewport.clientWidth > TAB_SCROLL_EDGE_TOLERANCE;
+            const canScrollLeft = hasOverflow && viewport.scrollLeft > TAB_SCROLL_EDGE_TOLERANCE;
+            const canScrollRight =
+                hasOverflow &&
+                viewport.scrollLeft + viewport.clientWidth < viewport.scrollWidth - TAB_SCROLL_EDGE_TOLERANCE;
+            setScroll((s) =>
+                s.hasOverflow === hasOverflow &&
+                s.canScrollLeft === canScrollLeft &&
+                s.canScrollRight === canScrollRight
+                    ? s
+                    : { hasOverflow, canScrollLeft, canScrollRight }
+            );
+        };
+        // Only a vertical mouse wheel is translated: consuming horizontal input would keep Chromium from starting the
+        // gesture scroll that swipe navigation tracks.
+        const onWheel = (e: WheelEvent) => {
+            if (e.ctrlKey || Math.abs(e.deltaX) >= Math.abs(e.deltaY)) return;
+            let delta = e.deltaY;
+            if (e.deltaMode === WheelEvent.DOM_DELTA_LINE) delta *= 16;
+            if (e.deltaMode === WheelEvent.DOM_DELTA_PAGE) delta *= viewport.clientWidth;
+            const before = viewport.scrollLeft;
+            viewport.scrollLeft += delta;
+            // At an end the page gets the wheel back.
+            if (viewport.scrollLeft === before) return;
+            e.preventDefault();
+            update();
+        };
+        const observer = new ResizeObserver(update);
+        observer.observe(viewport);
+        if (viewport.firstElementChild) observer.observe(viewport.firstElementChild);
+        viewport.addEventListener('scroll', update, { passive: true });
+        viewport.addEventListener('wheel', onWheel, { passive: false });
+        update();
+        return () => {
+            tabListRef.current = null;
+            observer.disconnect();
+            viewport.removeEventListener('scroll', update);
+            viewport.removeEventListener('wheel', onWheel);
+        };
+    }, []);
+    /**
+     * Scrolls the strip by about three quarters of its width (at least 120px), smoothly unless motion is reduced.
+     * @param direction -1 for left, 1 for right
+     */
+    const scrollTabs = (direction: -1 | 1) => {
+        const viewport = tabScrollViewport(tabListRef.current);
+        if (!viewport) return;
+        const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+        viewport.scrollBy({
+            left: direction * Math.max(120, viewport.clientWidth * 0.75),
+            behavior: reduceMotion ? 'auto' : 'smooth',
         });
-    }, [ui.panelTab, activeShown]);
+    };
+    // A newly active tab, or tabs that start overflowing, can sit outside the scrolled strip (T3's RightPanelTabs). A
+    // sub-agent tab renders only once its chat loads, so its arrival in the strip re-runs this too.
+    React.useEffect(() => {
+        if (!activeShown || !scroll.hasOverflow) return;
+        tabListRef.current
+            ?.querySelector<HTMLElement>("[data-active-tab='true']")
+            ?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    }, [ui.panelTab, activeShown, scroll.hasOverflow]);
+
     const menuIndex = menu ? order.indexOf(menu.id) : -1;
+    const menuSelected = menu ? selectedIds.includes(menu.id) : false;
+    const menuPinned = menu ? isTabPinned(menu.id, pins) : false;
+    const menuFixed = menu ? !fileOfTab(menu.id) && !subOfTab(menu.id) : false;
+    const anyClosable = (ids: PanelTabId[]) => closableTabs(ids, pins).length > 0;
     const menuItems: PointMenuItem[] = menu
         ? [
+              ...(menuFixed ? [{ id: 'pin', label: menuPinned ? 'Unpin tab' : 'Pin tab' }] : []),
               ...(fileOfTab(menu.id) ? [{ id: 'copy-path', label: 'Copy path' }] : []),
-              { id: 'close', label: 'Close' },
-              { id: 'close-others', label: 'Close others', disabled: order.length <= 1 },
-              { id: 'close-to-right', label: 'Close to the right', disabled: menuIndex >= order.length - 1 },
-              { id: 'close-all', label: 'Close all', disabled: order.length === 0 },
+              menuSelected
+                  ? {
+                        id: 'close-selected',
+                        label: 'Close selected tabs',
+                        disabled: !anyClosable(selectedIds),
+                        separated: menuFixed || !!fileOfTab(menu.id),
+                    }
+                  : {
+                        id: 'close',
+                        label: 'Close',
+                        disabled: menuPinned,
+                        separated: menuFixed || !!fileOfTab(menu.id),
+                    },
+              {
+                  id: 'close-others',
+                  label: 'Close others',
+                  disabled: !anyClosable(order.filter((t) => t !== menu.id)),
+              },
+              {
+                  id: 'close-to-right',
+                  label: 'Close to the right',
+                  disabled: !anyClosable(order.slice(menuIndex + 1)),
+              },
+              { id: 'close-all', label: 'Close all', disabled: !anyClosable(order) },
           ]
         : [];
     const pickMenu = (action: string) => {
         if (!menu) return;
         const id = menu.id;
         setMenu(null);
-        if (action === 'copy-path') void navigator.clipboard.writeText(fileOfTab(id) || '');
+        if (action === 'pin') togglePin(id);
+        else if (action === 'copy-path') void navigator.clipboard.writeText(fileOfTab(id) || '');
         else if (action === 'close') close(id);
+        else if (action === 'close-selected') closeMany(selectedIds);
         else if (action === 'close-others') closeMany(order.filter((t) => t !== id));
         else if (action === 'close-to-right') closeMany(order.slice(order.indexOf(id) + 1));
         else if (action === 'close-all') closeMany(order);
@@ -268,92 +419,100 @@ export function RightPanel({ projectId, dev, onRestart }: { projectId: string; d
             )}
             style={sheet ? undefined : { width: ui.panelWidth }}
         >
-            <div
-                ref={stripRef}
-                className="flex h-[var(--topbar-h)] shrink-0 items-center gap-1 overflow-x-auto pl-2 [scrollbar-width:none]"
-            >
-                {tabs.map((t) => (
-                    // The reference app's tab: the icon slot turns into a close X while the tab is hovered; a middle
-                    // click closes it too.
-                    <div
-                        key={t.id}
-                        onClick={(e) => {
-                            if (e.target === e.currentTarget) setUi({ panelTab: t.id });
-                        }}
-                        onAuxClick={(e) => {
-                            if (e.button === 1 && !t.pinned) close(t.id);
-                        }}
-                        onContextMenu={(e) => {
-                            e.preventDefault();
-                            setMenu({ at: { x: e.clientX, y: e.clientY }, id: t.id });
-                        }}
-                        title={t.title}
-                        data-active-tab={ui.panelTab === t.id}
-                        className={cn(
-                            'group/tab flex h-6 max-w-36 shrink-0 cursor-pointer items-center gap-0.5 rounded-md pr-2 pl-1.5 text-xs',
-                            ui.panelTab === t.id
-                                ? 'bg-accent text-foreground'
-                                : 'text-muted-foreground hover:bg-accent/60 hover:text-foreground'
-                        )}
-                    >
-                        {t.pinned ? (
-                            <span className="flex size-4 shrink-0 items-center justify-center" aria-hidden>
-                                {t.icon}
-                            </span>
-                        ) : (
-                            <button
-                                type="button"
-                                aria-label={`Close ${t.label}`}
-                                onClick={() => close(t.id)}
-                                className="group/close relative flex size-4 shrink-0 cursor-pointer items-center justify-center rounded-sm hover:bg-muted"
-                            >
-                                <span className="flex group-hover/tab:hidden group-focus-visible/close:hidden">
-                                    {t.icon}
-                                </span>
-                                {/* A file with a write still pending shows a dot on its icon. */}
-                                {t.pending && (
-                                    <span
-                                        className="absolute -right-0.5 -bottom-0.5 size-1.5 rounded-full bg-current group-hover/tab:hidden"
-                                        aria-hidden
-                                    />
-                                )}
-                                <XIcon className="hidden size-3 group-hover/tab:block group-focus-visible/close:block" />
-                            </button>
-                        )}
-                        <button
-                            type="button"
-                            aria-pressed={ui.panelTab === t.id}
-                            onClick={() => setUi({ panelTab: t.id })}
-                            className="flex min-w-0 cursor-pointer items-center"
+            <div className="flex h-[var(--topbar-h)] shrink-0 items-center gap-1 pr-3 pl-2" data-right-panel-tabbar>
+                <ScrollArea
+                    ref={attachTabList}
+                    hideScrollbars
+                    scrollFade
+                    className="min-w-0 flex-1"
+                    data-right-panel-tab-list
+                    onKeyDown={(e) => {
+                        if (!hasSelection || e.key !== 'Escape' || e.defaultPrevented) return;
+                        e.preventDefault();
+                        e.stopPropagation();
+                        clearSelection();
+                    }}
+                >
+                    <div className="flex h-full w-max min-w-full items-center gap-1 in-data-dragging-selection:overflow-x-clip">
+                        <SortableTabList
+                            ids={order}
+                            selectedIds={selectedIds}
+                            onClearSelection={clearSelection}
+                            onMove={moveMany}
                         >
-                            <span className="truncate">{t.label}</span>
-                        </button>
-                    </div>
-                ))}
-                {reopen.length > 0 && (
-                    <MenuRoot>
-                        <MenuTrigger
-                            render={
-                                <Button
-                                    aria-label="Open a tab"
-                                    title="Open a tab"
-                                    className="shrink-0"
-                                    size="icon-xs"
-                                    variant="ghost-muted"
+                            {tabs.map((t) => (
+                                <PanelTabItem
+                                    key={t.id}
+                                    tab={t}
+                                    active={ui.panelTab === t.id}
+                                    selected={selectedIds.includes(t.id)}
+                                    tabListRef={tabListRef}
+                                    onActivate={activate}
+                                    onClose={close}
+                                    onContextMenu={(e) => {
+                                        e.preventDefault();
+                                        e.stopPropagation();
+                                        setMenu({ at: { x: e.clientX, y: e.clientY }, id: t.id });
+                                    }}
                                 />
-                            }
-                        >
-                            <PlusIcon className="size-3.5" />
-                        </MenuTrigger>
-                        <MenuContent align="start" sideOffset={6}>
-                            {reopen.map((t) => (
-                                <MenuItem key={t.id} onClick={() => setUi({ panelTab: t.id })}>
-                                    <t.icon />
-                                    {t.label}
-                                </MenuItem>
                             ))}
-                        </MenuContent>
-                    </MenuRoot>
+                        </SortableTabList>
+                        {reopen.length > 0 && (
+                            <MenuRoot>
+                                <MenuTrigger
+                                    render={
+                                        <Button
+                                            aria-label="Open a tab"
+                                            title="Open a tab"
+                                            className="shrink-0"
+                                            size="icon-xs"
+                                            variant="ghost-muted"
+                                        />
+                                    }
+                                >
+                                    <PlusIcon className="size-3.5" />
+                                </MenuTrigger>
+                                <MenuContent align="start" sideOffset={6}>
+                                    {reopen.map((t) => (
+                                        <MenuItem key={t.id} onClick={() => setUi({ panelTab: t.id })}>
+                                            <t.icon />
+                                            {t.label}
+                                        </MenuItem>
+                                    ))}
+                                </MenuContent>
+                            </MenuRoot>
+                        )}
+                    </div>
+                </ScrollArea>
+                {scroll.hasOverflow && (
+                    <div className="flex shrink-0 items-center gap-0.5" role="group" aria-label="Scroll panel tabs">
+                        <Tip label="Scroll tabs left">
+                            <span className="inline-flex">
+                                <Button
+                                    aria-label="Scroll tabs left"
+                                    disabled={!scroll.canScrollLeft}
+                                    onClick={() => scrollTabs(-1)}
+                                    size="icon-xs"
+                                    variant="ghost"
+                                >
+                                    <ChevronLeftIcon />
+                                </Button>
+                            </span>
+                        </Tip>
+                        <Tip label="Scroll tabs right">
+                            <span className="inline-flex">
+                                <Button
+                                    aria-label="Scroll tabs right"
+                                    disabled={!scroll.canScrollRight}
+                                    onClick={() => scrollTabs(1)}
+                                    size="icon-xs"
+                                    variant="ghost"
+                                >
+                                    <ChevronRightIcon />
+                                </Button>
+                            </span>
+                        </Tip>
+                    </div>
                 )}
             </div>
             <div className="min-h-0 flex-1 border-t">
@@ -401,6 +560,194 @@ export function RightPanel({ projectId, dev, onRestart }: { projectId: string; d
         </section>
     );
     return sheet ? <RightPanelSheet>{panel}</RightPanelSheet> : panel;
+}
+
+/**
+ * The sorting strategy for a drag (the reference app's tabSortingStrategy): a single tab uses the plain horizontal
+ * strategy; dragging one tab of a multi-tab selection moves the whole run, so the tabs it passes shift by the run's
+ * full width (its span plus one gap) instead of one tab's.
+ * @param selectionStart the first selected tab's index
+ * @param selectionLength how many tabs are selected
+ */
+function tabSortingStrategy(selectionStart: number, selectionLength: number): SortingStrategy {
+    if (selectionLength < 2) return horizontalListSortingStrategy;
+    const selectionEnd = selectionStart + selectionLength - 1;
+    return (input) => {
+        const { activeIndex, overIndex, index, rects } = input;
+        if (activeIndex < selectionStart || activeIndex > selectionEnd) return horizontalListSortingStrategy(input);
+        const first = rects[selectionStart];
+        const last = rects[selectionEnd];
+        const second = rects[selectionStart + 1];
+        if (!first || !last || !second) return null;
+        const stride = last.right - first.left + (second.left - first.right);
+        if (index > selectionEnd && index <= overIndex) return { x: -stride, y: 0, scaleX: 1, scaleY: 1 };
+        if (index < selectionStart && index >= overIndex) return { x: stride, y: 0, scaleX: 1, scaleY: 1 };
+        return null;
+    };
+}
+
+/**
+ * Drag-to-reorder for the strip (the reference app's SortableTabList): a drag starts after 6px of pointer travel (so
+ * clicks still click), stays on the horizontal axis inside the strip, and drops the dragged tab, or the whole
+ * selection when the dragged tab is part of it, onto the tab under it.
+ * @param props.ids the tabs in strip order
+ * @param props.selectedIds the Shift+click selection
+ * @param props.onClearSelection clears the selection (a drag of an unselected tab drops it)
+ * @param props.onMove moves tabs onto a target
+ */
+function SortableTabList(props: {
+    ids: PanelTabId[];
+    selectedIds: PanelTabId[];
+    onClearSelection: () => void;
+    onMove: (ids: PanelTabId[], target: PanelTabId) => void;
+    children: React.ReactNode;
+}) {
+    const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 6 } }));
+    const { ids, selectedIds, onMove } = props;
+    const strategy = tabSortingStrategy(ids.indexOf(selectedIds[0]!), selectedIds.length);
+    const onDragEnd = ({ active, over }: DragEndEvent) => {
+        if (!over) return;
+        const activeId = String(active.id) as PanelTabId;
+        const targetId = String(over.id) as PanelTabId;
+        const moving = selectedIds.includes(activeId) ? selectedIds : [activeId];
+        if (!moving.includes(targetId)) onMove(moving, targetId);
+    };
+    return (
+        <DndContext
+            sensors={sensors}
+            collisionDetection={closestCenter}
+            modifiers={TAB_DRAG_MODIFIERS}
+            onDragStart={({ active }) => {
+                if (!selectedIds.includes(String(active.id) as PanelTabId)) props.onClearSelection();
+            }}
+            onDragEnd={onDragEnd}
+        >
+            <SortableContext items={ids} strategy={strategy}>
+                {props.children}
+            </SortableContext>
+        </DndContext>
+    );
+}
+
+/**
+ * Cancels a middle-button press's default: Chromium on Linux only skips the primary-selection paste when mouseup is
+ * cancelled.
+ * @param e the mouse event
+ */
+function preventTabMiddleButtonDefault(e: React.MouseEvent) {
+    if (e.button === 1) e.preventDefault();
+}
+
+/**
+ * One strip tab (the reference app's RightPanelTab): the icon slot turns into a close X while the tab is hovered, a
+ * middle click closes it, Shift+click extends the selection, and it drags to reorder. A pinned tab keeps its icon and
+ * has no close (unpin it from the context menu first).
+ * @param props.tab the tab
+ * @param props.active it's the active tab
+ * @param props.selected it's in the Shift+click selection
+ * @param props.tabListRef the strip's ScrollArea root (a selection drag marks it so the other selected tabs follow)
+ * @param props.onActivate activates it (extend: Shift was held)
+ * @param props.onClose closes it
+ * @param props.onContextMenu opens its context menu
+ */
+function PanelTabItem({
+    tab,
+    active,
+    selected,
+    tabListRef,
+    onActivate,
+    onClose,
+    onContextMenu,
+}: {
+    tab: StripTab;
+    active: boolean;
+    selected: boolean;
+    tabListRef: React.RefObject<HTMLDivElement | null>;
+    onActivate: (id: PanelTabId, extend: boolean) => void;
+    onClose: (id: PanelTabId) => void;
+    onContextMenu: (e: React.MouseEvent) => void;
+}) {
+    const { listeners, setNodeRef, transform, transition, isDragging } = useSortable({ id: tab.id });
+    const translation = CSS.Translate.toString(transform);
+    const groupTranslation = selected && isDragging ? translation : undefined;
+    // The dragged tab shares its transform with the other selected tabs (through the strip) before paint, including
+    // while dnd-kit autoscrolls the strip.
+    React.useLayoutEffect(() => {
+        if (groupTranslation === undefined) return;
+        const strip = tabListRef.current;
+        if (!strip) return;
+        strip.setAttribute('data-dragging-selection', '');
+        strip.style.setProperty('--selected-tab-drag-transform', groupTranslation);
+        return () => {
+            strip.removeAttribute('data-dragging-selection');
+            strip.style.removeProperty('--selected-tab-drag-transform');
+        };
+    }, [groupTranslation, tabListRef]);
+    return (
+        <div
+            data-active-tab={active}
+            data-selected-tab={selected || undefined}
+            data-pinned-tab={tab.pinned || undefined}
+            onClick={(e) => {
+                if (e.target === e.currentTarget) onActivate(tab.id, e.shiftKey);
+            }}
+            onMouseDown={preventTabMiddleButtonDefault}
+            onMouseUp={preventTabMiddleButtonDefault}
+            onAuxClick={(e) => {
+                if (e.button !== 1) return;
+                e.preventDefault();
+                e.stopPropagation();
+                if (!tab.pinned) onClose(tab.id);
+            }}
+            onContextMenu={onContextMenu}
+            {...listeners}
+            ref={setNodeRef}
+            style={{ transform: translation, transition }}
+            title={tab.pinned ? `${tab.title ?? tab.label} (pinned)` : tab.title}
+            className={cn(
+                'group/tab flex h-6 max-w-36 shrink-0 cursor-pointer items-center gap-0.5 rounded-md pr-2 pl-1.5 text-xs',
+                active ? 'bg-accent text-foreground' : 'text-muted-foreground hover:bg-accent/60 hover:text-foreground',
+                selected && 'bg-primary/15 text-foreground ring-1 ring-primary/50 ring-inset hover:bg-primary/20',
+                selected &&
+                    !isDragging &&
+                    'in-data-dragging-selection:relative in-data-dragging-selection:z-10 in-data-dragging-selection:transform-(--selected-tab-drag-transform)! in-data-dragging-selection:transition-none!',
+                isDragging && 'relative z-10'
+            )}
+        >
+            {tab.pinned ? (
+                <span className="flex size-4 shrink-0 items-center justify-center" aria-hidden>
+                    {tab.icon}
+                </span>
+            ) : (
+                <button
+                    type="button"
+                    aria-label={`Close ${tab.label}`}
+                    onClick={() => onClose(tab.id)}
+                    className="group/close relative flex size-4 shrink-0 cursor-pointer items-center justify-center rounded-sm hover:bg-muted"
+                >
+                    <span className="relative flex size-3 items-center justify-center group-hover/tab:hidden group-focus-visible/close:hidden">
+                        {tab.icon}
+                        {/* A file with a write still pending shows a dot on its icon. */}
+                        {tab.pending && (
+                            <span
+                                className="absolute -right-0.5 -bottom-0.5 size-1.5 rounded-full bg-current"
+                                aria-hidden
+                            />
+                        )}
+                    </span>
+                    <XIcon className="hidden size-3 group-hover/tab:block group-focus-visible/close:block" />
+                </button>
+            )}
+            <button
+                type="button"
+                aria-pressed={active || selected}
+                onClick={(e) => onActivate(tab.id, e.shiftKey)}
+                className="flex min-w-0 cursor-pointer items-center"
+            >
+                <span className="truncate">{tab.label}</span>
+            </button>
+        </div>
+    );
 }
 
 /** Below this width the panel is a sheet over the chat (the reference app's inline-layout breakpoint). */
