@@ -131,7 +131,14 @@ await build({
             // resolve from its own node_modules: @lydell/node-pty (native) and the Claude Agent SDK (proprietary
             // license: npm installs it from Anthropic, rpf never redistributes it).
             external: (id) => builtins.has(id) || EXTERNAL.some((e) => id === e || id.startsWith(e + '/')),
-            output: { entryFileNames: 'server.mjs', format: 'es', codeSplitting: false } as any,
+            // JSDoc comments stay out of the published bundle (they cite internal design notes); license comments
+            // and bundler annotations stay.
+            output: {
+                entryFileNames: 'server.mjs',
+                format: 'es',
+                codeSplitting: false,
+                comments: { legal: true, annotation: true, jsdoc: false },
+            } as any,
         },
     },
 });
