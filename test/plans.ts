@@ -8,7 +8,7 @@
  *
  *   bun run test/plans.ts
  */
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { startForge, type ForgeCore } from '../src/server/index.ts';
@@ -93,6 +93,19 @@ const textOf = (chunks: any[]) =>
         .filter((x) => x.type === 'text-delta')
         .map((x) => x.delta)
         .join('');
+
+/**
+ * A chat's record file under Forge's home (projects/<project>/chats/<id>.json).
+ * @param home Forge's home folder
+ * @param chatId the chat
+ */
+function findChatFile(home: string, chatId: string): string {
+    for (const p of readdirSync(join(home, 'projects'))) {
+        const f = join(home, 'projects', p, 'chats', `${chatId}.json`);
+        if (existsSync(f)) return f;
+    }
+    throw new Error(`no chat file for ${chatId}`);
+}
 
 /** Expects a tRPC call to fail; returns its message. */
 async function refused(path: string, input: unknown): Promise<string> {
@@ -217,6 +230,64 @@ try {
     ok('the last phase completes the plan', next.action === 'done', next);
     p = (await trpc('plans.list', { projectId: pid, chatId: c.id })).find((x: any) => x.id === second.id);
     ok('completed', p.status === 'completed');
+
+    // 6b. A phase's workspace_check (B9 run A): records pointing at pages a later phase creates don't stop the build;
+    // any other problem does, and the card then offers the next unfinished phase, not the finished one.
+    {
+        const REASON =
+            'apply_workspace refused (chunk 1 of 1): item:primary/Main/Cases: page: @page:cases is not created by this request';
+        /** Appends a workspace_check result to the chat's last assistant message (the replay model has no such tool). */
+        const injectCheck = (chatId: string, problems: string[]) => {
+            const f = findChatFile(HOME, chatId);
+            const rec = JSON.parse(readFileSync(f, 'utf8'));
+            const last = rec.messages.at(-1);
+            last.parts.push({
+                type: 'tool-workspace_check',
+                toolCallId: `wc-${Date.now()}`,
+                state: 'output-available',
+                input: {},
+                output: { ok: false, problems, instance: { push: { refused: true, reason: REASON } } },
+            });
+            writeFileSync(f, JSON.stringify(rec));
+        };
+        /** A chat with an approved plan whose phase 2 builds the `cases` page, phase 1 built. */
+        const built = async (slug: string) => {
+            const gc = await trpc('chats.create', { projectId: pid }, true);
+            await say(pid, gc.id, `write checked plan ${slug}`);
+            const file = join(PROJ, '.plans', `${slug}.md`);
+            writeFileSync(
+                file,
+                readFileSync(file, 'utf8').replace('P2.1 Cases list', 'P2.1 Cases list (`cases` page)')
+            );
+            const gp = (await trpc('plans.list', { projectId: pid, chatId: gc.id }))[0];
+            const start = await trpc('plans.approve', { projectId: pid, chatId: gc.id, planId: gp.id }, true);
+            await say(pid, gc.id, start.text);
+            return { chatId: gc.id, planId: gp.id };
+        };
+
+        const a = await built('gate-forward');
+        injectCheck(a.chatId, [`push refused: ${REASON}`]);
+        next = await trpc('plans.next', { projectId: pid, chatId: a.chatId }, true);
+        ok(
+            'a page a later phase creates does not stop auto-continue',
+            next.action === 'continue' && next.phase === '2',
+            next
+        );
+
+        const b = await built('gate-blocking');
+        injectCheck(b.chatId, ['1 file(s) not Prettier-formatted', `push refused: ${REASON}`]);
+        next = await trpc('plans.next', { projectId: pid, chatId: b.chatId }, true);
+        ok(
+            'another problem stops it, named in the reason',
+            next.action === 'stopped' && /Prettier/.test(next.reason) && !/page:cases/.test(next.reason),
+            next
+        );
+        const bp = (await trpc('plans.list', { projectId: pid, chatId: b.chatId }))[0];
+        ok('the stopped plan still points at the finished phase 1', bp.phase === '1' && bp.phases[0].done, bp);
+        ok('the card offers the next unfinished phase', bp.nextPhase === '2', bp.nextPhase);
+        const again = await trpc('plans.buildPhase', { projectId: pid, chatId: b.chatId, planId: b.planId }, true);
+        ok('Build phase sends phase 2, not the finished phase 1', again.phase === '2' && /PHASE 2 OF/.test(again.text));
+    }
 
     // 7. A human edit to the plan file (the Edit button's autosave) counts as a change since approval.
     {

@@ -5,9 +5,18 @@ import { toast } from 'sonner';
 import { useTRPC } from '@/lib/trpc';
 import { cn } from '@/lib/utils';
 import { openFileTab, setUi, useIsDark, useUi } from '@/lib/ui-state';
-import { isFileSavePending, pendingFileText, resolveFileSave, useFileSaveProblem } from '@/lib/file-saves';
+import {
+    dismissFileSaveNotice,
+    isFileSavePending,
+    pendingFileText,
+    resolveFileSave,
+    useFileSaveNotice,
+    useFileSaveProblem,
+    type SaveProblem,
+} from '@/lib/file-saves';
 import { Markdown } from '../chat/markdown';
 import { Button } from '../ui/button';
+import { Tip } from '../ui/primitives';
 import { FileBrowser } from './file-browser';
 import { ExplorerPane } from './explorer-pane';
 import { FileBreadcrumbs } from './breadcrumbs';
@@ -15,6 +24,8 @@ import { SUBHEADER_CLASS, SurfaceAction, SurfaceFailure, SurfaceLoading, Surface
 
 // The file surface itself loads lazily (right-panel.tsx), so the editor comes with it in one chunk.
 import CodeSurface from './code-surface';
+// The diff view (and its highlighter) only loads when a save conflict shows both versions.
+const DiffView = React.lazy(() => import('../diff-view'));
 
 /**
  * The file surface (the reference app's file preview panel): the open file on the left, the project's tree on the
@@ -74,20 +85,27 @@ export function FilePanel({ projectId, path }: { projectId: string; path: string
     const projectName = project.data?.name || 'Project';
     const image = !!path && IMAGE.test(path);
     const markdown = !!path && MARKDOWN.test(path);
+    const fileKey = trpc.files.read.queryKey({ projectId, path: path || '' });
     const file = useQuery({
         ...trpc.files.read.queryOptions({ projectId, path: path || '' }),
         enabled: !!path && !image,
-        // File events refetch it; while a write is pending the editor's text wins over the disk.
+        // File events refetch it (lib/live.ts), and so does showing the tab or returning to the window, so a tab
+        // never opens on an older copy; while a write is pending the editor's text wins over the disk.
         staleTime: Infinity,
+        refetchOnMount: 'always',
+        refetchOnWindowFocus: 'always',
     });
     const [explorerOpen, setExplorerOpen] = useStoredFlag(EXPLORER_KEY, true);
     const [renderMarkdown, setRenderMarkdown] = useStoredFlag(MARKDOWN_KEY, false);
     const [wrap, setWrap] = React.useState(true);
     const [copied, setCopied] = React.useState(false);
     const problem = useFileSaveProblem(projectId, path || '');
+    const notice = useFileSaveNotice(projectId, path || '');
     const reveal = ui.fileReveal && ui.fileReveal.path === path ? ui.fileReveal : null;
 
-    const d = file.data;
+    // The cache as it is now, not the observer's copy: a confirmed write updates the cache and clears the pending text
+    // in one step, and the observer would hand the older read to the editor for a render in between.
+    const d = (path && !image ? (qc.getQueryData(fileKey) as typeof file.data) : undefined) ?? file.data;
     const textual = !!d && !d.binary && !d.tooLarge;
     // A reveal shows the source (the line has to be visible) until the user toggles back.
     const rendered = markdown && renderMarkdown && textual && !reveal?.line;
@@ -189,37 +207,34 @@ export function FilePanel({ projectId, path }: { projectId: string; path: string
                     Read-only: this file is owned by the workspace engine (pull and push update it).
                 </SurfaceNotice>
             )}
-            {problem && (
-                <SurfaceNotice tone={problem.kind === 'conflict' ? 'warning' : 'error'}>
-                    <span className="min-w-0 flex-1">
-                        {problem.kind === 'conflict'
-                            ? 'This file changed on disk since you started editing. Your edits are not saved.'
-                            : `Not saved: ${problem.message}`}
-                    </span>
-                    <Button
-                        size="xs"
-                        variant="outline"
-                        onClick={() => {
-                            resolveFileSave(projectId, path, 'reload');
-                            refetch();
-                        }}
-                    >
+            {problem?.kind === 'failed' && (
+                <SurfaceNotice tone="error">
+                    <span className="min-w-0 flex-1">Not saved: {problem.message}</span>
+                    <Button size="xs" variant="outline" onClick={() => void resolveFileSave(projectId, path, 'disk')}>
                         Reload
                     </Button>
-                    <Button
-                        size="xs"
-                        variant="outline"
-                        onClick={async () => {
-                            // Overwrite writes the edits over the version now on disk (its hash from a fresh read).
-                            const fresh = await qc.fetchQuery({
-                                ...trpc.files.read.queryOptions({ projectId, path }),
-                                staleTime: 0,
-                            });
-                            resolveFileSave(projectId, path, 'overwrite', fresh.hash);
-                        }}
-                    >
-                        {problem.kind === 'conflict' ? 'Overwrite' : 'Retry'}
+                    <Button size="xs" variant="outline" onClick={() => void resolveFileSave(projectId, path, 'retry')}>
+                        Retry
                     </Button>
+                </SurfaceNotice>
+            )}
+            {problem?.kind === 'conflict' && <ConflictNotice projectId={projectId} path={path} problem={problem} />}
+            {notice === 'merged' && !problem && (
+                <SurfaceNotice tone="muted">
+                    <span className="min-w-0 flex-1">
+                        The file changed on disk while you were editing: those changes are merged into yours.
+                    </span>
+                    <Button size="xs" variant="ghost" onClick={() => dismissFileSaveNotice(projectId, path)}>
+                        Dismiss
+                    </Button>
+                </SurfaceNotice>
+            )}
+            {notice === 'markers' && !problem && (
+                <SurfaceNotice tone="warning">
+                    <span className="min-w-0 flex-1">
+                        Resolve each <code className="font-mono">{'<<<<<<< yours … >>>>>>> on disk'}</code> block to
+                        save: keep the lines you want and delete the markers. Nothing is written until they are gone.
+                    </span>
                 </SurfaceNotice>
             )}
             <div className="flex min-h-0 flex-1 overflow-hidden">
@@ -304,6 +319,59 @@ export function FilePanel({ projectId, path }: { projectId: string; path: string
                     ) : null}
                 </div>
                 {explorerOpen && <ExplorerPane resizable>{tree}</ExplorerPane>}
+            </div>
+        </div>
+    );
+}
+
+/**
+ * A save conflict: the file changed on disk while the user edited it, and both changed the same lines. The diff
+ * from the version on disk to the user's text is always shown, so "Keep mine" never replaces newer content blindly:
+ * red lines are what it would remove from the file, green lines what it would add.
+ * @param projectId the project
+ * @param path the file
+ * @param problem the conflict (both versions)
+ */
+function ConflictNotice({
+    projectId,
+    path,
+    problem,
+}: {
+    projectId: string;
+    path: string;
+    problem: Extract<SaveProblem, { kind: 'conflict' }>;
+}) {
+    return (
+        <div className="flex max-h-[45%] shrink-0 flex-col border-b border-warning/20 bg-warning/8">
+            <SurfaceNotice tone="warning">
+                <span className="min-w-0 flex-1">
+                    This file changed on disk while you were editing, and both changed the same lines. Your edits are
+                    not saved yet. Below: the file on disk (red) against your version (green).
+                </span>
+                <Tip label="Drop your unsaved edits and show the file as it is on disk">
+                    <Button size="xs" variant="outline" onClick={() => void resolveFileSave(projectId, path, 'disk')}>
+                        Use disk version
+                    </Button>
+                </Tip>
+                <Tip label="Put both versions in the editor between conflict markers, to keep the lines you want">
+                    <Button
+                        size="xs"
+                        variant="outline"
+                        onClick={() => void resolveFileSave(projectId, path, 'markers')}
+                    >
+                        Merge by hand
+                    </Button>
+                </Tip>
+                <Tip label="Save your version over the file on disk: the red lines below are removed">
+                    <Button size="xs" variant="outline" onClick={() => void resolveFileSave(projectId, path, 'mine')}>
+                        Keep mine
+                    </Button>
+                </Tip>
+            </SurfaceNotice>
+            <div className="min-h-0 overflow-auto bg-background">
+                <React.Suspense fallback={<SurfaceLoading />}>
+                    <DiffView path={path} oldText={problem.disk} newText={problem.mine} />
+                </React.Suspense>
             </div>
         </div>
     );

@@ -86,6 +86,21 @@ function remap(lines: readonly CommentLine[]): CommentLine[] {
     }));
 }
 
+/**
+ * A short revision of a text for the view's cache key (the reference app's fileContentRevision: length and FNV-1a).
+ * The key follows the text, not the disk hash: a merged or pending text shown over a disk version must not reuse
+ * that version's cached rendering.
+ * @param text the text
+ */
+function contentRevision(text: string): string {
+    let h = 2_166_136_261;
+    for (let i = 0; i < text.length; i++) {
+        h ^= text.charCodeAt(i);
+        h = Math.imul(h, 16_777_619);
+    }
+    return `${text.length}:${(h >>> 0).toString(36)}`;
+}
+
 /** The text of lines start..end (1-based, inclusive). */
 const linesOf = (text: string, start: number, end: number) =>
     text
@@ -97,7 +112,8 @@ const linesOf = (text: string, start: number, end: number) =>
  * The code view.
  * @param projectId the project (comments and saves are per project)
  * @param path the root-relative path
- * @param contents the file's text on disk (a change from outside replaces the view's text when nothing is unsaved)
+ * @param contents the text to show: the file on disk, or the unsaved text while edits are pending (a merge with a
+ *   change on disk arrives this way); a change replaces the view's text
  * @param hash the version's hash (the save base)
  * @param readOnly engine-owned files: highlighted, not editable, no comments
  * @param dark the appearance
@@ -137,20 +153,23 @@ export default function CodeSurface({
     const [external, setExternal] = React.useState<FileContents>(() => ({
         name: path,
         contents,
-        cacheKey: `editor:${projectId}:${path}:${hash}`,
+        cacheKey: `editor:${projectId}:${path}:${contentRevision(contents)}`,
     }));
     const [edited, setEdited] = React.useState<string | null>(null);
     if (contents !== (edited ?? external.contents)) {
-        setExternal({ name: path, contents, cacheKey: `editor:${projectId}:${path}:${hash}` });
+        setExternal({ name: path, contents, cacheKey: `editor:${projectId}:${path}:${contentRevision(contents)}` });
         setEdited(null);
     }
     const textRef = React.useRef(contents);
     textRef.current = edited ?? external.contents;
 
-    // The save session lives while the view does; leaving flushes the pending write.
+    // The save session lives while the view does; leaving flushes the pending write. Each new version on disk is the
+    // session's base (hash and text, the text for merging a refused write) unless edits are pending.
+    const contentsRef = React.useRef(contents);
+    contentsRef.current = contents;
     React.useEffect(() => {
         if (readOnly) return;
-        openFileSave(projectId, path, hash);
+        openFileSave(projectId, path, hash, contentsRef.current);
     }, [projectId, path, hash, readOnly]);
     React.useEffect(() => () => flushFileSave(projectId, path), [projectId, path]);
 

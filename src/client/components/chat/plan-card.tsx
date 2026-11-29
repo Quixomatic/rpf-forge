@@ -31,12 +31,21 @@ import { Markdown } from './markdown';
 /** What the card hands back to the chat: send this build message in this chat, or open the new chat with it. */
 export type BuildRequest = { chatId: string; text: string };
 
-/** The status line's words for a plan. */
+/**
+ * The status line's words for a plan. A stop on a finished phase reads "Paused after phase 2" (its items are all
+ * ticked; what stopped it is the reason under the plan).
+ * @param p the plan
+ */
 function statusLabel(p: PlanRow): { text: string; tone: string } {
-    if (p.status === 'implementing')
+    if (p.status === 'implementing') {
+        const finished = !!p.phase && p.phases.some((ph) => ph.id === p.phase && ph.done);
         return p.stopped
-            ? { text: `Paused${p.phase ? ` at phase ${p.phase}` : ''}`, tone: 'text-warning-foreground' }
+            ? {
+                  text: p.phase ? `Paused ${finished ? 'after' : 'at'} phase ${p.phase}` : 'Paused',
+                  tone: 'text-warning-foreground',
+              }
             : { text: p.phase ? `Building phase ${p.phase}` : 'Building', tone: 'text-info-foreground' };
+    }
     if (p.status === 'approved')
         return p.handedTo
             ? { text: 'Building in a new chat', tone: 'text-info-foreground' }
@@ -265,8 +274,10 @@ export function ProposedPlanCard({
                             </span>
                         </Tip>
                     ) : plan.status === 'implementing' && plan.stopped && !plan.changedSinceApproval ? (
+                        // The next unfinished phase, not the record's phase: a build that stopped after ticking
+                        // its phase would otherwise offer that finished phase again.
                         <Button size="sm" disabled={busy || pending} onClick={() => void doBuild()}>
-                            {plan.phase ? `Build phase ${plan.phase}` : 'Continue building'}
+                            {plan.nextPhase ? `Build phase ${plan.nextPhase}` : 'Continue building'}
                         </Button>
                     ) : null}
                 </div>

@@ -6,6 +6,7 @@ import type { ChatRecord, PlanRecord, ProjectEntry } from './store.ts';
 import { resolveInRoot } from './agent/sandbox.ts';
 // Pure functions (no module state), so bundling this copy into the server is safe: see the module's header.
 import {
+    checkGate,
     checkPlan,
     implementPrompt,
     isPlanMarkdown,
@@ -19,6 +20,7 @@ import {
     planTitle,
     progressOnly,
     queryKey,
+    resumePhase,
     withPlanMarker,
     type ParityStatus,
     type PlanProblem,
@@ -254,6 +256,11 @@ export interface PlanView extends Omit<PlanRecord, 'approvedContent'> {
     errors: number;
     /** Approved, and the file changed since in more than checkboxes and notes. */
     changedSinceApproval: boolean;
+    /**
+     * The phase "Build phase N" sends: the record's phase while it has open items, else the next unfinished one
+     * (null when every phase is done).
+     */
+    nextPhase: string | null;
     phases: {
         id: string;
         title: string;
@@ -315,6 +322,7 @@ export async function viewPlan(
         problems,
         errors: problems.filter((p) => p.severity === 'error').length,
         changedSinceApproval: changedSinceApproval(rec, content),
+        nextPhase: resumePhase(plan, rec.phase)?.id ?? null,
         phases: plan.phases.map((p) => ({
             id: p.id,
             title: p.title,
@@ -469,9 +477,9 @@ export type NextStep =
 /**
  * Auto-continue (§6.6), decided after a build turn ends: when the phase's items are all ticked and nothing else
  * stops it, the next phase's message; otherwise why it stops (a failed turn, a pending approval or question, Stop, a
- * plan changed since approval, open items, a failed workspace_check, parity items of the phase not passed (§9.4),
- * "Pause after each phase"). The reason is kept on
- * the plan for the card. Only a turn that was building this plan counts.
+ * plan changed since approval, open items, a workspace_check with problems other than records pointing at pages a later
+ * phase creates, parity items of the phase not passed (§9.4), "Pause after each phase"). The reason is kept on the
+ * plan for the card. Only a turn that was building this plan counts.
  * @param ctx the server context
  * @param project the project
  * @param chatId the chat
@@ -514,10 +522,18 @@ export function nextPhase(ctx: ForgeContext, project: { id: string; path: string
         const open = current.items.filter((i) => !i.done).length;
         return stop(`Phase ${current.id} has ${open} open item${open === 1 ? '' : 's'}.`);
     }
-    // The phase's workspace_check (when it ran) must be clean.
+    // The phase's last workspace_check (when it ran) must be clean, except for records that point at pages a later
+    // phase creates (a menu item for a page phase 4 builds): those are expected mid-build.
     const checkPart = [...parts].reverse().find((p) => p.type === 'tool-workspace_check');
-    if (checkPart && (checkPart.state === 'output-error' || checkFailed(checkPart.output)))
-        return stop('workspace_check found problems in this phase.');
+    if (checkPart?.state === 'output-error') return stop('workspace_check failed in this phase.');
+    if (checkPart) {
+        const { blocking } = checkGate(checkPart.output, plan, current?.id);
+        if (blocking.length) {
+            const shown = blocking.slice(0, 3).map((b) => (b.length > 160 ? `${b.slice(0, 157)}…` : b));
+            const more = blocking.length > 3 ? ` (and ${blocking.length - 3} more)` : '';
+            return stop(`workspace_check found problems in this phase: ${shown.join('; ')}${more}.`);
+        }
+    }
     // The phase's parity items must pass (or be n/a) before the build goes on (§9.4): items tagged with this phase,
     // and on the last phase the untagged ones. A look item counts only with evidence (plan_check enforces it).
     const gate = parityGate(plan, current?.id);
@@ -549,14 +565,6 @@ export function nextPhase(ctx: ForgeContext, project: { id: string; path: string
     return { action: 'continue', planId: rec.id, phase: next.id, text: implementPrompt(rec.path, content, next.id) };
 }
 
-/** Whether a workspace_check output reports problems (errors, failed compiles, a refused dry run). */
-function checkFailed(output: any): boolean {
-    const r = output?.result ?? output;
-    if (!r || typeof r !== 'object') return false;
-    if (r.ok === false || r.clean === false) return true;
-    return Array.isArray(r.errors) ? r.errors.length > 0 : false;
-}
-
 /**
  * The message that builds a given phase (the card's "Build phase 3" after a pause or a stop): refused while the plan
  * changed since approval.
@@ -564,7 +572,7 @@ function checkFailed(output: any): boolean {
  * @param project the project
  * @param chatId the chat
  * @param id the plan record
- * @param phase the phase id (default: the record's current phase)
+ * @param phase the phase id (default: the record's phase, or the next unfinished one when that phase is done)
  */
 export function buildPhase(
     ctx: ForgeContext,
@@ -583,8 +591,9 @@ export function buildPhase(
     if (changedSinceApproval(rec, content))
         throw new PlanError('changed', 'The plan changed since approval: approve it again first');
     const plan = parsePlan(content);
-    const target = phase || rec.phase;
-    const ph = plan.phases.find((p) => p.id === target) || plan.phases.find((p) => !phaseDone(p));
+    // An explicit phase is built as asked; otherwise the record's phase, or the next unfinished one when the record
+    // still points at a phase that was finished before the build stopped.
+    const ph = (phase && plan.phases.find((p) => p.id === phase)) || resumePhase(plan, rec.phase);
     rec.status = 'implementing';
     if (ph) rec.phase = ph.id;
     delete rec.stopped;

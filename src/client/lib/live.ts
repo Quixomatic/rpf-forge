@@ -1,6 +1,8 @@
+import { useEffect } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { useSubscription } from '@trpc/tanstack-react-query';
 import { useTRPC } from './trpc';
+import { onFileVersion } from './file-saves';
 
 /**
  * Subscribes to the server's event channel once (in the app root) and turns events into query invalidations, so
@@ -9,6 +11,20 @@ import { useTRPC } from './trpc';
 export function useLiveEvents(): void {
     const trpc = useTRPC();
     const qc = useQueryClient();
+    // A file tab's confirmed write (or a merge that read the disk) is the file's newest version: the cached read
+    // takes it at once, so the editor doesn't fall back to the older copy before the refetch lands.
+    useEffect(
+        () =>
+            onFileVersion((projectId, path, content, hash) => {
+                const queryKey = trpc.files.read.queryKey({ projectId, path });
+                // A read still in flight started before this version existed: its answer would be older.
+                void qc.cancelQueries({ queryKey });
+                qc.setQueryData(queryKey, (old) =>
+                    old ? { ...old, content, hash, size: new TextEncoder().encode(content).byteLength } : old
+                );
+            }),
+        [qc, trpc]
+    );
     useSubscription(
         trpc.events.subscriptionOptions(undefined, {
             onData: ({ data }) => {
@@ -57,6 +73,9 @@ export function useLiveEvents(): void {
                         qc.invalidateQueries({ queryKey: trpc.diffs.files.pathKey() });
                         qc.invalidateQueries({ queryKey: trpc.diffs.file.pathKey() });
                         qc.invalidateQueries({ queryKey: trpc.files.tree.pathKey() });
+                        // Open file tabs follow the disk (the agent's writes, other tabs, an editor): the file
+                        // panel shows the unsaved text over the read while the user has edits pending.
+                        qc.invalidateQueries({ queryKey: trpc.files.read.pathKey() });
                         // references/ is a project folder too (the agent's ref_add / ref_capture, hand edits).
                         qc.invalidateQueries({ queryKey: trpc.refs.list.pathKey() });
                         qc.invalidateQueries({ queryKey: trpc.edits.undone.queryKey({ projectId: e.projectId }) });
