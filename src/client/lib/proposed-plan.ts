@@ -1,136 +1,218 @@
 /**
- * The reference app's proposed-plan text helpers (packages/shared/src/proposedPlanText.ts, apps/web/src/proposedPlan.ts),
- * for the plan card: what the card shows (the plan without its marker comment, title and "Summary" heading), the
- * collapsed preview, the download name. Forge's plans are files, so the text is the file's current content.
+ * Text helpers for the plan card (chat/plan-card.tsx). Forge's plans are Markdown files, so the card works on the
+ * file's current text: it shows the plan without the marker comment Forge writes at the top (`<!-- forge-plan -->`),
+ * without the title heading (the card has its own header) and without a leading "Summary" heading; collapsed, it shows
+ * the first few lines; and it offers the file as a download.
+ *
+ * The Markdown handling is the small subset of CommonMark these need: ATX headings, fenced code blocks (``` and ~~~)
+ * and HTML comments, all allowed up to three spaces of indentation.
  */
 
-/** A heading's text, or null when the line isn't an ATX heading. */
-function headingText(line: string): string | null {
-    const heading = line.match(/^ {0,3}#{1,6}([ \t].*)?$/);
-    if (!heading) return null;
-    const text = heading[1] ?? '';
-    return text.replace(/[ \t]#+[ \t]*$/, '').trim();
+/** Plans longer than this many characters (or lines) get the collapsed preview. */
+const COLLAPSE_OVER_CHARS = 900;
+const COLLAPSE_OVER_LINES = 20;
+
+/**
+ * Splits a plan into lines, dropping a byte-order mark.
+ * @param markdown the plan
+ */
+function planLines(markdown: string): string[] {
+    const text = markdown.charCodeAt(0) === 0xfeff ? markdown.slice(1) : markdown;
+    return text.split(/\r?\n/);
 }
 
 /**
- * The plan's title: its first heading outside code fences and HTML comments (proposedPlanTitle).
+ * The text of an ATX heading line (`## Title ##` → `Title`).
+ * @param line one line
+ * @returns the heading text ('' for an empty heading such as `#`), or null when the line is not a heading
+ */
+function atxHeading(line: string): string | null {
+    const found = /^ {0,3}#{1,6}(?=[ \t]|$)(.*)$/.exec(line);
+    if (!found) return null;
+    // An optional closing run of #s only counts when a space separates it from the text.
+    return (found[1] ?? '').replace(/[ \t]#+[ \t]*$/, '').trim();
+}
+
+/** A code fence line: its character, run length, indentation and what follows the run. */
+interface FenceLine {
+    char: '`' | '~';
+    size: number;
+    indent: string;
+    rest: string;
+}
+
+/**
+ * Reads a line as a code fence.
+ * @param line one line
+ * @returns the fence, or null when the line doesn't start with three or more backticks or tildes
+ */
+function fenceLine(line: string): FenceLine | null {
+    const found = /^( {0,3})(`{3,}|~{3,})(.*)$/.exec(line);
+    if (!found) return null;
+    const run = found[2] ?? '';
+    return { char: run[0] as '`' | '~', size: run.length, indent: found[1] ?? '', rest: found[3] ?? '' };
+}
+
+/**
+ * Whether a fence line can open a code block. A backtick fence's info string may not itself contain a backtick
+ * (then the line is inline code, not a fence).
+ * @param fence the fence line
+ */
+const opensBlock = (fence: FenceLine) => fence.char === '~' || !fence.rest.includes('`');
+
+/**
+ * Whether a fence line closes the block `open` started: same character, at least as long, nothing after it.
+ * @param open the opening fence
+ * @param fence the candidate line
+ */
+const closesBlock = (open: FenceLine, fence: FenceLine) =>
+    fence.char === open.char && fence.size >= open.size && fence.rest.trim() === '';
+
+/** Whether a line starts an HTML comment. */
+const opensComment = (line: string) => /^ {0,3}<!--/.test(line);
+
+/**
+ * The plan's title: the first non-empty heading that isn't inside a code block or an HTML comment.
  * @param planMarkdown the plan
  */
 export function proposedPlanTitle(planMarkdown: string): string | null {
-    let fence = '';
-    let comment = false;
-    for (const line of planMarkdown.replace(/^﻿/, '').split(/\r?\n/)) {
-        const [, marker = '', info = ''] = line.match(/^ {0,3}(`{3,}|~{3,})([^\r\n]*)$/) ?? [];
-        if (fence) {
-            if (marker[0] === fence[0] && marker.length >= fence.length && /^[ \t]*$/.test(info)) fence = '';
+    let codeBlock: FenceLine | null = null;
+    let inComment = false;
+    for (const line of planLines(planMarkdown)) {
+        const fence = fenceLine(line);
+        if (codeBlock) {
+            if (fence && closesBlock(codeBlock, fence)) codeBlock = null;
             continue;
         }
-        if (comment || /^ {0,3}<!--/.test(line)) {
-            comment = !line.includes('-->');
+        if (inComment || opensComment(line)) {
+            inComment = !line.includes('-->');
             continue;
         }
-        if (marker && (marker[0] !== '`' || !info.includes('`'))) {
-            fence = marker;
+        if (fence && opensBlock(fence)) {
+            codeBlock = fence;
             continue;
         }
-        const heading = headingText(line);
-        if (heading) return heading;
+        const title = atxHeading(line);
+        if (title) return title;
     }
     return null;
 }
 
+/** Line ranges [from, to) of comment blocks at the top of a plan. */
+interface TopComments {
+    /** Index of the first line after the comments (and blank or empty-heading lines). */
+    contentStart: number;
+    /** The comments the card keeps (see readTopComments). */
+    kept: Array<[from: number, to: number]>;
+}
+
 /**
- * The plan as the card renders it: leading HTML comments that are only markers (Forge's `<!-- forge-plan -->`), the
- * title heading and a "Summary" heading removed (stripDisplayedPlanMarkdown).
+ * Walks the comments, blank lines and empty headings at the top of a plan. Comments that end alone on their line are
+ * markers (Forge's `<!-- forge-plan -->`) and are dropped; once a comment has text after its `-->`, it and every
+ * comment after it are kept as part of the plan.
+ * @param lines the plan's lines
+ */
+function readTopComments(lines: string[]): TopComments {
+    const kept: Array<[number, number]> = [];
+    let openedAt = -1;
+    let index = 0;
+    for (; index < lines.length; index++) {
+        const line = lines[index] ?? '';
+        if (openedAt < 0) {
+            if (opensComment(line)) openedAt = index;
+            else if (line.trim() !== '' && atxHeading(line) !== '') break;
+        }
+        if (openedAt < 0) continue;
+        const close = line.indexOf('-->');
+        if (close < 0) continue;
+        const trailing = line.slice(close + 3).trim() !== '';
+        if (kept.length > 0 || trailing) kept.push([openedAt, index + 1]);
+        openedAt = -1;
+    }
+    return { contentStart: index, kept };
+}
+
+/**
+ * The plan as the card renders it: the marker comment, the title heading and a leading "Summary" heading removed;
+ * other comments at the top are kept, above the body. A plan whose first content isn't a heading is shown from its
+ * first kept comment on, untouched.
  * @param planMarkdown the plan
  */
 export function stripDisplayedPlanMarkdown(planMarkdown: string): string {
-    const lines = planMarkdown.replace(/^﻿/, '').trimEnd().split(/\r?\n/);
-    let start = 0;
-    let commentStart = -1;
-    const preambleBlocks: Array<{ start: number; end: number }> = [];
-    for (const line of lines) {
-        if (commentStart < 0 && /^ {0,3}<!--/.test(line)) commentStart = start;
-        if (commentStart < 0 && line.trim().length > 0 && headingText(line) !== '') break;
-        const end = commentStart >= 0 ? line.indexOf('-->') : -1;
-        if (end >= 0) {
-            if (preambleBlocks.length > 0 || line.slice(end + 3).trim()) {
-                preambleBlocks.push({ start: commentStart, end: start + 1 });
-            }
-            commentStart = -1;
-        }
-        start += 1;
+    const lines = planLines(planMarkdown.trimEnd());
+    const { contentStart, kept } = readTopComments(lines);
+    const firstKept = kept[0];
+    let at = contentStart;
+    if (atxHeading(lines[at] ?? '')) at++;
+    else if (firstKept) return lines.slice(firstKept[0]).join('\n');
+
+    const skipBlank = () => {
+        while (at < lines.length && (lines[at] ?? '').trim() === '') at++;
+    };
+    skipBlank();
+    if (atxHeading(lines[at] ?? '')?.toLowerCase() === 'summary') {
+        at++;
+        skipBlank();
     }
-    const firstPreambleBlock = preambleBlocks[0];
-    if (headingText(lines[start] ?? '')) {
-        start += 1;
-    } else if (firstPreambleBlock) {
-        return lines.slice(firstPreambleBlock.start).join('\n');
-    }
-    while (lines[start]?.trim().length === 0) start += 1;
-    if (headingText(lines[start] ?? '')?.toLowerCase() === 'summary') {
-        start += 1;
-        while (lines[start]?.trim().length === 0) start += 1;
-    }
-    const body = lines.slice(start).join('\n');
-    if (!firstPreambleBlock) return body;
-    const preamble = preambleBlocks.map(({ start: s, end }) => lines.slice(s, end).join('\n')).join('\n');
-    return body ? `${preamble}\n\n${body}` : preamble;
+
+    const body = lines.slice(at).join('\n');
+    if (!firstKept) return body;
+    const comments = kept.map(([from, to]) => lines.slice(from, to).join('\n')).join('\n');
+    return body ? `${comments}\n\n${body}` : comments;
 }
 
 /**
- * The collapsed card's preview: the first `maxLines` visible lines, an open code fence closed, "..." when there is
- * more (buildCollapsedProposedPlanPreviewMarkdown).
+ * The collapsed card's preview: the displayed plan up to `maxLines` non-blank lines, with a code block that was cut
+ * open closed again (so the rest of the card doesn't render as code) and "..." when something was left out.
  * @param planMarkdown the plan
- * @param maxLines visible lines to keep (the card uses 10)
+ * @param maxLines how many non-blank lines to keep
  */
 export function collapsedPlanPreview(planMarkdown: string, maxLines = 8): string {
-    const lines = stripDisplayedPlanMarkdown(planMarkdown)
-        .trimEnd()
-        .split(/\r?\n/)
-        .map((line) => line.trimEnd());
-    const previewLines: string[] = [];
-    let visible = 0;
-    let more = false;
-    let openFence: { marker: string; indent: string } | null = null;
-    for (const line of lines) {
-        const isVisible = line.trim().length > 0;
-        if (isVisible && visible >= maxLines) {
-            more = true;
+    const source = stripDisplayedPlanMarkdown(planMarkdown).trimEnd().split(/\r?\n/);
+    const out: string[] = [];
+    let shown = 0;
+    let truncated = false;
+    let codeBlock: FenceLine | null = null;
+    for (const raw of source) {
+        const line = raw.trimEnd();
+        const blank = line.trim() === '';
+        if (!blank && shown === maxLines) {
+            truncated = true;
             break;
         }
-        previewLines.push(line);
-        if (isVisible) visible += 1;
-        const match = /^( {0,3})(?:(`{3,})[^`]*|(~{3,}).*)$/.exec(line);
-        const fence = match?.[2] ?? match?.[3];
-        if (match === null || fence === undefined) continue;
-        if (openFence === null) openFence = { marker: fence, indent: match[1] ?? '' };
-        else if (fence[0] === openFence.marker[0] && fence.length >= openFence.marker.length && line.trim() === fence)
-            openFence = null;
+        out.push(line);
+        if (!blank) shown++;
+        const fence = fenceLine(line);
+        if (!fence || !opensBlock(fence)) continue;
+        if (!codeBlock) codeBlock = fence;
+        else if (closesBlock(codeBlock, fence)) codeBlock = null;
     }
-    while (previewLines.length > 0 && previewLines.at(-1)?.trim().length === 0) previewLines.pop();
-    if (previewLines.length === 0) return proposedPlanTitle(planMarkdown) ?? 'Plan preview unavailable.';
-    if (openFence !== null) previewLines.push(openFence.indent + openFence.marker);
-    if (more) previewLines.push('', '...');
-    return previewLines.join('\n');
-}
-
-/** Whether the card collapses the plan (the reference app's thresholds: over 900 characters or 20 lines). */
-export function canCollapsePlan(planMarkdown: string): boolean {
-    return planMarkdown.length > 900 || planMarkdown.split('\n').length > 20;
+    while (out.length && (out[out.length - 1] ?? '').trim() === '') out.pop();
+    if (!out.length) return proposedPlanTitle(planMarkdown) ?? 'Plan preview unavailable.';
+    if (codeBlock) out.push(`${codeBlock.indent}${codeBlock.char.repeat(codeBlock.size)}`);
+    if (truncated) out.push('', '...');
+    return out.join('\n');
 }
 
 /**
- * Saves the plan as a Markdown download (downloadPlanAsTextFile).
+ * Whether the card starts collapsed: long plans only.
+ * @param planMarkdown the plan
+ */
+export function canCollapsePlan(planMarkdown: string): boolean {
+    if (planMarkdown.length > COLLAPSE_OVER_CHARS) return true;
+    return planMarkdown.split('\n').length > COLLAPSE_OVER_LINES;
+}
+
+/**
+ * Offers the plan as a Markdown file download (ending in exactly one newline).
  * @param filename the file name
  * @param contents the plan
  */
 export function downloadPlan(filename: string, contents: string): void {
-    const blob = new Blob([`${contents.trimEnd()}\n`], { type: 'text/markdown;charset=utf-8' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = filename;
-    a.click();
-    window.setTimeout(() => URL.revokeObjectURL(url), 0);
+    const file = new Blob([contents.trimEnd() + '\n'], { type: 'text/markdown;charset=utf-8' });
+    const href = URL.createObjectURL(file);
+    const link = Object.assign(document.createElement('a'), { href, download: filename });
+    link.click();
+    // Revoke after the click has been handled, not before.
+    setTimeout(() => URL.revokeObjectURL(href), 0);
 }

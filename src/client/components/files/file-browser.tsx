@@ -26,19 +26,38 @@ import { PointMenu, type PointMenuItem } from './surface';
  * column beside an open file.
  */
 
-/** The tree's look inside its shadow root: transparent rows over the panel, rounded hover / selection, our font. */
+/**
+ * A shade of the tree's text color (the panel's foreground), so rows read correctly in light and dark themes alike.
+ * @param percent how much of the text color shows through
+ */
+const textTint = (percent: number) => `color-mix(in srgb, currentColor ${percent}%, transparent)`;
+
+/**
+ * CSS injected into the tree's shadow root. The --trees-*-override variables are @pierre/trees' theming hooks: rows sit
+ * on the panel (no background of their own), hover and selection are faint tints with our rounded corners, and the
+ * text uses the app's font at the sidebar's 12px. Long names end in a plain ellipsis instead of the library's own
+ * truncation marker.
+ */
 const TREE_CSS = `
   :host {
-    --trees-bg-override: transparent;
-    --trees-selected-bg-override: color-mix(in srgb, currentColor 12%, transparent);
-    --trees-hover-bg-override: color-mix(in srgb, currentColor 7%, transparent);
-    --trees-border-color-override: color-mix(in srgb, currentColor 14%, transparent);
     --trees-font-family-override: var(--font-sans);
     --trees-font-size-override: 0.75rem;
+    --trees-bg-override: transparent;
+    --trees-hover-bg-override: ${textTint(7)};
+    --trees-selected-bg-override: ${textTint(12)};
+    --trees-border-color-override: ${textTint(14)};
   }
-  [data-truncate-content='visible'] { overflow: hidden; text-overflow: ellipsis; }
-  [data-truncate-marker] { display: none; }
-  button[data-type='item'], button[data-type='item']::before { border-radius: var(--radius-md); }
+  button[data-type='item'],
+  button[data-type='item']::before {
+    border-radius: var(--radius-md);
+  }
+  [data-truncate-marker] {
+    display: none;
+  }
+  [data-truncate-content='visible'] {
+    text-overflow: ellipsis;
+    overflow: hidden;
+  }
 `;
 
 /** Porcelain status → the tree's git status. */

@@ -2,6 +2,7 @@ import * as React from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { SettingsLink } from '@/lib/settings-nav';
 import {
+    ArrowUpIcon,
     BotIcon,
     CheckIcon,
     CornerUpRightIcon,
@@ -944,15 +945,7 @@ export function Composer({
                                     ) : sendMode === 'queue' ? (
                                         <ListPlusIcon className="size-4" />
                                     ) : (
-                                        <svg width="14" height="14" viewBox="0 0 14 14" fill="none" aria-hidden="true">
-                                            <path
-                                                d="M7 11.5V2.5M7 2.5L3 6.5M7 2.5L11 6.5"
-                                                stroke="currentColor"
-                                                strokeWidth="1.8"
-                                                strokeLinecap="round"
-                                                strokeLinejoin="round"
-                                            />
-                                        </svg>
+                                        <ArrowUpIcon className="size-4" strokeWidth={2.25} aria-hidden />
                                     )}
                                 </button>
                             )}

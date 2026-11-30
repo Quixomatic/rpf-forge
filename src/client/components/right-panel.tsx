@@ -180,6 +180,33 @@ const fileTitle = (path: string) => path.slice(path.lastIndexOf('/') + 1);
 
 /** Scroll positions within this many pixels of an edge count as at the edge (the reference app's tolerance). */
 const TAB_SCROLL_EDGE_TOLERANCE = 1;
+/** The arrow buttons page the strip by this share of its width... */
+const TAB_SCROLL_PAGE_SHARE = 0.75;
+/** ...but never by less than this (a narrow strip would barely move). */
+const TAB_SCROLL_MIN_PAGE = 120;
+
+/** Whether the tab strip overflows, and which way it can still scroll. */
+interface TabStripScroll {
+    hasOverflow: boolean;
+    canScrollLeft: boolean;
+    canScrollRight: boolean;
+}
+
+/**
+ * Reads the strip's scroll position. Positions within TAB_SCROLL_EDGE_TOLERANCE of an end count as at the end
+ * (fractional widths at some zoom levels never reach it exactly).
+ * @param viewport the strip's scrolling element
+ */
+function measureTabStrip(viewport: HTMLElement): TabStripScroll {
+    const hidden = viewport.scrollWidth - viewport.clientWidth;
+    const hasOverflow = hidden > TAB_SCROLL_EDGE_TOLERANCE;
+    const offset = viewport.scrollLeft;
+    return {
+        hasOverflow,
+        canScrollLeft: hasOverflow && offset > TAB_SCROLL_EDGE_TOLERANCE,
+        canScrollRight: hasOverflow && offset < hidden - TAB_SCROLL_EDGE_TOLERANCE,
+    };
+}
 const TAB_DRAG_MODIFIERS = [restrictToHorizontalAxis, restrictToFirstScrollableAncestor];
 
 /**
@@ -300,7 +327,11 @@ export function RightPanel({ projectId, dev, onRestart }: { projectId: string; d
     };
 
     const tabListRef = React.useRef<HTMLDivElement | null>(null);
-    const [scroll, setScroll] = React.useState({ hasOverflow: false, canScrollLeft: false, canScrollRight: false });
+    const [scroll, setScroll] = React.useState<TabStripScroll>({
+        hasOverflow: false,
+        canScrollLeft: false,
+        canScrollRight: false,
+    });
     /**
      * Wires the strip's ScrollArea (a ref callback, so it rewires when the panel moves between inline and sheet): the
      * overflow and edge state, and a vertical wheel turned into sideways scrolling.
@@ -311,17 +342,10 @@ export function RightPanel({ projectId, dev, onRestart }: { projectId: string; d
         const viewport = tabScrollViewport(root);
         if (!viewport) return;
         const update = () => {
-            const hasOverflow = viewport.scrollWidth - viewport.clientWidth > TAB_SCROLL_EDGE_TOLERANCE;
-            const canScrollLeft = hasOverflow && viewport.scrollLeft > TAB_SCROLL_EDGE_TOLERANCE;
-            const canScrollRight =
-                hasOverflow &&
-                viewport.scrollLeft + viewport.clientWidth < viewport.scrollWidth - TAB_SCROLL_EDGE_TOLERANCE;
-            setScroll((s) =>
-                s.hasOverflow === hasOverflow &&
-                s.canScrollLeft === canScrollLeft &&
-                s.canScrollRight === canScrollRight
-                    ? s
-                    : { hasOverflow, canScrollLeft, canScrollRight }
+            const next = measureTabStrip(viewport);
+            // Same flags: keep the old object so the strip doesn't re-render on every scroll event.
+            setScroll((prev) =>
+                (Object.keys(next) as (keyof TabStripScroll)[]).every((k) => prev[k] === next[k]) ? prev : next
             );
         };
         // Only a vertical mouse wheel is translated: consuming horizontal input would keep Chromium from starting the
@@ -352,17 +376,16 @@ export function RightPanel({ projectId, dev, onRestart }: { projectId: string; d
         };
     }, []);
     /**
-     * Scrolls the strip by about three quarters of its width (at least 120px), smoothly unless motion is reduced.
+     * Pages the strip sideways by most of its visible width, so a tab cut off at the edge stays in view; animated
+     * unless the user asked for reduced motion.
      * @param direction -1 for left, 1 for right
      */
     const scrollTabs = (direction: -1 | 1) => {
-        const viewport = tabScrollViewport(tabListRef.current);
-        if (!viewport) return;
-        const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-        viewport.scrollBy({
-            left: direction * Math.max(120, viewport.clientWidth * 0.75),
-            behavior: reduceMotion ? 'auto' : 'smooth',
-        });
+        const strip = tabScrollViewport(tabListRef.current);
+        if (!strip) return;
+        const page = Math.max(TAB_SCROLL_MIN_PAGE, strip.clientWidth * TAB_SCROLL_PAGE_SHARE);
+        const animate = !window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+        strip.scrollBy({ left: page * direction, behavior: animate ? 'smooth' : 'auto' });
     };
     // A newly active tab, or tabs that start overflowing, can sit outside the scrolled strip (T3's RightPanelTabs). A
     // sub-agent tab renders only once its chat loads, so its arrival in the strip re-runs this too.
@@ -452,7 +475,7 @@ export function RightPanel({ projectId, dev, onRestart }: { projectId: string; d
                         clearSelection();
                     }}
                 >
-                    <div className="flex h-full w-max min-w-full items-center gap-1 in-data-dragging-selection:overflow-x-clip">
+                    <div className="flex h-full w-max min-w-full items-center gap-1 in-data-moving-tab-run:overflow-x-clip">
                         <SortableTabList
                             ids={order}
                             selectedIds={selectedIds}
@@ -582,6 +605,22 @@ export function RightPanel({ projectId, dev, onRestart }: { projectId: string; d
 }
 
 /**
+ * Lets the other selected tabs follow the dragged one: the strip carries the drag's transform in a CSS variable and a
+ * data attribute that the selected tabs' classes read.
+ * @param strip the tab strip
+ * @param transform the dragged tab's CSS transform
+ * @returns the cleanup that ends the shared move
+ */
+function shareRunTransform(strip: HTMLElement, transform: string): () => void {
+    strip.dataset.movingTabRun = '';
+    strip.style.setProperty('--tab-run-shift', transform);
+    return () => {
+        delete strip.dataset.movingTabRun;
+        strip.style.removeProperty('--tab-run-shift');
+    };
+}
+
+/**
  * The sorting strategy for a drag (the reference app's tabSortingStrategy): a single tab uses the plain horizontal
  * strategy; dragging one tab of a multi-tab selection moves the whole run, so the tabs it passes shift by the run's
  * full width (its span plus one gap) instead of one tab's.
@@ -590,18 +629,23 @@ export function RightPanel({ projectId, dev, onRestart }: { projectId: string; d
  */
 function tabSortingStrategy(selectionStart: number, selectionLength: number): SortingStrategy {
     if (selectionLength < 2) return horizontalListSortingStrategy;
-    const selectionEnd = selectionStart + selectionLength - 1;
-    return (input) => {
-        const { activeIndex, overIndex, index, rects } = input;
-        if (activeIndex < selectionStart || activeIndex > selectionEnd) return horizontalListSortingStrategy(input);
-        const first = rects[selectionStart];
-        const last = rects[selectionEnd];
-        const second = rects[selectionStart + 1];
-        if (!first || !last || !second) return null;
-        const stride = last.right - first.left + (second.left - first.right);
-        if (index > selectionEnd && index <= overIndex) return { x: -stride, y: 0, scaleX: 1, scaleY: 1 };
-        if (index < selectionStart && index >= overIndex) return { x: stride, y: 0, scaleX: 1, scaleY: 1 };
-        return null;
+    const runFirst = selectionStart;
+    const runLast = selectionStart + selectionLength - 1;
+    const isInRun = (i: number) => i >= runFirst && i <= runLast;
+    return (args) => {
+        // A drag that starts outside the selection moves just that tab.
+        if (!isInRun(args.activeIndex)) return horizontalListSortingStrategy(args);
+        const { rects, index, overIndex } = args;
+        const head = rects[runFirst];
+        const tail = rects[runLast];
+        const afterHead = rects[runFirst + 1];
+        if (!head || !tail || !afterHead) return null;
+        const gap = afterHead.left - head.right;
+        const runWidth = tail.right - head.left + gap;
+        const passedOnTheRight = index > runLast && index <= overIndex;
+        const passedOnTheLeft = index < runFirst && index >= overIndex;
+        if (!passedOnTheRight && !passedOnTheLeft) return null;
+        return { x: passedOnTheRight ? -runWidth : runWidth, y: 0, scaleX: 1, scaleY: 1 };
     };
 }
 
@@ -692,15 +736,9 @@ function PanelTabItem({
     // The dragged tab shares its transform with the other selected tabs (through the strip) before paint, including
     // while dnd-kit autoscrolls the strip.
     React.useLayoutEffect(() => {
-        if (groupTranslation === undefined) return;
         const strip = tabListRef.current;
-        if (!strip) return;
-        strip.setAttribute('data-dragging-selection', '');
-        strip.style.setProperty('--selected-tab-drag-transform', groupTranslation);
-        return () => {
-            strip.removeAttribute('data-dragging-selection');
-            strip.style.removeProperty('--selected-tab-drag-transform');
-        };
+        if (groupTranslation === undefined || !strip) return;
+        return shareRunTransform(strip, groupTranslation);
     }, [groupTranslation, tabListRef]);
     return (
         <div
@@ -729,7 +767,7 @@ function PanelTabItem({
                 selected && 'bg-primary/15 text-foreground ring-1 ring-primary/50 ring-inset hover:bg-primary/20',
                 selected &&
                     !isDragging &&
-                    'in-data-dragging-selection:relative in-data-dragging-selection:z-10 in-data-dragging-selection:transform-(--selected-tab-drag-transform)! in-data-dragging-selection:transition-none!',
+                    'in-data-moving-tab-run:relative in-data-moving-tab-run:z-10 in-data-moving-tab-run:transform-(--tab-run-shift)! in-data-moving-tab-run:transition-none!',
                 isDragging && 'relative z-10'
             )}
         >

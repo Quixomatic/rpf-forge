@@ -17,6 +17,7 @@ import {
     resolveDesktopUpdateButtonAction,
     useDesktopUpdateState,
     type DesktopUpdateBridge,
+    type DesktopUpdateButtonAction,
     type DesktopUpdateState,
 } from '@/lib/desktop-update';
 import {
@@ -43,6 +44,7 @@ import { DialogClose, DialogContent, DialogRoot, Tip } from './ui/primitives';
  * a confirmation (the app stops its server, installs silently and starts again).
  */
 
+/** The progress ring around the 32px button: its radius leaves room for the 1.5px stroke inside the box. */
 const RING_RADIUS = 14;
 const RING_LENGTH = 2 * Math.PI * RING_RADIUS;
 /** The toast that stays up while Forge is away for an update. */
@@ -64,6 +66,46 @@ function useReducedMotion(): boolean {
 }
 
 /**
+ * A download icon inside a thin ring. With a fraction the ring fills clockwise from the top as the download runs;
+ * without one (an install that reports no progress) a quarter of the ring spins.
+ * @param fraction 0-1, or null for the spinning arc
+ */
+function RingedDownloadIcon({ fraction }: { fraction: number | null }) {
+    const spinning = fraction === null;
+    const arc = spinning ? RING_LENGTH / 4 : RING_LENGTH * fraction;
+    return (
+        <span className="relative grid size-8 place-items-center">
+            <svg
+                aria-hidden
+                viewBox="0 0 32 32"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth={1.5}
+                className={cn(
+                    'pointer-events-none absolute inset-0 size-full -rotate-90',
+                    spinning && 'motion-safe:animate-spin'
+                )}
+            >
+                <circle cx={16} cy={16} r={RING_RADIUS} strokeOpacity={0.22} />
+                <circle
+                    cx={16}
+                    cy={16}
+                    r={RING_RADIUS}
+                    strokeLinecap="round"
+                    strokeDasharray={`${arc} ${RING_LENGTH}`}
+                    className={
+                        spinning
+                            ? undefined
+                            : 'transition-[stroke-dasharray] duration-300 ease-out motion-reduce:transition-none'
+                    }
+                />
+            </svg>
+            <DownloadIcon className="size-4" />
+        </span>
+    );
+}
+
+/**
  * The icon for a button state.
  * @param icon which icon
  * @param spinning the refresh icon is turning
@@ -80,34 +122,8 @@ function UpdateGlyph({ icon, spinning, onTurn }: { icon: UpdateIcon; spinning: b
                 />
             </span>
         );
-    if (icon === 'updating')
-        // The installer reports no percentage, so the ring turns a quarter arc instead of filling.
-        return (
-            <span className="relative grid size-8 place-items-center">
-                <svg aria-hidden className="pointer-events-none absolute inset-0 size-full" viewBox="0 0 32 32">
-                    <circle
-                        cx="16"
-                        cy="16"
-                        r={RING_RADIUS}
-                        fill="none"
-                        className="stroke-current/22"
-                        strokeWidth="1.5"
-                    />
-                    <circle
-                        cx="16"
-                        cy="16"
-                        r={RING_RADIUS}
-                        fill="none"
-                        stroke="currentColor"
-                        strokeDasharray={`${RING_LENGTH / 4} ${RING_LENGTH}`}
-                        strokeLinecap="round"
-                        strokeWidth="1.5"
-                        className="origin-center motion-safe:animate-spin"
-                    />
-                </svg>
-                <DownloadIcon className="size-4" />
-            </span>
-        );
+    // The installer reports no percentage: a quarter arc turns instead of the ring filling.
+    if (icon === 'updating') return <RingedDownloadIcon fraction={null} />;
     return (
         <RefreshCwIcon
             aria-hidden
@@ -345,11 +361,30 @@ function NpmUpdateButton() {
 
 /* ================================ Desktop app updates ================================ */
 
-const PROGRESS_RADIUS = 14;
-const PROGRESS_CIRCUMFERENCE = 2 * Math.PI * PROGRESS_RADIUS;
-
 /** The desktop button's icon. */
 type DesktopUpdateIcon = 'idle' | 'checking' | 'available' | 'downloading' | 'downloaded';
+
+/**
+ * Which icon the desktop button shows. A running check wins (its spin always finishes a turn), then the download's
+ * ring, then what a click would do.
+ * @param checking a check is running (or its spin is finishing)
+ * @param downloading a download is running
+ * @param action what a click does
+ */
+function desktopUpdateIcon(
+    checking: boolean,
+    downloading: boolean,
+    action: DesktopUpdateButtonAction
+): DesktopUpdateIcon {
+    if (checking) return 'checking';
+    if (downloading) return 'downloading';
+    const byAction: Record<DesktopUpdateButtonAction, DesktopUpdateIcon> = {
+        install: 'downloaded',
+        download: 'available',
+        none: 'idle',
+    };
+    return byAction[action];
+}
 
 /**
  * The icon for a desktop update state (the reference app's DesktopUpdateStatusIcon): a download icon with a dot for an
@@ -367,38 +402,8 @@ function DesktopUpdateGlyph(p: {
 }) {
     if (p.icon === 'available') return <UpdateGlyph icon="available" spinning={false} onTurn={p.onTurn} />;
     if (p.icon === 'downloading') {
-        const pct = p.percent === null || !Number.isFinite(p.percent) ? 0 : Math.min(100, Math.max(0, p.percent));
-        return (
-            <span className="relative grid size-8 place-items-center">
-                <svg
-                    aria-hidden
-                    className="pointer-events-none absolute inset-0 size-full -rotate-90"
-                    viewBox="0 0 32 32"
-                >
-                    <circle
-                        cx="16"
-                        cy="16"
-                        r={PROGRESS_RADIUS}
-                        fill="none"
-                        className="stroke-current/22"
-                        strokeWidth="1.5"
-                    />
-                    <circle
-                        cx="16"
-                        cy="16"
-                        r={PROGRESS_RADIUS}
-                        fill="none"
-                        stroke="currentColor"
-                        strokeDasharray={PROGRESS_CIRCUMFERENCE}
-                        strokeDashoffset={PROGRESS_CIRCUMFERENCE * (1 - pct / 100)}
-                        strokeLinecap="round"
-                        strokeWidth="1.5"
-                        className="transition-[stroke-dashoffset] duration-300 ease-out motion-reduce:transition-none"
-                    />
-                </svg>
-                <DownloadIcon className="size-4" />
-            </span>
-        );
+        const percent = p.percent !== null && Number.isFinite(p.percent) ? p.percent : 0;
+        return <RingedDownloadIcon fraction={Math.min(100, Math.max(0, percent)) / 100} />;
     }
     if (p.icon === 'downloaded')
         return (
@@ -525,15 +530,7 @@ function DesktopUpdateButton() {
     const action = state ? resolveDesktopUpdateButtonAction(state) : 'none';
     const isDownloading = status === 'downloading';
     const details = action !== 'none' || isDownloading;
-    const icon: DesktopUpdateIcon = showChecking
-        ? 'checking'
-        : isDownloading
-          ? 'downloading'
-          : action === 'install'
-            ? 'downloaded'
-            : action === 'download'
-              ? 'available'
-              : 'idle';
+    const icon = desktopUpdateIcon(showChecking, isDownloading, action);
     const idle = !details && !showChecking ? getDesktopUpdateIdleTooltip(state) : null;
     const title = details
         ? state

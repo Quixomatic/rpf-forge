@@ -5,6 +5,7 @@
  *
  * The prompt stays plain text all the way to the agent, so a chip is only a view of its source text.
  */
+import { skillMentionPattern } from '../../shared/skill-mentions';
 
 export type TriggerKind = 'path' | 'skill' | 'slash-command';
 
@@ -36,9 +37,14 @@ function isPathWord(text: string, start: number, cursor: number): boolean {
     return /[/\\]/.test(text.slice(start + 1, end));
 }
 
-/** `$5`, `€9.99`, `$10k.` are money, not skills. */
+/**
+ * Whether what follows a currency sign is an amount (`$5`, `€9.99`, `$10k`, `$1_000`, `$2e6`), so it isn't offered as
+ * a skill. Punctuation that ends a sentence or a parenthesis after the amount (`$10k.`, `($5)`) is allowed.
+ * @param query the text after the sign
+ */
 export function isCurrencyAmount(query: string): boolean {
-    return /^\.?[0-9][0-9,._]*(?:[kKmMbBtT]|[eE][0-9]+)?[.,;:!?)]*$/.test(query);
+    const amount = query.replace(/[.,;:!?)]+$/, '');
+    return /^\.?\d[\d,._]*(?:[kmbt]|e\d+)?$/i.test(amount);
 }
 
 /**
@@ -79,20 +85,26 @@ export function basename(path: string): string {
     return i >= 0 ? path.slice(i + 1) : path;
 }
 
-/** Escapes a link label: brackets as numeric entities (no TeX `\[` confusion), emphasis and tildes with `\`. */
+/** Brackets in a label become numeric entities: `\[` would read as TeX display math to some renderers. */
+const LABEL_ENTITIES: Record<string, string> = { '[': '&#91;', ']': '&#93;' };
+
+/**
+ * Escapes a file name for a Markdown link label: brackets as entities, and backslashes, `&`, emphasis marks and
+ * tildes with a backslash so the name shows literally.
+ * @param label the file name
+ */
 function escapeLabel(label: string): string {
-    return label.replace(/[\\[\]*_~&]/g, (c) => (c === '[' ? '&#91;' : c === ']' ? '&#93;' : `\\${c}`));
+    return label.replace(/[[\]\\&*_~]/g, (ch) => LABEL_ENTITIES[ch] ?? `\\${ch}`);
 }
 
-/** Encodes a path for a markdown link destination (parentheses, `#`, `?`, `&` and backslashes too). */
+/**
+ * Percent-encodes a path for a Markdown link destination. encodeURI leaves `( ) & # ?` alone (they are legal in a
+ * URL), but in a link destination they would end it early or change its meaning, so they are encoded too.
+ * @param path the path
+ */
 function encodeDestination(path: string): string {
-    return encodeURI(path)
-        .replaceAll('(', '%28')
-        .replaceAll(')', '%29')
-        .replaceAll('&', '%26')
-        .replaceAll('#', '%23')
-        .replaceAll('?', '%3F')
-        .replaceAll('\\', '%5C');
+    const percent = (ch: string) => `%${ch.charCodeAt(0).toString(16).toUpperCase().padStart(2, '0')}`;
+    return encodeURI(path).replace(/[()&#?\\]/g, percent);
 }
 
 /**
@@ -111,8 +123,7 @@ export function serializeFileLink(path: string): string {
 const FILE_LINK = /(^|\s)\[((?:\\.|&#9[13];|&(?!#9[13];)|[^[\]\\&]){0,512})\]\(([^)\s]+)\)(?=\s|$)/g;
 const REF_MENTION = /(^|\s)@ref:([a-z0-9][a-z0-9-]{0,63})(?=\s)/g;
 const AT_MENTION = /(^|\s)@(?:"((?:\\.|[^"\\])*)"|([^\s@"]+))(?=\s)/g;
-const SKILL =
-    /(^|\s)\p{Sc}(?![0-9][0-9_]*(?:[kKmMbBtT]|[eE][0-9]+)?(?:\s|$))(?=[a-zA-Z0-9:_-]*[a-zA-Z])([a-zA-Z0-9][a-zA-Z0-9:_-]*)(?=\s)/gu;
+const SKILL = skillMentionPattern(false);
 // npm scopes (`@types/node`) and decorators (`@Component(`) are not files.
 const SCOPED_PACKAGE = /^[a-z0-9][a-z0-9._-]*\/[a-z0-9][a-z0-9._-]*(?:\/[^\s@"]+)*$/;
 const DECORATOR = /^[\p{ID_Start}_$][\p{ID_Continue}.$]*\(/u;

@@ -235,99 +235,109 @@
     box-shadow: 0 18px 44px -18px rgb(0 0 0 / 80%);
 }
 
-/* A highlight sweeping across live labels ("Thinking", "Working for 0:12"): a 4.5rem foreground band over the
-   secondary-label color, stepped (30 frames per 2.2s cycle) so it costs a few compositor frames, not one per vsync.
-   Static under reduced motion. */
+/* Live labels ("Thinking", "Working for 0:12") and live titles get a band of foreground color that travels across
+   the muted text. Every sweep shares one rhythm: --sweep-band wide, --sweep-time per pass, --sweep-frames discrete
+   frames per pass (a stepped sweep repaints a few dozen times a cycle instead of every frame). Nothing moves under
+   reduced motion or forced colors. */
+:root {
+    --sweep-band: 4.5rem;
+    --sweep-time: 2.2s;
+    --sweep-frames: 30;
+}
+
+/* Labels: the text is painted by its background (clipped to the glyphs): a moving band layered over a flat muted
+   fill. The band starts one band-width before the text and ends one band-width after it. */
+@keyframes forge-label-sweep {
+    from {
+        background-position:
+            calc(-1 * var(--sweep-band)) 0,
+            0 0;
+    }
+    to {
+        background-position:
+            calc(100% + var(--sweep-band)) 0,
+            0 0;
+    }
+}
 @media (prefers-reduced-motion: no-preference) and (forced-colors: none) {
     .live-tool-shine {
         color: transparent;
         background-image:
-            linear-gradient(to right, transparent, var(--foreground), transparent),
+            linear-gradient(90deg, transparent, var(--foreground), transparent),
             linear-gradient(var(--secondary-label), var(--secondary-label));
         background-size:
-            4.5rem 100%,
+            var(--sweep-band) 100%,
             100% 100%;
         background-repeat: no-repeat;
-        background-clip: text;
         -webkit-background-clip: text;
-        animation: live-tool-shine 2.2s steps(30) infinite;
+        background-clip: text;
+        animation: forge-label-sweep var(--sweep-time) steps(var(--sweep-frames)) infinite;
     }
 }
-/* The agent cursor's click ripple: a burst first, then invisible for the rest of the cycle. */
+
+/* The agent cursor's click ripple: it bursts out right away, then stays invisible until the next cycle. */
 @keyframes status-ping {
-    0% {
+    from {
         opacity: 0.9;
         scale: 0.75;
         animation-timing-function: steps(8);
     }
-    40%,
-    100% {
+    40% {
+        opacity: 0;
+        scale: 2;
+    }
+    to {
         opacity: 0;
         scale: 2;
     }
 }
-@keyframes live-tool-shine {
-    from {
-        background-position:
-            -4.5rem 0,
-            0 0;
-    }
+
+/* Titles (a running chat in the sidebar, the compaction divider): a foreground copy of the text lies over the muted
+   original, seen through a soft window that slides across. The window (.live-activity-focus) moves right while the
+   copy inside it (.live-activity-focus-counter) moves left by the same amount, so the copy stays aligned with the
+   text underneath. The window is the text's width plus a band on each side; its mask is clear outside the band and
+   ramps up to opaque in the band's middle (stops at 15/35/50/65/85% of the band). */
+@keyframes forge-title-window {
     to {
-        background-position:
-            calc(100% + 4.5rem) 0,
-            0 0;
+        translate: 100% 0;
     }
 }
-/* The focus sweep over a live title (a running chat in the sidebar, the compaction divider): a copy of the text in
-   the foreground color under a soft moving mask, laid over the muted original. */
-@keyframes live-activity-focus {
-    from {
-        transform: translateX(0);
-    }
+@keyframes forge-title-window-counter {
     to {
-        transform: translateX(100%);
-    }
-}
-@keyframes live-activity-focus-counter {
-    from {
-        transform: translateX(0);
-    }
-    to {
-        transform: translateX(-100%);
+        translate: -100% 0;
     }
 }
 .live-activity-focus {
-    --focus-w: 4.5rem;
+    --focus-w: var(--sweep-band);
     position: absolute;
-    top: 0;
-    bottom: 0;
-    left: calc(-1 * var(--focus-w));
-    width: calc(100% + 2 * var(--focus-w));
+    inset-block: 0;
+    inset-inline-start: calc(var(--focus-w) * -1);
+    width: calc(100% + var(--focus-w) * 2);
     pointer-events: none;
     user-select: none;
     mask-image: linear-gradient(
-        to right,
+        90deg,
         transparent 0,
-        rgb(0 0 0 / 12%) 0.675rem,
-        rgb(0 0 0 / 55%) 1.575rem,
-        black 2.25rem,
-        rgb(0 0 0 / 55%) 2.925rem,
-        rgb(0 0 0 / 12%) 3.825rem,
-        transparent var(--focus-w),
-        transparent 100%
+        rgb(0 0 0 / 12%) calc(var(--focus-w) * 0.15),
+        rgb(0 0 0 / 55%) calc(var(--focus-w) * 0.35),
+        black calc(var(--focus-w) * 0.5),
+        rgb(0 0 0 / 55%) calc(var(--focus-w) * 0.65),
+        rgb(0 0 0 / 12%) calc(var(--focus-w) * 0.85),
+        transparent var(--focus-w)
     );
     mask-repeat: no-repeat;
-    animation: live-activity-focus 2.2s steps(30) infinite;
+    animation: forge-title-window var(--sweep-time) steps(var(--sweep-frames)) infinite;
 }
 .live-activity-focus-counter {
     display: block;
     width: 100%;
-    animation: live-activity-focus-counter 2.2s steps(30) infinite;
+    animation: forge-title-window-counter var(--sweep-time) steps(var(--sweep-frames)) infinite;
 }
+/* The copy sits one band in from the window's left edge, i.e. exactly over the original text. */
 .live-activity-focus-aligned {
     display: block;
-    width: calc(100% - 2 * var(--focus-w));
     margin-inline-start: var(--focus-w);
+    width: calc(100% - var(--focus-w) * 2);
 }
 @media (prefers-reduced-motion: reduce), (forced-colors: active) {
     .live-activity-focus {
@@ -339,24 +349,21 @@
     }
 }
 
-/* The loading-bar breath every skeleton uses: stepped opacity, a few discrete frames per cycle. */
+/* Skeletons breathe: full opacity most of the cycle, a dip to 55% in the middle, each change in four hard steps so
+   the loading state costs a handful of repaints. */
 @keyframes skeleton {
     0%,
-    42% {
+    42%,
+    100% {
         opacity: 1;
-        animation-timing-function: steps(4);
     }
     50%,
     92% {
         opacity: 0.55;
-        animation-timing-function: steps(4);
-    }
-    100% {
-        opacity: 1;
     }
 }
 .skeleton {
-    animation: skeleton 2.4s infinite;
+    animation: skeleton 2.4s steps(4) infinite;
 }
 
 /* The timeline fades under the header instead of a hard border. */
@@ -629,20 +636,18 @@
     -webkit-app-region: drag;
 }
 
-/* Electron 44 inherits app-region. Reset children to the initial value so they don't add drag rectangles over fixed
-   controls. Explicit `none` is treated as `no-drag` and breaks title bar dragging; `initial` emits no rectangle. The
-   base layer lets explicit drag/no-drag utilities take precedence. */
+/* app-region is inherited in Electron 44, so every child of a drag bar would report its own drag rectangle, also
+   over the controls fixed on top of it. Children get `initial` (they report nothing and the bar's own rectangle does
+   the dragging); `none` would not do, since Chromium reads it as no-drag and the bar stops dragging. Kept in the base
+   layer so a drag/no-drag utility on an element still wins. */
 @layer base {
     .drag-region > * {
         -webkit-app-region: initial;
     }
 }
 
-.drag-region button,
-.drag-region input,
-.drag-region textarea,
-.drag-region select,
-.drag-region a {
+/* Anything you click or type into inside a drag bar must not move the window. */
+.drag-region :is(a, button, input, select, textarea) {
     -webkit-app-region: no-drag;
 }
 

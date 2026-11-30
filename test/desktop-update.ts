@@ -1,5 +1,5 @@
 /**
- * The desktop app updater's page logic (lib/desktop-update.ts, after the reference app's desktopUpdate.logic tests):
+ * The desktop app updater's page logic (lib/desktop-update.ts):
  * what a click does, the tooltips, when a check can start, why updates are off, and the install that waits for a late
  * failure.
  *
@@ -31,20 +31,21 @@ function ok(label: string, cond: unknown, detail?: unknown): void {
     console.log(`${cond ? 'PASS' : 'FAIL'}  ${label}${cond ? '' : '  ' + JSON.stringify(detail)}`);
 }
 
+// An enabled updater at rest on 0.1.0; each case below overrides what it needs.
 const base: DesktopUpdateState = {
+    currentVersion: '0.1.0',
+    channel: 'latest',
+    appArch: 'x64',
+    hostArch: 'x64',
+    runningUnderArm64Translation: false,
     enabled: true,
     status: 'idle',
-    channel: 'latest',
-    currentVersion: '0.1.0',
-    hostArch: 'x64',
-    appArch: 'x64',
-    runningUnderArm64Translation: false,
+    checkedAt: null,
     availableVersion: null,
     downloadedVersion: null,
+    downloadPercent: null,
     releaseNotes: [],
     omittedReleaseCount: 0,
-    downloadPercent: null,
-    checkedAt: null,
     message: null,
     errorContext: null,
     canRetry: false,
@@ -73,24 +74,25 @@ ok(
 ok('disabled: while downloading', isDesktopUpdateButtonDisabled(st({ status: 'downloading' })));
 ok(
     'tooltip: downloading with percent',
-    getDesktopUpdateButtonTooltip(st({ status: 'downloading', downloadPercent: 42.7 })) === 'Downloading update (42%)'
+    getDesktopUpdateButtonTooltip(st({ status: 'downloading', downloadPercent: 42.7 })) ===
+        'Downloading the update: 42%'
 );
 ok(
     'tooltip: downloaded',
     getDesktopUpdateButtonTooltip(st({ status: 'downloaded', downloadedVersion: '0.1.1' })) ===
-        'Update 0.1.1 downloaded. Click to restart and install.'
+        'Forge 0.1.1 is ready. Click to restart and update.'
 );
 ok(
     'tooltip: did not apply',
     getDesktopUpdateButtonTooltip(
         st({ status: 'available', availableVersion: '0.1.1', notAppliedVersion: '0.1.1' })
-    ) === 'Update 0.1.1 did not apply. Click to retry.'
+    ) === "Updating to 0.1.1 didn't take effect. Click to try again."
 );
 ok(
     'tooltip: install failed',
     getDesktopUpdateButtonTooltip(
         st({ status: 'downloaded', downloadedVersion: '0.1.1', errorContext: 'install', message: 'x' })
-    ) === 'Install failed for 0.1.1. Click to retry.'
+    ) === "Couldn't install 0.1.1. Click to try again."
 );
 ok('check: allowed when idle', canCheckForUpdate(base));
 ok('check: not while downloading', !canCheckForUpdate(st({ status: 'downloading' })));
@@ -107,7 +109,7 @@ ok(
 );
 ok(
     'confirm: names the version',
-    /Install update 0\.1\.1 and restart Forge\?/.test(
+    /install Forge 0\.1\.1\?/.test(
         getDesktopUpdateInstallConfirmationMessage({ availableVersion: '0.1.1', downloadedVersion: '0.1.1' })
     )
 );

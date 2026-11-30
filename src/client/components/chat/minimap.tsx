@@ -226,12 +226,7 @@ export function Minimap({
                         onButtonsReleased(() => setPassThrough(false));
                     }}
                 >
-                    <TurnButton
-                        direction="previous"
-                        disabled={!previous}
-                        interactive={navigable}
-                        onClick={() => previous && onSelect(previous)}
-                    />
+                    <TurnButton up target={previous} clickable={navigable} onGo={onSelect} />
                     <button
                         type="button"
                         aria-label={`Jump to message: ${activeItem?.userText ?? 'User message'}`}
@@ -317,46 +312,43 @@ export function Minimap({
                             </span>
                         )}
                     </button>
-                    <TurnButton
-                        direction="next"
-                        disabled={!next}
-                        interactive={navigable}
-                        onClick={() => next && onSelect(next)}
-                    />
+                    <TurnButton up={false} target={next} clickable={navigable} onGo={onSelect} />
                 </div>
             </div>
         </div>
     );
 }
 
-/** Previous / next turn: a chevron above or below the rail, shown when hovered or focused. */
-function TurnButton({
-    direction,
-    disabled,
-    interactive,
-    onClick,
-}: {
-    direction: 'previous' | 'next';
-    disabled: boolean;
-    interactive: boolean;
-    onClick: () => void;
+/**
+ * Previous / next turn: a chevron above or below the rail, shown when hovered or focused.
+ * @param p where it sits, the turn it goes to, and what going there does
+ */
+function TurnButton(p: {
+    /** Above the rail (the previous turn) or below it (the next one). */
+    up: boolean;
+    /** The turn it goes to; none disables it. */
+    target: MinimapItem | null | undefined;
+    /** Off while the rail is hidden, so the invisible button doesn't catch clicks. */
+    clickable: boolean;
+    onGo: (item: MinimapItem) => void;
 }) {
-    const prev = direction === 'previous';
+    const prev = p.up;
     const label = prev ? 'Previous turn' : 'Next turn';
     const Icon = prev ? ChevronUpIcon : ChevronDownIcon;
+    const { target, onGo } = p;
     return (
         <span
             className={cn(
                 'absolute left-1 z-10 inline-flex -translate-x-1/2 opacity-0 transition-opacity duration-150 focus-within:opacity-100 hover:opacity-100',
-                interactive ? 'pointer-events-auto' : 'pointer-events-none',
+                p.clickable ? 'pointer-events-auto' : 'pointer-events-none',
                 prev ? 'bottom-[calc(100%+6px)]' : 'top-[calc(100%+6px)]'
             )}
         >
             <Tip label={label} side={prev ? 'top' : 'bottom'}>
                 <Button
                     aria-label={label}
-                    disabled={disabled}
-                    onClick={onClick}
+                    disabled={!target}
+                    onClick={() => target && onGo(target)}
                     variant="ghost-muted"
                     className="size-5 p-0"
                 >

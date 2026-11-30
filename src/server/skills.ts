@@ -1,6 +1,7 @@
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { skillMentionPattern } from '../shared/skill-mentions.ts';
 
 /**
  * Skills the composer's `$` menu offers, and how a `$name` mention reaches the agent (the reference app's inline
@@ -28,8 +29,7 @@ export interface SkillInfo {
  * The composer chip rule for `$name` (and any other currency sign), the same tokens the client draws as chips: a
  * leading sign, then a name with at least one letter, never an amount like `$5` or `$10k`.
  */
-export const SKILL_MENTION =
-    /(^|\s)\p{Sc}(?![0-9][0-9_]*(?:[kKmMbBtT]|[eE][0-9]+)?(?:\s|$))(?=[a-zA-Z0-9:_-]*[a-zA-Z])([a-zA-Z0-9][a-zA-Z0-9:_-]*)(?=\s|$)/gu;
+export const SKILL_MENTION = skillMentionPattern(true);
 
 /** Claude Code's user folder (CLAUDE_CONFIG_DIR, else ~/.claude), as rpf's skills command resolves it. */
 export function claudeHome(): string {

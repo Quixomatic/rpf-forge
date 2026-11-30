@@ -28,25 +28,20 @@ const MIME: Record<string, string> = {
     '.txt': 'text/plain; charset=utf-8',
 };
 
-/** Where a project keeps its icon, most specific first (the reference app's list for web projects). */
-const FAVICON_CANDIDATES = [
-    'favicon.svg',
-    'favicon.ico',
-    'favicon.png',
-    'public/favicon.svg',
-    'public/favicon.ico',
-    'public/favicon.png',
-    'app/favicon.ico',
-    'app/favicon.png',
-    'app/icon.svg',
-    'app/icon.png',
-    'src/favicon.ico',
-    'src/favicon.svg',
-    'assets/icon.svg',
-    'assets/icon.png',
-    'assets/logo.svg',
-    'assets/logo.png',
-];
+/**
+ * Where a project usually keeps its icon: its root, then the folders web frameworks serve static files or app icons
+ * from (public/ for Vite and CRA, app/ for Next, src/ and assets/ elsewhere). Tried in this order; the first file
+ * that exists is the project's icon.
+ */
+const FAVICON_CANDIDATES: string[] = (
+    [
+        ['', ['favicon.svg', 'favicon.ico', 'favicon.png']],
+        ['public', ['favicon.svg', 'favicon.ico', 'favicon.png']],
+        ['app', ['favicon.ico', 'favicon.png', 'icon.svg', 'icon.png']],
+        ['src', ['favicon.ico', 'favicon.svg']],
+        ['assets', ['icon.svg', 'icon.png', 'logo.svg', 'logo.png']],
+    ] as const
+).flatMap(([dir, names]) => names.map((name) => (dir ? `${dir}/${name}` : name)));
 const FAVICON_TYPES: Record<string, string> = {
     '.svg': 'image/svg+xml',
     '.ico': 'image/x-icon',
