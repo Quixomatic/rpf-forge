@@ -3,6 +3,8 @@ import { createPortal } from 'react-dom';
 import { FileTypeIcon } from '@/lib/file-icons';
 import { LibraryBigIcon, MessageCircleIcon } from 'lucide-react';
 import { basename, splitReviewComments, splitSegments, type PromptPart, type Segment } from '@/lib/composer-triggers';
+import { splitAnnotations, type AnnotatedPart } from '../../../../../forge-core/src/annotations/annotation.ts';
+import { SentAnnotationChip } from '../preview-annotate';
 import { Tip } from '../ui/primitives';
 
 /**
@@ -443,18 +445,30 @@ function TokenText({
 
 /**
  * A sent prompt as the user bubble shows it (the reference app's message rendering): file links and `$skill` names
- * as the composer's chips, and file comment blocks as review-comment chips in a row instead of their raw markup.
+ * as the composer's chips, file comment blocks as review-comment chips in a row instead of their raw markup, and
+ * preview annotations as their chips (the context envelope after the message is not shown).
  * @param props.text the prompt as sent
  * @param props.skills skill names with descriptions (only known skills chip)
  */
 export function PromptText({ text, skills }: { text: string; skills?: ReadonlyMap<string, string> }) {
     const names = React.useMemo(() => (skills ? new Set(skills.keys()) : undefined), [skills]);
-    const parts = React.useMemo(() => splitReviewComments(text), [text]);
+    // Preview annotations first (their envelope is dropped, each marker becomes a chip), then file comments.
+    const parts = React.useMemo(
+        () =>
+            splitAnnotations(text).flatMap<PromptPart | AnnotatedPart>((p) =>
+                p.type === 'text' ? splitReviewComments(p.text) : [p]
+            ),
+        [text]
+    );
     return (
         <>
             {parts.map((p, i) =>
                 p.type === 'text' ? (
                     <TokenText key={i} text={p.text} names={names} skills={skills} />
+                ) : p.type === 'annotation' ? (
+                    <span key={i} className="me-3 inline-block max-w-full align-baseline">
+                        <SentAnnotationChip label={p.label} payload={p.payload} />
+                    </span>
                 ) : (
                     <span key={i} className="me-3 inline-block max-w-full align-baseline">
                         <ReviewChip part={p} />

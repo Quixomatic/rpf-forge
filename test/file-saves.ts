@@ -11,7 +11,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { startForge, type ForgeCore } from '../src/server/index.ts';
-import { merge3 } from '../src/client/lib/merge3.ts';
+import { applyOffsetEdits, lineEdits, mapOffset, merge3 } from '../src/client/lib/merge3.ts';
 
 let failed = 0;
 /** Prints one check. */
@@ -42,6 +42,56 @@ const ok = (name: string, cond: boolean, extra: unknown = '') => {
     m = merge3(base, base.replace('c', 'C'), base.replace('d', 'D'));
     ok('merge3: adjacent changes conflict (as in git)', m.conflicts === 1, m);
     ok('merge3: one side unchanged takes the other', merge3(base, base, 'x').text === 'x');
+}
+
+// B9 hr2: the user types on line 38 while a change on disk edits line 102. The merge keeps both, and the editor
+// takes it as edits (lineEdits) instead of reloading the text, so the caret stays on line 38: before the fix the
+// reload dropped the caret and the rest of the typing landed on a new last line (104).
+{
+    const lines = Array.from({ length: 103 }, (_, i) => `line ${i + 1}`);
+    const base = lines.join('\n') + '\n';
+    const typed = ' Approvals stay out of the menu.';
+    const mine = base.replace('line 38\n', `line 38${typed}\n`);
+    const theirs = base.replace('line 102\n', 'line 102 (Pointers only.)\n');
+    const m = merge3(base, mine, theirs);
+    const merged = m.text.split('\n');
+    ok(
+        'hr2 merge: the typing stays on line 38, the disk change on line 102, nothing appended',
+        m.conflicts === 0 &&
+            merged[37] === `line 38${typed}` &&
+            merged[101] === 'line 102 (Pointers only.)' &&
+            merged.length === base.split('\n').length,
+        merged.slice(-3)
+    );
+    const edits = lineEdits(mine, m.text);
+    ok('hr2 editor edits: they rebuild the merged text', applyOffsetEdits(mine, edits) === m.text);
+    const line102 = mine.indexOf('line 102\n');
+    ok(
+        'hr2 editor edits: only line 102 is replaced (not the typed line, not the end of the file)',
+        edits.length === 1 && edits[0]!.start === line102 && edits[0]!.end === line102 + 'line 102\n'.length,
+        edits
+    );
+    const caret = mine.indexOf(typed) + typed.length;
+    const after = mapOffset(caret, edits);
+    ok(
+        'hr2 editor edits: the caret stays at the end of the typed text on line 38',
+        after === caret && m.text.slice(0, after).split('\n').length === 38,
+        { caret, after }
+    );
+    // The next keystroke goes where the caret is, so the final text has it on line 38.
+    const next = m.text.slice(0, after) + '!' + m.text.slice(after);
+    ok('hr2: the next keystroke lands on line 38', next.split('\n')[37] === `line 38${typed}!`);
+    // A change on disk above the caret moves it down with its line.
+    const above = lineEdits(mine, mine.replace('line 5\n', 'line 5\nline 5b\n'));
+    ok(
+        'editor edits: a line inserted above the caret moves it down one line, same column',
+        mapOffset(caret, above) === caret + 'line 5b\n'.length
+    );
+    ok('editor edits: equal texts need none', lineEdits(base, base).length === 0);
+    ok(
+        'editor edits: a text without a final newline round-trips',
+        applyOffsetEdits('a\nb', lineEdits('a\nb', 'a\nB\nc')) === 'a\nB\nc'
+    );
 }
 
 const TMP = mkdtempSync(join(tmpdir(), 'forge-file-saves-'));

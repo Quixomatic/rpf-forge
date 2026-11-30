@@ -5,6 +5,7 @@ import { useTRPC } from '@/lib/trpc';
 import { setUi, useUi } from '@/lib/ui-state';
 import { ago, cn } from '@/lib/utils';
 import { runsServerCode } from '@/lib/server-code';
+import { pushPlanCount, pushPlanWrites, type PushPlanItem } from '@/lib/push-plan';
 import { Spinner } from './ui/activity';
 import { Button } from './ui/button';
 import { Checkbox, Input } from './ui/form';
@@ -20,14 +21,7 @@ import { DialogContent, DialogRoot } from './ui/primitives';
  */
 
 /** One planned write as the instance's dry run lists it (forge-core apply_workspace plan items). */
-interface PlanItem {
-    table?: string;
-    id?: string;
-    display?: string;
-    path?: string;
-    fields?: Record<string, unknown>;
-    changes?: Record<string, { from: unknown; to: unknown }>;
-}
+type PlanItem = PushPlanItem;
 
 /** A chunk of the dry run (one apply_workspace request). */
 interface PlanChunk {
@@ -53,9 +47,17 @@ function shortTable(t = ''): string {
 /** Field names a server script lives in: their change runs on the instance as each visitor. */
 const SERVER_FIELDS = /^(server_script|script|server_js|server\.js)$/;
 
-/** A row of the planned writes: the verb, the record, and what changes. */
+/**
+ * A row of the planned writes: the verb, the record, and what changes (a deactivation lists what else its write
+ * changes; `active` is the verb itself).
+ * @param props.verb the verb shown
+ * @param props.tone the verb's text color class
+ * @param props.item the planned write
+ */
 function WriteRow({ verb, tone, item }: { verb: string; tone: string; item: PlanItem }) {
-    const fields = Object.keys(item.changes || item.fields || {}).filter((f) => f !== 'sys_updated_on');
+    const fields = Object.keys(item.changes || item.fields || {}).filter(
+        (f) => f !== 'sys_updated_on' && !(verb === 'DEACTIVATE' && f === 'active')
+    );
     // Only server code that runs: a field present but empty, or a widget's stub, changes nothing for visitors.
     const server = fields.some(
         (f) => SERVER_FIELDS.test(f) && runsServerCode(item.changes ? item.changes[f]?.to : item.fields?.[f])
@@ -74,8 +76,9 @@ function WriteRow({ verb, tone, item }: { verb: string; tone: string; item: Plan
                         </span>
                     )}
                 </div>
-                {fields.length > 0 && verb !== 'DEACTIVATE' && (
+                {fields.some((f) => f !== 'revision') && (
                     <div className="truncate text-muted-foreground">
+                        {verb === 'DEACTIVATE' ? 'also: ' : ''}
                         {fields.filter((f) => f !== 'revision').join(', ')}
                     </div>
                 )}
@@ -92,7 +95,8 @@ function WriteRow({ verb, tone, item }: { verb: string; tone: string; item: Plan
 
 /** The plan's writes across chunks, in the dialog's mono list (design §3.6). */
 function PlannedWrites({ chunks }: { chunks: PlanChunk[] }) {
-    const all = (k: 'creates' | 'updates' | 'deactivates' | 'deletes') => chunks.flatMap((c) => c[k] || []);
+    const writes = chunks.map(pushPlanWrites);
+    const all = (k: 'creates' | 'updates' | 'deactivates' | 'deletes') => writes.flatMap((w) => w[k]);
     const compiles = chunks.flatMap((c) => c.compile?.components || []);
     const themes = chunks.map((c) => c.compile?.theme).filter(Boolean);
     const reprocess = chunks.some((c) => c.compile?.finalize?.reprocess);
@@ -102,33 +106,36 @@ function PlannedWrites({ chunks }: { chunks: PlanChunk[] }) {
     if (!all('deletes').length) none.push('no files removed');
     return (
         <div className="rounded-lg border bg-muted/40 px-3 py-2 font-mono text-xs">
-            {chunks.map((c, i) => (
-                <div key={i} className={cn(i > 0 && 'mt-2 border-t border-border/60 pt-2')}>
-                    {chunks.length > 1 && (
-                        <div className="mb-0.5 text-2xs tracking-wide text-muted-foreground uppercase">
-                            chunk {i + 1} of {chunks.length}
-                        </div>
-                    )}
-                    {(c.creates || []).map((x, j) => (
-                        <WriteRow key={`c${j}`} verb="CREATE" tone="text-success-foreground" item={x} />
-                    ))}
-                    {(c.updates || []).map((x, j) => (
-                        <WriteRow key={`u${j}`} verb="UPDATE" tone="text-info-foreground" item={x} />
-                    ))}
-                    {(c.deactivates || []).map((x, j) => (
-                        <WriteRow key={`d${j}`} verb="DEACTIVATE" tone="text-warning-foreground" item={x} />
-                    ))}
-                    {(c.deletes || []).map((x, j) => (
-                        <WriteRow key={`x${j}`} verb="DELETE FILE" tone="text-destructive-foreground" item={x} />
-                    ))}
-                    {(c.compile?.components || []).map((x) => (
-                        <div key={`k${x}`} className="grid grid-cols-[6.5rem_minmax(0,1fr)] gap-x-2 py-0.5">
-                            <span className="font-medium text-muted-foreground">COMPILE</span>
-                            <span className="truncate">{x}</span>
-                        </div>
-                    ))}
-                </div>
-            ))}
+            {chunks.map((c, i) => {
+                const w = writes[i]!;
+                return (
+                    <div key={i} className={cn(i > 0 && 'mt-2 border-t border-border/60 pt-2')}>
+                        {chunks.length > 1 && (
+                            <div className="mb-0.5 text-2xs tracking-wide text-muted-foreground uppercase">
+                                chunk {i + 1} of {chunks.length}
+                            </div>
+                        )}
+                        {w.creates.map((x, j) => (
+                            <WriteRow key={`c${j}`} verb="CREATE" tone="text-success-foreground" item={x} />
+                        ))}
+                        {w.updates.map((x, j) => (
+                            <WriteRow key={`u${j}`} verb="UPDATE" tone="text-info-foreground" item={x} />
+                        ))}
+                        {w.deactivates.map((x, j) => (
+                            <WriteRow key={`d${j}`} verb="DEACTIVATE" tone="text-warning-foreground" item={x} />
+                        ))}
+                        {w.deletes.map((x, j) => (
+                            <WriteRow key={`x${j}`} verb="DELETE FILE" tone="text-destructive-foreground" item={x} />
+                        ))}
+                        {(c.compile?.components || []).map((x) => (
+                            <div key={`k${x}`} className="grid grid-cols-[6.5rem_minmax(0,1fr)] gap-x-2 py-0.5">
+                                <span className="font-medium text-muted-foreground">COMPILE</span>
+                                <span className="truncate">{x}</span>
+                            </div>
+                        ))}
+                    </div>
+                );
+            })}
             {themes.length > 0 && (
                 <div className="grid grid-cols-[6.5rem_minmax(0,1fr)] gap-x-2 py-0.5">
                     <span className="font-medium text-muted-foreground">THEME</span>
@@ -273,15 +280,8 @@ export function PushDialog({ projectId }: { projectId: string }) {
     };
     const r: any = plan.data?.result;
     const chunks: PlanChunk[] = r?.chunks || [];
-    const count = chunks.reduce(
-        (n, c) =>
-            n +
-            (c.creates?.length || 0) +
-            (c.updates?.length || 0) +
-            (c.deactivates?.length || 0) +
-            (c.deletes?.length || 0),
-        0
-    );
+    // Each record once: a deactivation is also listed as an update by the dry run (lib/push-plan.ts).
+    const count = pushPlanCount(chunks);
     const done: any = run.data?.result;
     // Stale: the server saw a file change since this dry run, or the push was refused as out of date.
     const serverPlan = state.data?.plan;

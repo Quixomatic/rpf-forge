@@ -6,10 +6,18 @@ import type {
     PostRenderPhase,
     SelectedLineRange,
 } from '@pierre/diffs';
-import { Editor, type EditorChangeEvent, type EditorFactory, type EditorOptions } from '@pierre/diffs/edit';
+import {
+    Editor,
+    type EditorChangeEvent,
+    type EditorFactory,
+    type EditorOptions,
+    type Position,
+    type TextEdit,
+} from '@pierre/diffs/edit';
 import { EditProvider, File, Virtualizer } from '@pierre/diffs/react';
 import { codeThemeName, PREFERRED_HIGHLIGHTER } from '@/lib/syntax-highlighting';
 import { changeFileSave, flushFileSave, openFileSave } from '@/lib/file-saves';
+import { lineEdits } from '@/lib/merge3';
 import {
     commentRangeLabel,
     nextReviewCommentId,
@@ -101,6 +109,31 @@ function contentRevision(text: string): string {
     return `${text.length}:${(h >>> 0).toString(36)}`;
 }
 
+/**
+ * The editor position (zero-based line and character) of an offset in a text.
+ * @param text the text
+ * @param offset the offset
+ */
+function positionAt(text: string, offset: number): Position {
+    const before = text.slice(0, offset);
+    let line = 0;
+    for (let i = before.indexOf('\n'); i >= 0; i = before.indexOf('\n', i + 1)) line++;
+    return { line, character: offset - (before.lastIndexOf('\n') + 1) };
+}
+
+/**
+ * The editor edits that turn the text it shows into a new one, line by line (lib/merge3.ts lineEdits), so the
+ * editor keeps its caret and selections on their lines instead of reloading the whole file.
+ * @param from the text the editor shows
+ * @param to the new text
+ */
+function editsBetween(from: string, to: string): TextEdit[] {
+    return lineEdits(from, to).map((e) => ({
+        range: { start: positionAt(from, e.start), end: positionAt(from, e.end) },
+        newText: e.text,
+    }));
+}
+
 /** The text of lines start..end (1-based, inclusive). */
 const linesOf = (text: string, start: number, end: number) =>
     text
@@ -149,19 +182,43 @@ export default function CodeSurface({
     const editorRef = React.useRef<FileEditor | null>(null);
     const rootRef = React.useRef<HTMLDivElement>(null);
 
-    // The view keeps its own file object while the user types; only a change from outside replaces it.
+    // The view keeps its own file object while the user types. A change from outside (the disk, or a merge of the
+    // user's text with a change on disk) goes into an attached editor as edits (the layout effect below): replacing
+    // the file object reloads the editor and drops its caret, so the next keystrokes landed at the end of the file
+    // (B9 hr2). Without an editor the file object is replaced.
     const [external, setExternal] = React.useState<FileContents>(() => ({
         name: path,
         contents,
         cacheKey: `editor:${projectId}:${path}:${contentRevision(contents)}`,
     }));
     const [edited, setEdited] = React.useState<string | null>(null);
-    if (contents !== (edited ?? external.contents)) {
-        setExternal({ name: path, contents, cacheKey: `editor:${projectId}:${path}:${contentRevision(contents)}` });
+    const replace = (text: string) => {
+        setExternal({ name: path, contents: text, cacheKey: `editor:${projectId}:${path}:${contentRevision(text)}` });
         setEdited(null);
-    }
+    };
+    if (contents !== (edited ?? external.contents) && !editorRef.current) replace(contents);
     const textRef = React.useRef(contents);
     textRef.current = edited ?? external.contents;
+    React.useLayoutEffect(() => {
+        const from = textRef.current;
+        if (contents === from) return;
+        const editor = editorRef.current;
+        if (editor && !readOnly) {
+            // Set first: the editor reports the change synchronously, and it isn't the user's to save.
+            textRef.current = contents;
+            try {
+                if (editor.getText() === from) editor.applyEdits(editsBetween(from, contents), false);
+            } catch {
+                // Detached meanwhile: replaced below.
+            }
+            if (editor.getText() === contents) {
+                setEdited(contents);
+                return;
+            }
+        }
+        replace(contents);
+        // eslint-disable-next-line react-hooks/exhaustive-deps -- runs for a new text only
+    }, [contents]);
 
     // The save session lives while the view does; leaving flushes the pending write. Each new version on disk is the
     // session's base (hash and text, the text for merging a refused write) unless edits are pending.
@@ -183,9 +240,11 @@ export default function CodeSurface({
     };
 
     const onEditChange = ({ file, lineAnnotations }: EditorChangeEvent<'file', CommentGroup, undefined>) => {
-        if (file.contents === textRef.current) return;
-        setEdited(file.contents);
-        changeFileSave(projectId, path, file.contents);
+        // A change from outside (applied above) moves comments like typing does, but isn't saved as the user's edit.
+        if (file.contents !== textRef.current) {
+            setEdited(file.contents);
+            changeFileSave(projectId, path, file.contents);
+        }
         if (!lineAnnotations) return;
         const moved = remap(lineAnnotations as CommentLine[]);
         // The editor hands back the same array until an edit moves an annotation.

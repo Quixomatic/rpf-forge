@@ -534,6 +534,7 @@ export function Timeline({
     error,
     compactions = [],
     compacting,
+    reserveEnd = 0,
 }: {
     messages: ForgeMessage[];
     running: boolean;
@@ -544,6 +545,8 @@ export function Timeline({
     compactions?: CompactionInfo[];
     /** A compaction is running (a live divider at the end). */
     compacting?: boolean;
+    /** A right padding (px) that moves the column clear of the floating agent preview (0: the usual padding). */
+    reserveEnd?: number;
 }) {
     // A Claude turn's steers show as user messages where they were sent, the turn split around them.
     const messages = React.useMemo(() => splitSteers(stored), [stored]);
@@ -569,6 +572,7 @@ export function Timeline({
                     mm.schedule();
                 }}
                 className="fade-top min-h-0 flex-1 overflow-y-auto px-3 sm:px-12"
+                style={reserveEnd ? { paddingRight: reserveEnd } : undefined}
             >
                 <div className="mx-auto w-full max-w-[var(--chat-max)] pt-4 pb-6" data-timeline-root>
                     <HandedPlans />

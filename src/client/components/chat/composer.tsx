@@ -46,6 +46,16 @@ import {
     withReviewComments,
     type ReviewComment,
 } from '@/lib/review-comments';
+import {
+    annotationFileParts,
+    capturing,
+    removeAnnotation,
+    setAnnotationSender,
+    takeAnnotations,
+    useAnnotations,
+    withPendingAnnotations,
+} from '@/lib/preview-annotations';
+import { AnnotationChip } from '../preview-annotate';
 import { Button } from '../ui/button';
 import { ProviderIcon } from '../provider-icons';
 import { MenuContent, MenuItem, MenuLabel, MenuRoot, MenuSeparator, MenuTrigger, Tip } from '../ui/primitives';
@@ -430,6 +440,9 @@ export function Composer({
     // File comments made in the File tab wait here as chips and go out with the next message.
     const { projectId } = useParams({ strict: false }) as { projectId?: string };
     const comments = useReviewComments(projectId);
+    // Preview annotations (the Preview tab's "Point at it") wait here as chips too, with their screenshots.
+    const annotations = useAnnotations(projectId);
+    const annotating = capturing(annotations);
     // T3's attachments: paste, drop and the picker, uploaded to the project's store as they arrive.
     const attachments = useComposerAttachments(projectId);
     const picker = React.useRef<HTMLInputElement>(null);
@@ -542,7 +555,8 @@ export function Composer({
      */
     const send = (alternate = false) => {
         const t = text.trim();
-        if ((!t && !comments.length && !attachments.ready) || attachments.uploading) return;
+        if ((!t && !comments.length && !annotations.length && !attachments.ready) || attachments.uploading) return;
+        if (annotating) return;
         // /plan is ours: it switches the mode instead of going to the model.
         if (/^\/plan$/i.test(t) && onMode) {
             onMode(mode === 'plan' ? 'build' : 'plan');
@@ -557,11 +571,27 @@ export function Composer({
             triggers.reset(null);
             return;
         }
-        onSend(projectId ? withReviewComments(t, takeReviewComments(projectId)) : t, attachments.take(), alternate);
+        const marked = projectId ? takeAnnotations(projectId) : [];
+        onSend(
+            projectId ? withPendingAnnotations(withReviewComments(t, takeReviewComments(projectId)), marked) : t,
+            [...attachments.take(), ...annotationFileParts(marked)],
+            alternate
+        );
         setText('');
         triggers.reset(null);
     };
-    const hasContent = !!text.trim() || comments.length > 0 || attachments.ready;
+    const hasContent = !!text.trim() || comments.length > 0 || annotations.length > 0 || attachments.ready;
+    // An annotation's Send (in the Preview's editor) goes through this composer, as the latest send() sees it.
+    const sendRef = React.useRef(send);
+    sendRef.current = send;
+    React.useEffect(
+        () =>
+            setAnnotationSender((alternate) => {
+                sendRef.current(!!alternate);
+                return true;
+            }),
+        []
+    );
     // What the send button does now: send, steer the running turn, or queue (lib/follow-ups.ts).
     const sendMode = editingQueued
         ? 'send'
@@ -575,8 +605,10 @@ export function Composer({
     const sendTip = editingQueued
         ? 'Update queued message'
         : !running
-          ? attachments.uploading
-              ? 'Waiting for attachments to upload'
+          ? attachments.uploading || annotating
+              ? annotating
+                  ? 'Waiting for the annotation screenshot'
+                  : 'Waiting for attachments to upload'
               : 'Send (Enter)'
           : !followUp?.canSteer
             ? 'Queue message: it is sent when this turn ends'
@@ -677,8 +709,16 @@ export function Composer({
                         onRemove={attachments.remove}
                         error={attachments.error}
                     />
-                    {comments.length > 0 && projectId && (
+                    {(comments.length > 0 || annotations.length > 0) && projectId && (
                         <div className="flex flex-wrap gap-x-3 gap-y-1 px-4 pt-3">
+                            {annotations.map((a) => (
+                                <AnnotationChip
+                                    key={a.annotation.id}
+                                    entry={a}
+                                    projectId={projectId}
+                                    onRemove={() => removeAnnotation(projectId, a.annotation.id)}
+                                />
+                            ))}
                             {comments.map((c) => (
                                 <CommentChip
                                     key={c.id}
@@ -855,7 +895,7 @@ export function Composer({
                             ) : (
                                 <button
                                     onClick={(e) => send(e.ctrlKey || e.metaKey)}
-                                    disabled={!hasContent || !model || attachments.uploading}
+                                    disabled={!hasContent || !model || attachments.uploading || annotating}
                                     aria-label={
                                         editingQueued
                                             ? 'Update queued message'

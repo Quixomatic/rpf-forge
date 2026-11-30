@@ -132,3 +132,79 @@ export function merge3(
     out.push(...b.slice(at));
     return { text: out.join('\n'), conflicts };
 }
+
+/** One replacement in a text: old text offsets [start, end) become `text`. */
+export interface OffsetEdit {
+    start: number;
+    end: number;
+    text: string;
+}
+
+/**
+ * Splits a text into lines that keep their line break, so joining them gives the text back exactly.
+ * @param text the text
+ */
+const piecesOf = (text: string): string[] => text.match(/[^\n]*\n|[^\n]+$/g) ?? [];
+
+/**
+ * The line-level replacements that turn one text into another, as offsets into the first. An editor applies them in
+ * place of reloading the whole text, so its caret and selections stay on their lines (a file merged with a change
+ * on disk keeps the caret where the user is typing, not at the end of the file).
+ * @param from the text the editor shows
+ * @param to the text it should show
+ * @returns the edits in order, none overlapping (empty when the texts are equal)
+ */
+export function lineEdits(from: string, to: string): OffsetEdit[] {
+    if (from === to) return [];
+    const out: OffsetEdit[] = [];
+    let at = 0;
+    let open: OffsetEdit | null = null;
+    for (const c of diffArrays(piecesOf(from), piecesOf(to))) {
+        const len = c.value.reduce((n, p) => n + p.length, 0);
+        if (!c.added && !c.removed) {
+            if (open) out.push(open);
+            open = null;
+            at += len;
+            continue;
+        }
+        if (!open) open = { start: at, end: at, text: '' };
+        if (c.removed) {
+            at += len;
+            open.end = at;
+        } else open.text += c.value.join('');
+    }
+    if (open) out.push(open);
+    return out;
+}
+
+/**
+ * Applies offset edits (as lineEdits returns them) to a text.
+ * @param text the old text
+ * @param edits the edits, in order
+ */
+export function applyOffsetEdits(text: string, edits: readonly OffsetEdit[]): string {
+    let out = '';
+    let at = 0;
+    for (const e of edits) {
+        out += text.slice(at, e.start) + e.text;
+        at = e.end;
+    }
+    return out + text.slice(at);
+}
+
+/**
+ * Where an offset of the old text lands after the edits (an offset inside a replaced range moves to its end), the
+ * way an editor carries a caret through them.
+ * @param offset the offset in the old text
+ * @param edits the edits, in order
+ */
+export function mapOffset(offset: number, edits: readonly OffsetEdit[]): number {
+    let shift = 0;
+    for (const e of edits) {
+        // Edits after the offset (an insertion right at it included) don't move it.
+        if (e.start > offset || (e.start === offset && e.end === offset)) break;
+        if (offset < e.end) return e.start + shift + e.text.length;
+        shift += e.text.length - (e.end - e.start);
+    }
+    return offset + shift;
+}

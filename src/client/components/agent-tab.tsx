@@ -12,6 +12,7 @@ import {
 import { useTRPC } from '@/lib/trpc';
 import { setUi } from '@/lib/ui-state';
 import { pointerSchedule } from '@/lib/agent-pointer';
+import { MINI_PLAYER_GAP, miniPlayerPlacement, type MiniPlayerPlacement } from '@/lib/mini-player-layout';
 import { Empty } from './empty';
 import { Button } from './ui/button';
 import { Badge, Tip } from './ui/primitives';
@@ -27,6 +28,12 @@ interface AgentPointer {
 
 /** How long the cursor stays fully opaque after each move or click (the reference app's value). */
 const CURSOR_ACTIVE_MS = 700;
+
+/**
+ * The agent's last pointer event per project, shared by every view (the reference app's browserPointerStore): the
+ * Agent tab opened after the floating preview shows the cursor where it was, not only after the next move.
+ */
+const lastPointers = new Map<string, AgentPointer>();
 /**
  * The agent browser's live view for a project: the newest screencast frame and the agent's pointer, paced by
  * `pointerSchedule`.
@@ -36,7 +43,12 @@ const CURSOR_ACTIVE_MS = 700;
 function useAgentLive(projectId: string, enabled: boolean) {
     const trpc = useTRPC();
     const [frame, setFrame] = React.useState<{ data: string; url: string; width: number; height: number } | null>(null);
-    const [pointer, setPointer] = React.useState<AgentPointer | null>(null);
+    const [pointer, setPointerState] = React.useState<AgentPointer | null>(() => lastPointers.get(projectId) ?? null);
+    /** Shows a pointer event and remembers it for the other views. */
+    const setPointer = (p: AgentPointer) => {
+        lastPointers.set(projectId, p);
+        setPointerState(p);
+    };
     const nextAt = React.useRef(0);
     const timers = React.useRef(new Set<number>());
     React.useEffect(() => {
@@ -232,23 +244,86 @@ export function AgentTab({ projectId }: { projectId: string }) {
 }
 
 /**
+ * Measures the chat area the floating preview sits in and places it (lib/mini-player-layout.ts): beside the chat
+ * column, moving the column aside when needed, or at the top right when the area is too narrow.
+ * @param ref the player's element (its parent is the chat area; the timeline's column is found inside it)
+ * @param active whether the player shows (it renders nothing otherwise)
+ * @param onReserve told the right padding the timeline needs so its column clears the player (0: its own)
+ * @returns the placement, or null before the first measure
+ */
+function useMiniPlayerPlacement(
+    ref: React.RefObject<HTMLElement | null>,
+    active: boolean,
+    onReserve?: (px: number) => void
+): MiniPlayerPlacement | null {
+    const [placement, setPlacement] = React.useState<MiniPlayerPlacement | null>(null);
+    const reserveRef = React.useRef(onReserve);
+    reserveRef.current = onReserve;
+    React.useLayoutEffect(() => {
+        const area = active ? ref.current?.parentElement : null;
+        if (!area) return;
+        const measure = () => {
+            const column = area.querySelector<HTMLElement>('[data-timeline-root]');
+            const scroller = column?.parentElement;
+            const chatMax = column ? parseFloat(getComputedStyle(column).maxWidth) || column.clientWidth : 736;
+            const padding = scroller ? parseFloat(getComputedStyle(scroller).paddingLeft) || 0 : 48;
+            const next = miniPlayerPlacement(area.clientWidth, chatMax, padding);
+            setPlacement((cur) =>
+                cur && cur.mode === next.mode && cur.width === next.width && cur.reserve === next.reserve ? cur : next
+            );
+            reserveRef.current?.(next.reserve ? next.reserve + padding : 0);
+        };
+        measure();
+        const ro = new ResizeObserver(measure);
+        ro.observe(area);
+        return () => {
+            ro.disconnect();
+            reserveRef.current?.(0);
+        };
+    }, [ref, active]);
+    return placement;
+}
+
+/**
  * The floating view of the agent's browser (the reference app's ThreadPreviewMiniPlayer): shown over the chat when
  * the agent opens a page while the Agent tab isn't in view, so you see where it is and what it clicks without your
- * right panel being switched. "Open in right panel" moves it to the Agent tab; the X closes it.
+ * right panel being switched. It sits clear of the chat column (lib/mini-player-layout.ts), so it never covers the
+ * newest messages, the plan card or the composer; the chat closes it when the turn ends. "Open in right panel" moves
+ * it to the Agent tab; the X closes it.
  * @param props.projectId the project
  * @param props.onClose closes the mini player
+ * @param props.onReserve told the right padding the timeline needs so its column clears the player (0: its own)
  */
-export function AgentMiniPlayer({ projectId, onClose }: { projectId: string; onClose: () => void }) {
+export function AgentMiniPlayer({
+    projectId,
+    onClose,
+    onReserve,
+}: {
+    projectId: string;
+    onClose: () => void;
+    onReserve?: (px: number) => void;
+}) {
     const trpc = useTRPC();
     const info = useQuery(trpc.agent.info.queryOptions({ projectId }));
     const live = !!info.data?.running && info.data?.headless !== false;
     const { frame, pointer } = useAgentLive(projectId, live);
+    const ref = React.useRef<HTMLElement>(null);
+    const placement = useMiniPlayerPlacement(ref, live, onReserve);
     if (!live) return null;
     return (
         <section
+            ref={ref}
             aria-label="Floating browser preview"
             data-agent-mini-player
-            className="pointer-events-auto absolute right-3 bottom-3 z-30 flex w-80 max-w-[calc(100%-1.5rem)] flex-col overflow-hidden rounded-xl border bg-popover shadow-lg"
+            data-placement={placement?.mode}
+            className="pointer-events-auto absolute z-30 flex flex-col overflow-hidden rounded-xl border bg-popover shadow-lg"
+            style={{
+                right: MINI_PLAYER_GAP,
+                width: placement?.width ?? 240,
+                ...(placement?.mode === 'beside' ? { bottom: MINI_PLAYER_GAP } : { top: MINI_PLAYER_GAP }),
+                // Hidden until measured, so it never flashes over the chat.
+                visibility: placement ? undefined : 'hidden',
+            }}
         >
             <div className="flex h-8 shrink-0 items-center gap-1 border-b ps-2.5 pe-1">
                 <MousePointerClickIcon className="size-3 shrink-0 text-icon-muted" />

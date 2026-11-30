@@ -3,6 +3,7 @@ import { ArrowUpIcon, PaperclipIcon, PencilIcon, XIcon } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { Tip } from '@/components/ui/primitives';
 import type { QueuedMessage } from '@/lib/follow-ups';
+import { PromptText } from './prompt-editor';
 
 /**
  * The queued follow-ups above the composer (the reference app's QueuedRunsControl): right-aligned dashed bubbles in
@@ -99,7 +100,8 @@ export function QueuedMessages({
                                     editing && 'border-primary/60'
                                 )}
                             >
-                                {m.text}
+                                {/* Annotation and file-comment chips instead of their raw blocks, as in the timeline. */}
+                                <PromptText text={m.text} />
                                 {m.files.length > 0 && (
                                     <span className="mt-0.5 flex items-center gap-1 text-xs text-muted-foreground">
                                         <PaperclipIcon className="size-3" />

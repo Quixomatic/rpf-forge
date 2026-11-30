@@ -14,6 +14,7 @@ import { cn } from '@/lib/utils';
 import { Empty } from './empty';
 import { Button } from './ui/button';
 import { Tip } from './ui/primitives';
+import { AnnotateButton, usePreviewAnnotate } from './preview-annotate';
 
 export interface DevInfo {
     state: string;
@@ -50,6 +51,15 @@ export function agentPlace(
     return { path: a.pathname + a.search, label: page ? `/${decodeURIComponent(page)}` : 'Home' };
 }
 
+/** The origin of a URL ('' when it doesn't parse). */
+function originOf(url: string): string {
+    try {
+        return new URL(url).origin;
+    } catch {
+        return '';
+    }
+}
+
 /**
  * The Preview tab (design §3.4, decision 6): the project's portal from its dev server, in an iframe, as the user (a
  * normal, write-capable session). The route box and width presets drive the frame; every navigation goes through the
@@ -63,6 +73,10 @@ export function Preview({ projectId, dev, onRestart }: { projectId: string; dev?
     const [typed, setTyped] = React.useState('');
     const live = dev && (dev.state === 'running' || dev.state === 'attached') && dev.enterUrl;
     const src = live ? `${dev!.enterUrl}${route ? `&to=${encodeURIComponent(route)}` : ''}` : '';
+    // Preview annotation (B8): the frame's page takes "point at it" by message at the dev server's origin.
+    const frameRef = React.useRef<HTMLIFrameElement>(null);
+    const origin = live ? originOf(dev!.enterUrl!) : '';
+    const annotate = usePreviewAnnotate(projectId, frameRef, origin, nonce);
     // The agent works in its own browser; when that is another page of this portal, offer to follow it (as the
     // reference app reveals an agent's browser rather than moving the user's). Dismissed per agent page.
     const agent = useQuery(trpc.agent.info.queryOptions({ projectId }));
@@ -98,6 +112,7 @@ export function Preview({ projectId, dev, onRestart }: { projectId: string; dev?
                         className="h-6 w-full rounded-md bg-accent px-2 font-mono text-xs text-muted-foreground outline-none placeholder:text-muted-foreground/60 focus:text-foreground"
                     />
                 </form>
+                <AnnotateButton active={annotate.active} disabled={!live} onClick={annotate.toggle} />
                 {[390, 768, 1440].map((w) => (
                     <button
                         key={w}
@@ -150,6 +165,7 @@ export function Preview({ projectId, dev, onRestart }: { projectId: string; dev?
                 {live ? (
                     <iframe
                         key={nonce}
+                        ref={frameRef}
                         src={src}
                         title="Preview"
                         className="mx-auto h-full border-0 bg-white"

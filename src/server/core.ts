@@ -160,6 +160,21 @@ export interface ForgeCore {
     ): Promise<Record<string, any>>;
     /** The reuse report of a workspace (forge-core reuse.ts, the same as `rpf reuse` and the MCP's reuse_report). */
     reuseReport?(dir: string): Promise<Record<string, any>>;
+    /**
+     * A preview annotation's screenshot (forge-core annotations/shot.ts, the same as the MCP's annotation_read): the
+     * picked spot of a saved annotation, rendered again in a page of the agent browser Forge runs (`attach`) and
+     * cropped; `shot.png` and the model's `shot.webp` are saved beside it. Resolves null when nothing picked is on
+     * screen; rejects when the dev server isn't running.
+     */
+    annotationShot?(
+        dir: string,
+        id: string,
+        o: { attach?: string }
+    ): Promise<{
+        annotation: Record<string, any>;
+        image: { data: string; mimeType: string; width: number; height: number };
+        path: string;
+    } | null>;
 }
 
 /** The local extras the wizard offers (rpf init's "Also write"). */

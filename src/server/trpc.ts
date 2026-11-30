@@ -38,7 +38,8 @@ import { listEvidence, readEvidence } from '../../../forge-core/src/compare/evid
 import { checkPlanItem } from '../../../forge-core/src/plans-parity.ts';
 import { ParityError } from '../../../forge-core/src/plans.ts';
 import { importPortal } from '../../../forge-core/src/workspace/layout.ts';
-import { readAttachment } from './attachments.ts';
+import { readAttachment, saveAttachment } from './attachments.ts';
+import { listAnnotations, saveAnnotation } from '../../../forge-core/src/annotations/store.ts';
 import { describeReferenceImage, visionHelper } from './describe.ts';
 
 /** A Claude turn's approval or question whose waiting turn is gone (it ended, or Forge restarted). */
@@ -749,6 +750,54 @@ export const router = t.router({
                 if (!ok) throw new TRPCError({ code: 'CONFLICT', message: 'Nothing is waiting for that answer' });
                 return { answered: true };
             }),
+    }),
+
+    /**
+     * Preview annotations (.plans/forge-portal-builder.md §7.6, B8): the Preview tab hands over what the user pointed
+     * at; it is saved to the workspace (`.forge/annotations/<id>/`, where `rpf annotations` and the MCP's
+     * annotation_read read it), its spot is cropped in a page of Forge's agent browser, and the model's copy of the
+     * crop becomes a chat attachment, so the composer's chip carries it like any image (vision rules included).
+     */
+    annotations: t.router({
+        /** Saves one annotation and takes its screenshot (kept without one when the crop fails). */
+        add: proc
+            .input(z.object({ projectId: z.string(), annotation: z.record(z.string(), z.unknown()) }))
+            .mutation(async ({ ctx, input }) => {
+                const p = projectOr404(ctx, input.projectId);
+                let annotation: Record<string, any>;
+                try {
+                    annotation = saveAnnotation(p.path, input.annotation) as unknown as Record<string, any>;
+                } catch (e: any) {
+                    throw new TRPCError({ code: 'BAD_REQUEST', message: String(e?.message || e) });
+                }
+                let attachment: ReturnType<typeof saveAttachment> | null = null;
+                let shotPath: string | null = null;
+                let shotError: string | null = null;
+                if (!ctx.core.annotationShot) shotError = 'Screenshots need rpf forge';
+                else
+                    try {
+                        const attach = await ctx.browsers.endpoint(p.id).catch(() => '');
+                        const r = await ctx.core.annotationShot(p.path, annotation.id, { attach: attach || undefined });
+                        if (!r) shotError = 'Nothing picked was on screen';
+                        else {
+                            annotation = r.annotation;
+                            shotPath = r.path;
+                            attachment = saveAttachment(ctx.core.home, p.id, {
+                                name: `annotation-${annotation.id}.${r.image.mimeType === 'image/webp' ? 'webp' : 'png'}`,
+                                mimeType: r.image.mimeType,
+                                bytes: Buffer.from(r.image.data, 'base64'),
+                            });
+                        }
+                    } catch (e: any) {
+                        shotError = String(e?.message || e).slice(0, 300);
+                    }
+                return { annotation, attachment, shotPath, shotError };
+            }),
+        /** The workspace's saved annotations, newest first. */
+        list: proc.input(z.object({ projectId: z.string() })).query(({ ctx, input }) => {
+            const p = projectOr404(ctx, input.projectId);
+            return listAnnotations(p.path, 50);
+        }),
     }),
 
     /**

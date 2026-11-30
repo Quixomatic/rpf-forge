@@ -522,6 +522,15 @@ function ChatInner({
         if (fresh.length && ui.agentMiniPlayer && !(ui.panelOpen && ui.panelTab === 'agent')) setMini(true);
     }, [opens, ui.agentMiniPlayer, ui.panelOpen, ui.panelTab]);
     const agentInView = ui.panelOpen && ui.panelTab === 'agent';
+    // The turn that opened it is over: the player closes, so it never sits over the plan card's actions afterwards
+    // (B9 hr2). The next turn's first page opens it again.
+    const wasBusy = React.useRef(busy);
+    React.useEffect(() => {
+        if (wasBusy.current && !busy) setMini(false);
+        wasBusy.current = busy;
+    }, [busy]);
+    // The right padding the timeline keeps so its column clears the player (0: its own padding).
+    const [miniReserve, setMiniReserve] = React.useState(0);
     /** Loads a queued message into the composer for editing. */
     const editQueued = (m: QueuedMessage) => {
         setEditing(m);
@@ -586,8 +595,15 @@ function ChatInner({
                         error={error}
                         compactions={(chatRec.data as any)?.compactions || []}
                         compacting={compactMut.isPending}
+                        reserveEnd={mini && !agentInView ? miniReserve : 0}
                     />
-                    {mini && !agentInView && <AgentMiniPlayer projectId={projectId} onClose={() => setMini(false)} />}
+                    {mini && !agentInView && (
+                        <AgentMiniPlayer
+                            projectId={projectId}
+                            onClose={() => setMini(false)}
+                            onReserve={setMiniReserve}
+                        />
+                    )}
                 </div>
             </ChatContext.Provider>
             <div className="px-3 pt-1.5 pb-3 sm:px-12 sm:pt-2 sm:pb-4">

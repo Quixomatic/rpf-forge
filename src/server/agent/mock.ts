@@ -21,6 +21,8 @@ import type { LanguageModelV4, LanguageModelV4Prompt, LanguageModelV4StreamPart 
  *   from the plan text in the message), then report the phase done (tests: auto-continue);
  * - `keep todos`: one todo call with three steps (tests: the todo row);
  * - `review comments?`: say how many review comments the message carried (tests: comments reach the model);
+ * - `annotations?`: say how many preview annotations the message carried, the first one's component and the images
+ *   (tests: annotations and their screenshots reach the model);
  * - `attachments?`: say how many images and saved-path lines and reference entries the message carried (tests:
  *   attachments and `@ref:` mentions reach the model);
  * - the vision helper's describe prompt: a fixed caption naming how many images it got (tests: captions, no network);
@@ -237,6 +239,14 @@ export function nextStep(prompt: LanguageModelV4Prompt, toolNames: string[] = []
         const refs = (user.match(/<context kind="reference" id="[^"]+">/g) || []).length;
         return {
             text: `I see ${images} image${images === 1 ? '' : 's'}, ${saved} saved path${saved === 1 ? '' : 's'} and ${refs} reference${refs === 1 ? '' : 's'}.`,
+        };
+    }
+    if (/^annotations\?/i.test(user)) {
+        const n = (user.match(/<context kind="preview-annotation" id="[^"]+">/g) || []).length;
+        const component = /^ {2}portal component: (.+)$/m.exec(user)?.[1] || '';
+        const images = lastUserImages(prompt);
+        return {
+            text: `I see ${n} preview annotation${n === 1 ? '' : 's'}${component ? ` on ${component}` : ''} and ${images} image${images === 1 ? '' : 's'}.`,
         };
     }
     if (/^review comments\?/i.test(user)) {

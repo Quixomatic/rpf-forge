@@ -47,6 +47,7 @@ import { setUi } from '@/lib/ui-state';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { useTRPC, type PlanRow } from '@/lib/trpc';
 import { approvalDetail } from '@/lib/approval-detail';
+import { pushPlanWrites, type PushPlanWrites } from '@/lib/push-plan';
 import { MenuContent, MenuItem, MenuRoot, MenuTrigger } from '../ui/primitives';
 
 const DiffView = React.lazy(() => import('../diff-view'));
@@ -498,7 +499,9 @@ export function PlanCard({ part }: { part: ToolPart }) {
     const r = part.output?.result || {};
     if (part.output?.refused || part.output?.error) return null;
     const chunks: any[] = r.chunks || [];
-    const n = (k: string) => chunks.reduce((a, c) => a + (Array.isArray(c[k]) ? c[k].length : 0), 0);
+    // Each record once: the dry run lists a deactivation as an update too (lib/push-plan.ts).
+    const writes = chunks.map(pushPlanWrites);
+    const n = (k: keyof PushPlanWrites) => writes.reduce((a, w) => a + w[k].length, 0);
     const compiles = chunks.reduce((a, c) => a + (c.compile?.components?.length || 0), 0);
     const reprocess = chunks.some((c) => c.compile?.finalize?.reprocess);
     const counts = [

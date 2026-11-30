@@ -13,6 +13,7 @@ import {
 } from '../shared/attachments.ts';
 import type { ForgeUIMessage } from './store.ts';
 import { getRef, licenseNote, listRefs, type RefEntry } from '../../../forge-core/src/refs/refs.ts';
+import { joinContextEnvelope, splitContextEnvelope } from '../../../forge-core/src/annotations/annotation.ts';
 
 /**
  * The chat attachment store (T3's attachmentStore.ts in rpf's home): `~/.rpforge/projects/<id>/attachments/` holds
@@ -182,15 +183,19 @@ export function referencePayload(r: RefEntry): string {
 /**
  * The prompt as the model gets it (T3 projectComposerContextForProvider): each `@ref:<id>` becomes a marker
  * `[Reference: <title>; ref=<id>]`, and one `<forge_context>` envelope after the message holds an entry per reference
- * (an unknown id gets `unavailable="true"`). Text without mentions is returned unchanged.
+ * (an unknown id gets `unavailable="true"`). A message that already ends in an envelope (the composer's preview
+ * annotations) gets the reference entries added to it, so there is still one envelope; mentions inside it are left
+ * alone. Text without mentions is returned unchanged.
  * @param text the user's text
  * @param dir the workspace folder (its references/)
  */
 export function projectReferences(text: string, dir: string): string {
     if (!text.includes('@ref:')) return text;
+    const split = splitContextEnvelope(text);
+    if (!split.body.includes('@ref:')) return text;
     const ids: string[] = [];
     const refs = new Map<string, RefEntry | null>();
-    const body = text.replace(REF_MENTION, (_m, pre: string, id: string) => {
+    const body = split.body.replace(REF_MENTION, (_m, pre: string, id: string) => {
         if (!refs.has(id)) refs.set(id, getRef(dir, id));
         if (!ids.includes(id)) ids.push(id);
         const r = refs.get(id);
@@ -206,7 +211,8 @@ export function projectReferences(text: string, dir: string): string {
         const open = `<${ENTRY} kind="reference" id="${attr(id)}"`;
         return r ? `${open}>\n${escapePayload(referencePayload(r))}\n</${ENTRY}>` : `${open} unavailable="true"/>`;
     });
-    return `${body}\n\n<${ENVELOPE} version="1">\n${entries.join('\n')}\n</${ENVELOPE}>`;
+    if (!split.entries) return `${body}\n\n<${ENVELOPE} version="1">\n${entries.join('\n')}\n</${ENVELOPE}>`;
+    return joinContextEnvelope(body, [...entries, split.entries]);
 }
 
 /** The ids `@ref:` mentions in a text name (for the composer's chips). */

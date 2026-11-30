@@ -36,7 +36,13 @@ export interface Pointer {
 /** A live-view message: a new frame, or where the agent's pointer went. */
 export type LiveEvent = Frame | { pointer: Pointer };
 
-/** The page binding the pointer script reports through (present only while Forge's screencast session is attached). */
+/**
+ * The blank page rpf's MCP child opens in this browser to re-encode images for the model (forge-core dev/agent.ts
+ * IMAGE_ENCODER_URL): never the agent's page, so the live view doesn't follow it.
+ */
+const IMAGE_ENCODER_URL = 'about:blank#forge-image-encoder';
+
+/** The page binding the pointer script reports through (present only while Forge's screencast is attached). */
 const POINTER_BINDING = '__forgeAgentPointer';
 
 /**
@@ -48,7 +54,12 @@ const POINTER_BINDING = '__forgeAgentPointer';
 const POINTER_SCRIPT = `(() => {
     if (window.__forgeAgentPointerOn) return;
     Object.defineProperty(window, '__forgeAgentPointerOn', { value: true });
+    let lastX = -1, lastY = -1;
     const send = (phase, e) => {
+        // Chrome repeats a mousemove where the pointer already is after a click changes the layout (hover update):
+        // not a move, and it would replace the click's ripple at once.
+        if (phase === 'move' && e.clientX === lastX && e.clientY === lastY) return;
+        lastX = e.clientX; lastY = e.clientY;
         const b = window['${POINTER_BINDING}'];
         if (typeof b === 'function') {
             try { b(JSON.stringify({ x: e.clientX, y: e.clientY, phase })); } catch (_) {}
@@ -122,16 +133,24 @@ class Cdp {
 }
 
 /**
- * The screencast of the browser's active page: follows the most recently attached page target (the agent's page),
- * re-attaching when the agent opens a new one.
+ * The screencast of the page the agent works in. rpf's dev tools open several pages in this browser (one per page
+ * key: the agent's main page, `compare` for ref_compare, one per sub-agent), so every page is instrumented with the
+ * pointer script and the live view follows activity: a new page, a page that navigates its main frame, or a page whose
+ * pointer moves. Following only the newest page left the view (and the cursor) on ref_compare's page while the agent
+ * clicked in its main page (B9 hr2: no cursor on the Agent tab).
  */
 class Screencast {
     readonly frames = new EventEmitter();
     last: Frame | null = null;
     private sequence = 0;
     private cdp: Cdp | null = null;
+    /** The followed page's session (frames come from it) and target. */
     private session = '';
+    private target = '';
     private url = '';
+    /** Every instrumented page: its DevTools session by target id, and back. */
+    private sessions = new Map<string, string>();
+    private targets = new Map<string, string>();
     private stopped = false;
 
     constructor(private endpoint: string) {
@@ -143,16 +162,18 @@ class Screencast {
         this.cdp = await Cdp.connect(v.webSocketDebuggerUrl);
         const cdp = this.cdp;
         cdp.events.on('Page.screencastFrame', (p: any, sessionId: string) => {
-            if (sessionId !== this.session) return;
             void cdp.send('Page.screencastFrameAck', { sessionId: p.sessionId }, sessionId).catch(() => {});
+            if (sessionId !== this.session) return;
             this.last = { data: p.data, width: p.metadata.deviceWidth, height: p.metadata.deviceHeight, url: this.url };
             this.frames.emit('frame', this.last);
         });
         cdp.events.on('Runtime.bindingCalled', (p: any, sessionId: string) => {
-            if (sessionId !== this.session || p.name !== POINTER_BINDING) return;
+            if (p.name !== POINTER_BINDING || !this.targets.has(sessionId)) return;
             try {
                 const m = JSON.parse(p.payload);
                 if (typeof m.x !== 'number' || typeof m.y !== 'number') return;
+                // The agent acts in another page: show that page (its coordinates belong to it).
+                if (sessionId !== this.session) void this.show(sessionId);
                 const pointer: Pointer = {
                     x: m.x,
                     y: m.y,
@@ -164,33 +185,85 @@ class Screencast {
                 // a malformed payload: ignore it
             }
         });
+        // A page that loads a new document in its main frame is where the agent went (dev_open).
+        cdp.events.on('Page.frameNavigated', (p: any, sessionId: string) => {
+            if (!p.frame?.parentId && sessionId !== this.session && this.targets.has(sessionId))
+                void this.show(sessionId);
+        });
         cdp.events.on('Target.targetCreated', (p: any) => {
-            if (p.targetInfo.type === 'page') void this.follow(p.targetInfo.targetId, p.targetInfo.url);
+            if (p.targetInfo.type === 'page' && p.targetInfo.url !== IMAGE_ENCODER_URL)
+                void this.instrument(p.targetInfo.targetId, p.targetInfo.url).then((s) => s && this.show(s));
         });
         cdp.events.on('Target.targetInfoChanged', (p: any) => {
-            if (p.targetInfo.type === 'page' && p.targetInfo.attached) this.url = p.targetInfo.url;
+            if (p.targetInfo.type === 'page' && p.targetInfo.targetId === this.target) this.url = p.targetInfo.url;
+        });
+        cdp.events.on('Target.targetDestroyed', (p: any) => {
+            const s = this.sessions.get(p.targetId);
+            if (!s) return;
+            this.sessions.delete(p.targetId);
+            this.targets.delete(s);
+            // The followed page closed (a sub-agent finished): show the newest page left.
+            if (s === this.session) {
+                this.session = '';
+                const rest = [...this.targets.keys()];
+                if (rest.length) void this.show(rest[rest.length - 1]!);
+            }
         });
         await cdp.send('Target.setDiscoverTargets', { discover: true });
         const { targetInfos } = await cdp.send('Target.getTargets');
-        const pages = (targetInfos as any[]).filter((t) => t.type === 'page');
+        const pages = (targetInfos as any[]).filter((t) => t.type === 'page' && t.url !== IMAGE_ENCODER_URL);
+        for (const t of pages) await this.instrument(t.targetId, t.url);
         const pick = pages.find((t) => !t.url.startsWith('about:')) || pages[pages.length - 1];
-        if (pick) await this.follow(pick.targetId, pick.url);
+        const s = pick && this.sessions.get(pick.targetId);
+        if (s) await this.show(s);
     }
 
-    /** Switches the screencast to a page target. */
-    private async follow(targetId: string, url: string): Promise<void> {
-        if (!this.cdp || this.stopped) return;
-        const { sessionId } = await this.cdp.send('Target.attachToTarget', { targetId, flatten: true });
-        this.session = sessionId;
-        this.url = url;
+    /**
+     * Attaches to a page and installs the agent cursor: a binding plus a script on every document (and the current
+     * one) reporting its input. Once per page.
+     * @param targetId the page target
+     * @param url its URL now
+     * @returns the page's session, or '' when it couldn't be attached
+     */
+    private async instrument(targetId: string, url: string): Promise<string> {
+        if (!this.cdp || this.stopped) return '';
+        const known = this.sessions.get(targetId);
+        if (known) return known;
+        let sessionId = '';
+        try {
+            sessionId = (await this.cdp.send('Target.attachToTarget', { targetId, flatten: true })).sessionId;
+        } catch {
+            return '';
+        }
+        this.sessions.set(targetId, sessionId);
+        this.targets.set(sessionId, targetId);
+        if (!this.session) this.url = url;
         await this.cdp.send('Page.enable', {}, sessionId).catch(() => {});
-        // The agent cursor: a binding plus a script on every document (and the current one) reporting its input.
         await this.cdp.send('Runtime.enable', {}, sessionId).catch(() => {});
         await this.cdp.send('Runtime.addBinding', { name: POINTER_BINDING }, sessionId).catch(() => {});
         await this.cdp
             .send('Page.addScriptToEvaluateOnNewDocument', { source: POINTER_SCRIPT }, sessionId)
             .catch(() => {});
         await this.cdp.send('Runtime.evaluate', { expression: POINTER_SCRIPT }, sessionId).catch(() => {});
+        return sessionId;
+    }
+
+    /**
+     * Switches the screencast to an instrumented page.
+     * @param sessionId the page's session
+     */
+    private async show(sessionId: string): Promise<void> {
+        if (!this.cdp || this.stopped || sessionId === this.session) return;
+        const before = this.session;
+        this.session = sessionId;
+        this.target = this.targets.get(sessionId) || '';
+        if (before) await this.cdp.send('Page.stopScreencast', {}, before).catch(() => {});
+        try {
+            const info = await this.cdp.send('Target.getTargetInfo', { targetId: this.target });
+            if (this.session === sessionId) this.url = info.targetInfo?.url || this.url;
+        } catch {
+            // the page went away meanwhile: targetDestroyed moves on
+        }
         await this.cdp
             .send(
                 'Page.startScreencast',

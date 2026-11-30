@@ -2,8 +2,12 @@ import { useSyncExternalStore } from 'react';
 import { isTabPinned } from './panel-tabs';
 
 /**
- * Layout state that survives reloads (localStorage): sidebar open and width, the right panel, its active tab, the
- * terminal drawer, the theme. A tiny external store instead of a state library: a handful of keys, read everywhere.
+ * Layout state that survives reloads: sidebar open and width, the right panel, its active tab, the terminal drawer,
+ * the theme. A tiny external store instead of a state library: a handful of keys, read everywhere.
+ *
+ * Each browser tab keeps its own copy (sessionStorage, which survives that tab's reloads); localStorage holds the
+ * last layout any tab used and only seeds a new tab. With one shared copy, a reload of one Forge tab took the layout
+ * another Forge tab wrote last, so its right panel jumped to that tab's Preview (B9 hr2, during a build).
  */
 
 export type PanelTab =
@@ -112,9 +116,20 @@ const DEFAULTS: UiState = {
 
 const KEY = 'forge.ui';
 
+/** This tab's saved layout, else the last one any tab saved (a new tab), as JSON. */
+function saved(): string {
+    try {
+        const own = sessionStorage.getItem(KEY);
+        if (own) return own;
+    } catch {
+        // storage blocked: fall back to the shared copy
+    }
+    return localStorage.getItem(KEY) || '{}';
+}
+
 function load(): UiState {
     try {
-        const v = JSON.parse(localStorage.getItem(KEY) || '{}');
+        const v = JSON.parse(saved());
         // Layouts saved before file tabs had one generic File tab: it becomes that file's own tab.
         if (v.panelTab === 'file') {
             v.openFiles = v.openFile ? [v.openFile] : [];
@@ -140,7 +155,13 @@ const listeners = new Set<() => void>();
 export function setUi(patch: Partial<UiState>): void {
     state = { ...state, ...patch };
     const { theme, ...rest } = state;
-    localStorage.setItem(KEY, JSON.stringify(rest));
+    const json = JSON.stringify(rest);
+    try {
+        sessionStorage.setItem(KEY, json);
+    } catch {
+        // storage blocked: the shared copy still works
+    }
+    localStorage.setItem(KEY, json);
     localStorage.setItem('forge.theme', theme);
     if ('theme' in patch) applyTheme(theme);
     for (const l of listeners) l();
