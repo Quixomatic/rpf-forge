@@ -26,6 +26,9 @@ export interface ForgeDesktopBridge {
     getWindowFullscreenState?(): boolean;
     /** Subscribes to full-screen changes (macOS); returns the unsubscribe. */
     onWindowFullscreenStateChange?(listener: (fullscreen: boolean) => void): () => void;
+    /** The app's own updater (getUpdateState, checkForUpdate, downloadUpdate, installUpdate, onUpdateState): see
+     * lib/desktop-update.ts, which reads them through desktopUpdateBridge(). */
+    getUpdateState?(): Promise<unknown>;
 }
 
 /**

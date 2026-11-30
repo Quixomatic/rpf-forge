@@ -1,9 +1,24 @@
 import * as React from 'react';
 import { useMutation, useQuery } from '@tanstack/react-query';
-import { DownloadIcon, RefreshCwIcon } from 'lucide-react';
+import { CheckIcon, DownloadIcon, RefreshCwIcon, RotateCwIcon } from 'lucide-react';
 import { toast } from 'sonner';
 import { trpcClient, useTRPC } from '@/lib/trpc';
 import { cn } from '@/lib/utils';
+import {
+    canCheckForUpdate,
+    desktopUpdateBridge,
+    getDesktopUpdateActionError,
+    getDesktopUpdateButtonTooltip,
+    getDesktopUpdateDownloadedVersion,
+    getDesktopUpdateIdleTooltip,
+    getDesktopUpdateInstallConfirmationMessage,
+    installDesktopUpdate,
+    isDesktopUpdateButtonDisabled,
+    resolveDesktopUpdateButtonAction,
+    useDesktopUpdateState,
+    type DesktopUpdateBridge,
+    type DesktopUpdateState,
+} from '@/lib/desktop-update';
 import {
     continueCheckSpin,
     outcomeToast,
@@ -22,6 +37,10 @@ import { DialogClose, DialogContent, DialogRoot, Tip } from './ui/primitives';
  * asks, then updates like the reference app's quit-and-install: Forge stops, a helper installs and starts Forge again,
  * and the page (a turning ring meanwhile) reloads when it is back and says how it went. Failures come back as toasts
  * and in the tooltip ("… Click to retry.").
+ *
+ * In the desktop app the app updates itself instead (DesktopUpdateButton, the reference app's sidebar update pill): an
+ * offer downloads in the background on a click (a ring fills with the progress), a download installs on a click after
+ * a confirmation (the app stops its server, installs silently and starts again).
  */
 
 const RING_RADIUS = 14;
@@ -179,8 +198,15 @@ export async function startUpdate(
     }
 }
 
-/** The update button, with its update confirmation. Renders nothing until the updater's state loads. */
+/**
+ * The sidebar's update button: the desktop app's own updater when Forge runs in the app, else rpf's npm updater.
+ */
 export function UpdateButton() {
+    return desktopUpdateBridge() ? <DesktopUpdateButton /> : <NpmUpdateButton />;
+}
+
+/** The npm updater's button, with its update confirmation. Renders nothing until the updater's state loads. */
+function NpmUpdateButton() {
     const trpc = useTRPC();
     const upd = useQuery(trpc.about.update.queryOptions());
     const meta = useQuery(trpc.meta.queryOptions());
@@ -311,6 +337,299 @@ export function UpdateButton() {
                 onConfirm={() => {
                     setConfirming(false);
                     void startUpdate(() => install.mutateAsync());
+                }}
+            />
+        </>
+    );
+}
+
+/* ================================ Desktop app updates ================================ */
+
+const PROGRESS_RADIUS = 14;
+const PROGRESS_CIRCUMFERENCE = 2 * Math.PI * PROGRESS_RADIUS;
+
+/** The desktop button's icon. */
+type DesktopUpdateIcon = 'idle' | 'checking' | 'available' | 'downloading' | 'downloaded';
+
+/**
+ * The icon for a desktop update state (the reference app's DesktopUpdateStatusIcon): a download icon with a dot for an
+ * offer, a ring that fills while downloading, a restart icon with a check once downloaded.
+ * @param p.icon which icon
+ * @param p.percent the download's progress
+ * @param p.spinning the refresh icon is turning
+ * @param p.onTurn called at the end of each turn
+ */
+function DesktopUpdateGlyph(p: {
+    icon: DesktopUpdateIcon;
+    percent: number | null;
+    spinning: boolean;
+    onTurn: () => void;
+}) {
+    if (p.icon === 'available') return <UpdateGlyph icon="available" spinning={false} onTurn={p.onTurn} />;
+    if (p.icon === 'downloading') {
+        const pct = p.percent === null || !Number.isFinite(p.percent) ? 0 : Math.min(100, Math.max(0, p.percent));
+        return (
+            <span className="relative grid size-8 place-items-center">
+                <svg
+                    aria-hidden
+                    className="pointer-events-none absolute inset-0 size-full -rotate-90"
+                    viewBox="0 0 32 32"
+                >
+                    <circle
+                        cx="16"
+                        cy="16"
+                        r={PROGRESS_RADIUS}
+                        fill="none"
+                        className="stroke-current/22"
+                        strokeWidth="1.5"
+                    />
+                    <circle
+                        cx="16"
+                        cy="16"
+                        r={PROGRESS_RADIUS}
+                        fill="none"
+                        stroke="currentColor"
+                        strokeDasharray={PROGRESS_CIRCUMFERENCE}
+                        strokeDashoffset={PROGRESS_CIRCUMFERENCE * (1 - pct / 100)}
+                        strokeLinecap="round"
+                        strokeWidth="1.5"
+                        className="transition-[stroke-dashoffset] duration-300 ease-out motion-reduce:transition-none"
+                    />
+                </svg>
+                <DownloadIcon className="size-4" />
+            </span>
+        );
+    }
+    if (p.icon === 'downloaded')
+        return (
+            <span className="relative grid size-4 place-items-center">
+                <RotateCwIcon className="size-4" />
+                <span className="absolute -right-1 -bottom-1 grid size-2.5 place-items-center rounded-full bg-foreground text-background ring-2 ring-sidebar-control">
+                    <CheckIcon className="size-2" strokeWidth={3} />
+                </span>
+            </span>
+        );
+    return <UpdateGlyph icon={p.icon === 'checking' ? 'checking' : 'idle'} spinning={p.spinning} onTurn={p.onTurn} />;
+}
+
+/**
+ * The question before installing an app update (the app restarts).
+ * @param p.open shown
+ * @param p.state the update (its version names the question)
+ * @param p.onCancel closes it
+ * @param p.onConfirm installs
+ */
+export function DesktopUpdateConfirmDialog(p: {
+    open: boolean;
+    state: Pick<DesktopUpdateState, 'availableVersion' | 'downloadedVersion'> | null;
+    onCancel: () => void;
+    onConfirm: () => void;
+}) {
+    const version = p.state ? (p.state.downloadedVersion ?? p.state.availableVersion) : null;
+    return (
+        <DialogRoot open={p.open} onOpenChange={(o) => !o && p.onCancel()}>
+            <DialogContent
+                title={version ? `Install update ${version}?` : 'Install update?'}
+                description={getDesktopUpdateInstallConfirmationMessage(
+                    p.state ?? { availableVersion: null, downloadedVersion: null }
+                )}
+                footer={
+                    <>
+                        <DialogClose render={<Button variant="outline">Cancel</Button>} />
+                        <Button autoFocus onClick={p.onConfirm}>
+                            Restart and install
+                        </Button>
+                    </>
+                }
+            />
+        </DialogRoot>
+    );
+}
+
+/**
+ * Downloads the offered app update; a failure becomes a toast, a finished download a toast that offers the restart.
+ * @param bridge the app's updater bridge
+ * @param onDownloaded called when the download finished (the caller offers the restart)
+ * @returns whether it finished
+ */
+export async function downloadDesktopUpdate(
+    bridge: DesktopUpdateBridge,
+    onDownloaded?: (state: DesktopUpdateState) => void
+): Promise<boolean> {
+    try {
+        const result = await bridge.downloadUpdate();
+        if (!result) return false;
+        if (result.completed) onDownloaded?.(result.state);
+        const error = getDesktopUpdateActionError(result);
+        if (error) toast.error('Could not download update', { description: error });
+        return result.completed;
+    } catch (e) {
+        toast.error('Could not start update download', {
+            description: (e as Error)?.message || 'An unexpected error occurred.',
+        });
+        return false;
+    }
+}
+
+/**
+ * Installs the downloaded app update (the app quits and starts again; a failure comes back as a toast).
+ * @param bridge the app's updater bridge
+ * @param expectedVersion install only this downloaded version
+ */
+export async function installDesktopUpdateWithToast(
+    bridge: DesktopUpdateBridge,
+    expectedVersion?: string
+): Promise<void> {
+    try {
+        const result = await installDesktopUpdate(bridge, expectedVersion);
+        const error = result ? getDesktopUpdateActionError(result) : null;
+        if (error) toast.error('Could not install update', { description: error });
+    } catch (e) {
+        toast.error('Could not install update', { description: (e as Error)?.message || 'Install failed.' });
+    }
+}
+
+/**
+ * Checks for an app update now; a check that couldn't run says why.
+ * @param bridge the app's updater bridge
+ */
+export async function checkDesktopUpdate(bridge: DesktopUpdateBridge): Promise<void> {
+    try {
+        const result = await bridge.checkForUpdate();
+        if (result && !result.checked)
+            toast.error('Could not check for updates', {
+                description: result.state.message ?? 'Automatic updates are not available in this build.',
+            });
+    } catch (e) {
+        toast.error('Could not check for updates', { description: (e as Error)?.message || 'Update check failed.' });
+    }
+}
+
+/** The desktop app's update button (the reference app's SidebarUpdatePill, without its multi-machine updates). */
+function DesktopUpdateButton() {
+    const state = useDesktopUpdateState();
+    const reduced = useReducedMotion();
+    const [pending, setPending] = React.useState(false);
+    const [confirming, setConfirming] = React.useState(false);
+    const status = state?.status;
+
+    // As the npm button: the spin latches on with a check and lets go at the end of a turn.
+    const [latched, setLatched] = React.useState(() => !reduced && status === 'checking');
+    const [seen, setSeen] = React.useState({ status, reduced });
+    if (seen.status !== status || seen.reduced !== reduced) {
+        setSeen({ status, reduced });
+        if (reduced) setLatched(false);
+        else if (status === 'checking') setLatched(true);
+    }
+    const showChecking = status === 'checking' || (latched && !reduced);
+    const action = state ? resolveDesktopUpdateButtonAction(state) : 'none';
+    const isDownloading = status === 'downloading';
+    const details = action !== 'none' || isDownloading;
+    const icon: DesktopUpdateIcon = showChecking
+        ? 'checking'
+        : isDownloading
+          ? 'downloading'
+          : action === 'install'
+            ? 'downloaded'
+            : action === 'download'
+              ? 'available'
+              : 'idle';
+    const idle = !details && !showChecking ? getDesktopUpdateIdleTooltip(state) : null;
+    const title = details
+        ? state
+            ? getDesktopUpdateButtonTooltip(state)
+            : 'Update available'
+        : showChecking
+          ? 'Checking for updates…'
+          : (idle?.title ?? 'Check for updates');
+    const detail = idle?.detail ?? '';
+    const disabled = showChecking ? true : details ? isDesktopUpdateButtonDisabled(state) : !canCheckForUpdate(state);
+    const blocked = disabled || pending;
+    const filled = details && !showChecking;
+
+    /** Offers the restart once a download finished. */
+    const offerRestart = (s: DesktopUpdateState) => {
+        const version = getDesktopUpdateDownloadedVersion(s);
+        toast.success(version ? `Update ${version} downloaded` : 'Update downloaded', {
+            description: 'Restart Forge to install it.',
+            action: { label: 'Restart', onClick: () => setConfirming(true) },
+        });
+    };
+
+    const onClick = async () => {
+        const bridge = desktopUpdateBridge();
+        if (blocked || !bridge || !state) return;
+        if (action === 'install') {
+            setConfirming(true);
+            return;
+        }
+        setPending(true);
+        try {
+            if (action === 'download') await downloadDesktopUpdate(bridge, offerRestart);
+            else {
+                if (!reduced) setLatched(true);
+                await checkDesktopUpdate(bridge);
+            }
+        } finally {
+            setPending(false);
+        }
+    };
+
+    if (!state) return null;
+    const label = detail ? `${title}: ${detail}` : title;
+    return (
+        <>
+            <Tip
+                side="top"
+                label={
+                    detail ? (
+                        <div className="text-left">
+                            <div className="font-medium">{title}</div>
+                            <div className="text-muted-foreground">{detail}</div>
+                        </div>
+                    ) : (
+                        <span className="whitespace-pre-line">{title}</span>
+                    )
+                }
+            >
+                <button
+                    type="button"
+                    data-update-status={status}
+                    aria-label={label}
+                    aria-disabled={blocked || undefined}
+                    onClick={() => void onClick()}
+                    className={cn(
+                        'ml-auto inline-flex size-8 shrink-0 items-center justify-center rounded-full outline-hidden ring-ring transition-colors focus-visible:ring-2 focus-visible:ring-inset',
+                        blocked ? 'cursor-not-allowed' : 'cursor-pointer',
+                        filled
+                            ? cn('bg-sidebar-control text-sidebar-foreground', !blocked && 'hover:bg-sidebar-row-hover')
+                            : cn(
+                                  'text-sidebar-icon',
+                                  !blocked && 'hover:bg-sidebar-row-hover hover:text-sidebar-foreground'
+                              ),
+                        blocked && !filled && 'opacity-60'
+                    )}
+                >
+                    <DesktopUpdateGlyph
+                        icon={icon}
+                        percent={state.downloadPercent}
+                        spinning={showChecking && !reduced}
+                        onTurn={() => setLatched(status === 'checking' && !reduced)}
+                    />
+                </button>
+            </Tip>
+            <DesktopUpdateConfirmDialog
+                open={confirming}
+                state={state}
+                onCancel={() => setConfirming(false)}
+                onConfirm={() => {
+                    setConfirming(false);
+                    const bridge = desktopUpdateBridge();
+                    if (!bridge) return;
+                    setPending(true);
+                    void installDesktopUpdateWithToast(bridge, state.downloadedVersion ?? undefined).finally(() =>
+                        setPending(false)
+                    );
                 }}
             />
         </>

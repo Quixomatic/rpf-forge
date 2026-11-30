@@ -25,7 +25,24 @@ import { Input, Switch } from '@/components/ui/form';
 import { Badge, Kbd, MenuContent, MenuItem, MenuRoot, MenuTrigger, Tip } from '@/components/ui/primitives';
 import { Spinner } from '@/components/ui/activity';
 import { SettingsRow, SettingsSection } from './settings-providers';
-import { UpdateConfirmDialog, startUpdate } from '@/components/update-button';
+import {
+    DesktopUpdateConfirmDialog,
+    UpdateConfirmDialog,
+    checkDesktopUpdate,
+    downloadDesktopUpdate,
+    installDesktopUpdateWithToast,
+    startUpdate,
+} from '@/components/update-button';
+import {
+    canCheckForUpdate,
+    desktopUpdateBridge,
+    getDesktopUpdateButtonTooltip,
+    getDesktopUpdateDisabledReason,
+    isDesktopUpdateButtonDisabled,
+    resolveDesktopUpdateButtonAction,
+    useDesktopUpdateState,
+    type DesktopUpdateState,
+} from '@/lib/desktop-update';
 
 /**
  * The remaining Settings sections, each on the reference app's panel of the same name: Projects (pick a project,
@@ -681,6 +698,8 @@ export function AboutSettings() {
     // In the desktop app the version shown is the app's; the rpf it bundles is named in the description.
     const host = (meta.data as { host?: { kind: string; appVersion: string | null } } | undefined)?.host;
     const desktop = host?.kind === 'desktop';
+    // The desktop app updates itself (lib/desktop-update.ts); the server's npm updater is off there.
+    const appUpdates = desktop && !!desktopUpdateBridge();
     const rpfVersion = meta.data?.version || '';
     const version = (desktop && host?.appVersion) || rpfVersion;
     // The updater's state is pushed live (lib/live.ts), so the query is always current.
@@ -729,14 +748,16 @@ export function AboutSettings() {
                                     Desktop app{rpfVersion ? ` · bundled rpf ${rpfVersion}` : ''}.
                                 </span>
                             )}
-                            {description}
-                            {check.error && (
+                            {appUpdates ? <DesktopUpdateDescription /> : description}
+                            {!appUpdates && check.error && (
                                 <span className="block text-destructive-foreground">{check.error.message}</span>
                             )}
                         </>
                     }
                 >
-                    {
+                    {appUpdates ? (
+                        <DesktopUpdateAction />
+                    ) : (
                         <Button
                             size="sm"
                             variant="outline"
@@ -755,7 +776,7 @@ export function AboutSettings() {
                                 'Check for updates'
                             )}
                         </Button>
-                    }
+                    )}
                 </SettingsRow>
                 <SettingsRow
                     title="Welcome page"
@@ -774,7 +795,7 @@ export function AboutSettings() {
                         Open
                     </Button>
                 </SettingsRow>
-                {st && ['available', 'updating'].includes(st.status) && <UpdateRow st={st} />}
+                {!appUpdates && st && ['available', 'updating'].includes(st.status) && <UpdateRow st={st} />}
             </SettingsSection>
             <SettingsSection title="Legal">
                 <SettingsRow title="Open-source licenses" description="Notices for the libraries bundled in Forge.">
@@ -783,6 +804,132 @@ export function AboutSettings() {
                     </Button>
                 </SettingsRow>
             </SettingsSection>
+        </>
+    );
+}
+
+/**
+ * The desktop app update's line under Version (the reference app's About: "Update available." or why updates are
+ * off), with an install that didn't apply and the offered release's notes.
+ */
+function DesktopUpdateDescription() {
+    const state = useDesktopUpdateState();
+    if (!state) return <>Current version of the application.</>;
+    const action = resolveDesktopUpdateButtonAction(state);
+    const version = state.downloadedVersion ?? state.availableVersion;
+    const offered = action === 'download' || action === 'install';
+    return (
+        <>
+            {offered
+                ? version
+                    ? `Update ${version} available.`
+                    : 'Update available.'
+                : state.status === 'downloading'
+                  ? `Downloading update ${version ?? ''}${typeof state.downloadPercent === 'number' ? ` (${Math.floor(state.downloadPercent)}%)` : ''}.`
+                  : state.status === 'error' && state.message
+                    ? state.message
+                    : (getDesktopUpdateDisabledReason(state) ?? 'Current version of the application.')}
+            {state.notAppliedVersion && (
+                <span className="block text-destructive-foreground">
+                    Update {state.notAppliedVersion} did not apply. Click Install to retry.
+                </span>
+            )}
+            {state.errorContext && state.message && offered && (
+                <span className="block text-destructive-foreground">{state.message}</span>
+            )}
+            {offered && state.releaseNotes.length > 0 && <DesktopReleaseNotes state={state} />}
+        </>
+    );
+}
+
+/**
+ * The offered release's notes (a few items per release).
+ * @param p.state the update state
+ */
+function DesktopReleaseNotes({ state }: { state: DesktopUpdateState }) {
+    return (
+        <span className="mt-1 block space-y-1">
+            {state.releaseNotes.map((n) => (
+                <span key={n.version} className="block">
+                    <span className="font-medium text-foreground/80">{n.version}</span>
+                    {n.intro && <span className="block">{n.intro}</span>}
+                    {n.items.length > 0 && (
+                        <span className="block">
+                            {n.items.map((item) => (
+                                <span key={item} className="block before:mr-1 before:content-['•']">
+                                    {item}
+                                </span>
+                            ))}
+                        </span>
+                    )}
+                </span>
+            ))}
+        </span>
+    );
+}
+
+/** The desktop app update's button under Version: Check for Updates, Download, Install (the reference app's labels). */
+function DesktopUpdateAction() {
+    const state = useDesktopUpdateState();
+    const [pending, setPending] = React.useState(false);
+    const [confirming, setConfirming] = React.useState(false);
+    const action = state ? resolveDesktopUpdateButtonAction(state) : 'none';
+    const disabled = action === 'none' ? !canCheckForUpdate(state) : isDesktopUpdateButtonDisabled(state);
+    const label =
+        action === 'download'
+            ? 'Download'
+            : action === 'install'
+              ? 'Install'
+              : state?.status === 'checking'
+                ? 'Checking…'
+                : state?.status === 'downloading'
+                  ? 'Downloading…'
+                  : state?.status === 'up-to-date'
+                    ? 'Up to date'
+                    : 'Check for updates';
+    const onClick = async () => {
+        const bridge = desktopUpdateBridge();
+        if (!bridge || !state) return;
+        if (action === 'install') {
+            setConfirming(true);
+            return;
+        }
+        setPending(true);
+        try {
+            if (action === 'download') await downloadDesktopUpdate(bridge);
+            else await checkDesktopUpdate(bridge);
+        } finally {
+            setPending(false);
+        }
+    };
+    const button = (
+        <Button size="sm" variant="outline" disabled={disabled || pending} onClick={() => void onClick()}>
+            {state?.status === 'checking' || state?.status === 'downloading' ? (
+                <>
+                    <Spinner size="xs" /> {label}
+                </>
+            ) : (
+                label
+            )}
+        </Button>
+    );
+    return (
+        <>
+            {state && action !== 'none' ? <Tip label={getDesktopUpdateButtonTooltip(state)}>{button}</Tip> : button}
+            <DesktopUpdateConfirmDialog
+                open={confirming}
+                state={state}
+                onCancel={() => setConfirming(false)}
+                onConfirm={() => {
+                    setConfirming(false);
+                    const bridge = desktopUpdateBridge();
+                    if (!bridge || !state) return;
+                    setPending(true);
+                    void installDesktopUpdateWithToast(bridge, state.downloadedVersion ?? undefined).finally(() =>
+                        setPending(false)
+                    );
+                }}
+            />
         </>
     );
 }
