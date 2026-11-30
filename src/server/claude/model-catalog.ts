@@ -1,4 +1,4 @@
-import type { ModelInfo } from '../settings.ts';
+import type { ModelInfo } from '#src/server/settings.ts';
 
 /**
  * The Claude models a subscription connection offers (design §10a), with their reasoning ("effort") options, the way

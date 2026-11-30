@@ -10,8 +10,8 @@
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { startForge, type ForgeCore } from '../src/server/index.ts';
-import { applyOffsetEdits, lineEdits, mapOffset, merge3 } from '../src/client/lib/merge3.ts';
+import { startForge, type ForgeCore } from '#src/server/index.ts';
+import { applyOffsetEdits, lineEdits, mapOffset, merge3 } from '#src/client/lib/merge3.ts';
 
 let failed = 0;
 /** Prints one check. */
@@ -121,8 +121,8 @@ globalThis.fetch = ((input: any, init: any = {}) => {
     headers.set('cookie', `forge_run=${st.run}; forge_csrf=${st.csrf}`);
     return realFetch(url.startsWith('/') ? srv.url + url : url, { ...init, headers });
 }) as typeof fetch;
-const saves = await import('../src/client/lib/file-saves.ts');
-const { trpcClient } = await import('../src/client/lib/trpc.ts');
+const saves = await import('#src/client/lib/file-saves.ts');
+const { trpcClient } = await import('#src/client/lib/trpc.ts');
 
 /** Waits until the file has nothing pending and no write running (or 5 s). */
 async function settled(pid: string, path: string): Promise<void> {

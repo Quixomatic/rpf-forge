@@ -5,7 +5,7 @@
  *
  *   bun run test/sidebar.ts
  */
-import { chatStatus, type CardChat } from '../src/client/components/sidebar-card.tsx';
+import { chatStatus, type CardChat } from '#src/client/components/sidebar-card.tsx';
 
 let failed = 0;
 /** Prints one check. */

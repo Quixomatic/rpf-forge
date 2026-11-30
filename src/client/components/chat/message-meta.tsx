@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { CheckIcon, CopyIcon, PencilIcon } from 'lucide-react';
-import { Button } from '../ui/button';
-import { Tip } from '../ui/primitives';
+import { Button } from '#src/client/components/ui/button';
+import { Tip } from '#src/client/components/ui/primitives';
 import { cn, dayTime, longTime } from '@/lib/utils';
 
 /**

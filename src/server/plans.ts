@@ -25,8 +25,8 @@ import {
     type ParityStatus,
     type PlanProblem,
     type QueryCheck,
-} from '../../../forge-core/src/plans.ts';
-import { outOfPlanProblems } from '../../../forge-core/src/plans-components.ts';
+} from '@quixomatic/rpf-core/plans.ts';
+import { outOfPlanProblems } from '@quixomatic/rpf-core/plans-components.ts';
 
 /**
  * Plans in Forge (.plans/forge-portal-builder.md §6): a `.plans/*.md` file carrying `<!-- forge-plan -->` is a plan.

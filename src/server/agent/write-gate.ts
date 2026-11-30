@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import type { ForgeContext } from '../context.ts';
+import type { ForgeContext } from '#src/server/context.ts';
 
 /**
  * "Browser writes" (decision 7, design §11): the agent's browser is read-only, so rpf refuses its instance writes.

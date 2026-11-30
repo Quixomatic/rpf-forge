@@ -2,9 +2,9 @@ import { DownloadIcon } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { FileTypeIcon } from '@/lib/file-icons';
 import { attachmentUrl, partAttachmentId } from '@/lib/attachments';
-import { isSupportedImage } from '../../../shared/attachments';
+import { isSupportedImage } from '#src/shared/attachments';
 import { SaveToReferences } from './attachment-strip';
-import { Tip } from '../ui/primitives';
+import { Tip } from '#src/client/components/ui/primitives';
 
 /**
  * A sent message's attachments (T3's TimelineUserMessageRow media and file cards): images above the bubble (one image

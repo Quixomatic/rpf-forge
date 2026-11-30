@@ -17,7 +17,7 @@ import {
     resolveDesktopUpdateButtonAction,
     type DesktopUpdateActionResult,
     type DesktopUpdateState,
-} from '../src/client/lib/desktop-update.ts';
+} from '#src/client/lib/desktop-update.ts';
 
 let failures = 0;
 /**

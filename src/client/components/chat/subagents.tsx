@@ -5,9 +5,9 @@ import { ArrowUpLeftIcon, BotIcon, ChevronDownIcon, ChevronRightIcon, ShieldIcon
 import { useTRPC } from '@/lib/trpc';
 import { openSubagentTab } from '@/lib/ui-state';
 import { cn } from '@/lib/utils';
-import { Button } from '../ui/button';
-import { Tip } from '../ui/primitives';
-import { ProviderIcon } from '../provider-icons';
+import { Button } from '#src/client/components/ui/button';
+import { Tip } from '#src/client/components/ui/primitives';
+import { ProviderIcon } from '#src/client/components/provider-icons';
 import { ChatContext, toolName, type ToolPart } from './work-rows';
 
 /**

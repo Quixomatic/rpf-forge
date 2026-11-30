@@ -10,11 +10,11 @@
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { startForge, type ForgeCore } from '../src/server/index.ts';
-import { projectReferences } from '../src/server/attachments.ts';
-import { annotationFileParts, withPendingAnnotations } from '../src/client/lib/preview-annotations.ts';
-import { normalizeAnnotation, splitAnnotations } from '../../forge-core/src/annotations/annotation.ts';
-import { addFiles } from '../../forge-core/src/refs/refs.ts';
+import { startForge, type ForgeCore } from '#src/server/index.ts';
+import { projectReferences } from '#src/server/attachments.ts';
+import { annotationFileParts, withPendingAnnotations } from '#src/client/lib/preview-annotations.ts';
+import { normalizeAnnotation, splitAnnotations } from '@quixomatic/rpf-core/annotations/annotation.ts';
+import { addFiles } from '@quixomatic/rpf-core/refs/refs.ts';
 
 process.env.FORGE_MOCK_DELAY_MS = '0';
 let failed = 0;

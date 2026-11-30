@@ -15,12 +15,12 @@ import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, 
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { generateText, isStepCount } from 'ai';
-import { startForge } from '../src/server/index.ts';
-import { modelRequest } from '../src/server/agent/run.ts';
-import { languageModel } from '../src/server/agent/providers.ts';
-import { projectDir } from '../src/server/paths.ts';
-import type { ForgeUIMessage } from '../src/server/store.ts';
-import type { Connection } from '../src/server/settings.ts';
+import { startForge } from '#src/server/index.ts';
+import { modelRequest } from '#src/server/agent/run.ts';
+import { languageModel } from '#src/server/agent/providers.ts';
+import { projectDir } from '#src/server/paths.ts';
+import type { ForgeUIMessage } from '#src/server/store.ts';
+import type { Connection } from '#src/server/settings.ts';
 
 const arg = (name: string, fallback = '') => {
     const i = process.argv.indexOf(`--${name}`);
@@ -60,7 +60,7 @@ Object.assign(process.env, {
     RP_PASSWORD: 'probe',
 });
 // rpf's own core (guide, workspace facts, the MCP command), untyped: rpforge is typechecked with its own settings.
-const forgeModule = '../../rpforge/src/commands/forge.ts';
+const forgeModule = '@quixomatic/rpf/src/commands/forge.ts';
 const { makeForgeCore } = (await import(forgeModule)) as { makeForgeCore: () => any };
 const core = makeForgeCore();
 // No profiles in the temporary home: the env-mode instance stands in, and the browser is never launched.

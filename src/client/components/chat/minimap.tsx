@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { ChevronDownIcon, ChevronUpIcon } from 'lucide-react';
-import { Button } from '../ui/button';
-import { Tip } from '../ui/primitives';
+import { Button } from '#src/client/components/ui/button';
+import { Tip } from '#src/client/components/ui/primitives';
 import { cn } from '@/lib/utils';
 import {
     MINIMAP_MIN_ITEMS,

@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { MessageCircleIcon, Trash2Icon } from 'lucide-react';
-import { Button } from '../ui/button';
-import { Textarea } from '../ui/form';
+import { Button } from '#src/client/components/ui/button';
+import { Textarea } from '#src/client/components/ui/form';
 
 /**
  * A line comment under the lines it's about (the reference app's diff comment annotation). A draft is a textarea with

@@ -20,7 +20,7 @@ import { codedMessage, userFolder } from './create.ts';
 import { runRpfJson } from './rpf-cli.ts';
 import { settleOpenToolCalls, userParts } from './agent/run.ts';
 import { steerClaudeTurn } from './claude/turn.ts';
-import { MAX_INPUT_CHARS } from '../shared/attachments.ts';
+import { MAX_INPUT_CHARS } from '#src/shared/attachments.ts';
 import { answerChildApproval, childApprovals, stopSubagent } from './subagents.ts';
 import { listSkills } from './skills.ts';
 import { PlanError, approvePlan, buildPhase, nextPhase, viewPlan } from './plans.ts';
@@ -32,14 +32,14 @@ import {
     mainImage,
     removeRef,
     updateRef,
-} from '../../../forge-core/src/refs/refs.ts';
+} from '@quixomatic/rpf-core/refs/refs.ts';
 // Stateless forge-core modules (file work only), so a second copy in the server bundle is harmless (see plans.ts).
-import { listEvidence, readEvidence } from '../../../forge-core/src/compare/evidence.ts';
-import { checkPlanItem } from '../../../forge-core/src/plans-parity.ts';
-import { ParityError } from '../../../forge-core/src/plans.ts';
-import { importPortal } from '../../../forge-core/src/workspace/layout.ts';
+import { listEvidence, readEvidence } from '@quixomatic/rpf-core/compare/evidence.ts';
+import { checkPlanItem } from '@quixomatic/rpf-core/plans-parity.ts';
+import { ParityError } from '@quixomatic/rpf-core/plans.ts';
+import { importPortal } from '@quixomatic/rpf-core/workspace/layout.ts';
 import { readAttachment, saveAttachment } from './attachments.ts';
-import { listAnnotations, saveAnnotation } from '../../../forge-core/src/annotations/store.ts';
+import { listAnnotations, saveAnnotation } from '@quixomatic/rpf-core/annotations/store.ts';
 import { describeReferenceImage, visionHelper } from './describe.ts';
 
 /** A Claude turn's approval or question whose waiting turn is gone (it ended, or Forge restarted). */

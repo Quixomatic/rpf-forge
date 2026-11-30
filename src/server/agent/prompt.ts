@@ -1,9 +1,9 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import type { WorkspaceFacts } from '../core.ts';
+import type { WorkspaceFacts } from '#src/server/core.ts';
 import type { DeferredTool } from './context.ts';
-import { PLAN_FORMAT } from '../../../../forge-core/src/plans.ts';
-import { OWNERSHIP_RULES } from '../../../../forge-core/src/ownership.ts';
+import { PLAN_FORMAT } from '@quixomatic/rpf-core/plans.ts';
+import { OWNERSHIP_RULES } from '@quixomatic/rpf-core/ownership.ts';
 
 /**
  * The system prompt, in a stable layer order so provider prompt caches keep hitting (design §4): (1) Forge's agent

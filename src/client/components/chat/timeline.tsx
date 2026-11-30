@@ -1,7 +1,7 @@
 import * as React from 'react';
 import type { UIMessage } from 'ai';
 import { ArrowRightIcon, ChevronDownIcon, ChevronRightIcon, Minimize2Icon, RotateCcwIcon } from 'lucide-react';
-import { ActivityShimmerOverlay } from '../ui/activity';
+import { ActivityShimmerOverlay } from '#src/client/components/ui/activity';
 import { cn, clock, duration } from '@/lib/utils';
 import { useParams } from '@tanstack/react-router';
 import { Markdown } from './markdown';
@@ -32,7 +32,7 @@ import {
 import { PlanRevisedRow, ProposedPlanCard } from './plan-card';
 import { MessageAttachments, messageAttachments } from './message-attachments';
 import { SubagentResultsRow, SubagentRows, isSubagentPart } from './subagents';
-import { splitSteers } from '../../../shared/steers';
+import { splitSteers } from '#src/shared/steers';
 
 /**
  * The chat timeline (design §3.4): centered at 46rem; user messages in a tinted bubble on the right; assistant text

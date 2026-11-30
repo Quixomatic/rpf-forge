@@ -1,10 +1,10 @@
 import { useSyncExternalStore } from 'react';
-import type { AttachmentMeta } from '../../shared/attachments';
+import type { AttachmentMeta } from '#src/shared/attachments';
 import {
     withAnnotations,
     type Annotation,
     type AnnotationShotNote,
-} from '../../../../forge-core/src/annotations/annotation.ts';
+} from '@quixomatic/rpf-core/annotations/annotation.ts';
 
 /**
  * Preview annotations waiting in the composer for the next message (T3's composer draft `previewAnnotations`, the

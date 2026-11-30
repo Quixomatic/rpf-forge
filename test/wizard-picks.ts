@@ -5,8 +5,8 @@
  *
  *   bun run test/wizard-picks.ts
  */
-import { countLabel, pickApp, pickSet, templateOptions } from '../src/client/lib/wizard-picks.ts';
-import { runsServerCode } from '../src/client/lib/server-code.ts';
+import { countLabel, pickApp, pickSet, templateOptions } from '#src/client/lib/wizard-picks.ts';
+import { runsServerCode } from '#src/client/lib/server-code.ts';
 
 let failed = 0;
 /** Prints one check. */

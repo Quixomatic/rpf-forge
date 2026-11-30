@@ -5,7 +5,7 @@
  *
  * The prompt stays plain text all the way to the agent, so a chip is only a view of its source text.
  */
-import { skillMentionPattern } from '../../shared/skill-mentions';
+import { skillMentionPattern } from '#src/shared/skill-mentions';
 
 export type TriggerKind = 'path' | 'skill' | 'slash-command';
 

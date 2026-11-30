@@ -11,9 +11,9 @@
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { startForge, type ForgeCore } from '../src/server/index.ts';
-import { classifyMcpTool, mcpNeedsApproval } from '../src/server/agent/mcp.ts';
-import { keepScreenshot } from '../../forge-core/src/compare/evidence.ts';
+import { startForge, type ForgeCore } from '#src/server/index.ts';
+import { classifyMcpTool, mcpNeedsApproval } from '#src/server/agent/mcp.ts';
+import { keepScreenshot } from '@quixomatic/rpf-core/compare/evidence.ts';
 
 process.env.FORGE_MOCK_DELAY_MS = '0';
 let failed = 0;

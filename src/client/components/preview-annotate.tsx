@@ -10,7 +10,7 @@ import {
     canSendAnnotations,
     type PendingAnnotation,
 } from '@/lib/preview-annotations';
-import { annotationLabel, normalizeAnnotation } from '../../../../forge-core/src/annotations/annotation.ts';
+import { annotationLabel, normalizeAnnotation } from '@quixomatic/rpf-core/annotations/annotation.ts';
 import { Tip } from './ui/primitives';
 
 /**

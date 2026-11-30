@@ -2,8 +2,8 @@ import { spawn, type ChildProcess } from 'node:child_process';
 import { EventEmitter } from 'node:events';
 import { existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
-import type { ForgeContext } from '../context.ts';
-import { killTree, stopProcess } from '../shutdown.ts';
+import type { ForgeContext } from '#src/server/context.ts';
+import { killTree, stopProcess } from '#src/server/shutdown.ts';
 
 /**
  * The agent's browser per project (decision 8): the machine's Chrome / Edge, headless by default, with the profile

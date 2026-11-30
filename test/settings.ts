@@ -8,10 +8,10 @@
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { startForge, type ForgeCore } from '../src/server/index.ts';
-import type { ProfilesApi, PublicProfile } from '../src/server/core.ts';
-import { prettyModelName } from '../src/server/connections.ts';
-import { parseNotices } from '../src/server/notices.ts';
+import { startForge, type ForgeCore } from '#src/server/index.ts';
+import type { ProfilesApi, PublicProfile } from '#src/server/core.ts';
+import { prettyModelName } from '#src/server/connections.ts';
+import { parseNotices } from '#src/server/notices.ts';
 
 let failed = 0;
 const ok = (name: string, cond: boolean, extra = '') => {

@@ -3,9 +3,9 @@ import { createPortal } from 'react-dom';
 import { FileTypeIcon } from '@/lib/file-icons';
 import { LibraryBigIcon, MessageCircleIcon } from 'lucide-react';
 import { basename, splitReviewComments, splitSegments, type PromptPart, type Segment } from '@/lib/composer-triggers';
-import { splitAnnotations, type AnnotatedPart } from '../../../../../forge-core/src/annotations/annotation.ts';
-import { SentAnnotationChip } from '../preview-annotate';
-import { Tip } from '../ui/primitives';
+import { splitAnnotations, type AnnotatedPart } from '@quixomatic/rpf-core/annotations/annotation.ts';
+import { SentAnnotationChip } from '#src/client/components/preview-annotate';
+import { Tip } from '#src/client/components/ui/primitives';
 
 /**
  * The composer's prompt field (the reference app's rich prompt editor, reduced to what Forge needs): plain text with

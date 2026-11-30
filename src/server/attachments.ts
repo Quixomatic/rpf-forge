@@ -10,10 +10,10 @@ import {
     attachmentLine,
     isSupportedImage,
     type AttachmentMeta,
-} from '../shared/attachments.ts';
+} from '#src/shared/attachments.ts';
 import type { ForgeUIMessage } from './store.ts';
-import { getRef, licenseNote, listRefs, type RefEntry } from '../../../forge-core/src/refs/refs.ts';
-import { joinContextEnvelope, splitContextEnvelope } from '../../../forge-core/src/annotations/annotation.ts';
+import { getRef, licenseNote, listRefs, type RefEntry } from '@quixomatic/rpf-core/refs/refs.ts';
+import { joinContextEnvelope, splitContextEnvelope } from '@quixomatic/rpf-core/annotations/annotation.ts';
 
 /**
  * The chat attachment store (T3's attachmentStore.ts in rpf's home): `~/.rpforge/projects/<id>/attachments/` holds

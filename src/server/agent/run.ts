@@ -1,14 +1,14 @@
 import { convertToModelMessages, isStepCount, streamText, tool, type ModelMessage, type ToolSet } from 'ai';
 import { z } from 'zod';
-import type { ForgeContext } from '../context.ts';
-import { scrubSecrets, type Connection, type ModelSelection } from '../settings.ts';
+import type { ForgeContext } from '#src/server/context.ts';
+import { scrubSecrets, type Connection, type ModelSelection } from '#src/server/settings.ts';
 import {
     titleFrom,
     type ChatContextState,
     type ChatRecord,
     type ForgeMessageMeta,
     type ForgeUIMessage,
-} from '../store.ts';
+} from '#src/server/store.ts';
 import { fileTools } from './file-tools.ts';
 import { askTool } from './ask.ts';
 import { shellApproval, shellTool } from './shell.ts';
@@ -16,8 +16,8 @@ import { classifyCommand } from './commands.ts';
 import { systemPrompt } from './prompt.ts';
 import { effectiveModel, languageModel, modelInfo, needsKey } from './providers.ts';
 import { existsSync, readFileSync } from 'node:fs';
-import { sha } from '../ledger.ts';
-import { costOf, priceFor, recordUsage, type Tokens } from '../usage.ts';
+import { sha } from '#src/server/ledger.ts';
+import { costOf, priceFor, recordUsage, type Tokens } from '#src/server/usage.ts';
 import { resolveInRoot } from './sandbox.ts';
 import {
     applyCleared,
@@ -36,20 +36,20 @@ import {
     visibleFrom,
 } from './context.ts';
 import { compactChat, contextWindow, needsCompaction } from './compact.ts';
-import { runClaudeTurn } from '../claude/turn.ts';
-import { reissueExpiredApprovals } from '../approvals.ts';
-import { expandSkillsInline, listSkills } from '../skills.ts';
+import { runClaudeTurn } from '#src/server/claude/turn.ts';
+import { reissueExpiredApprovals } from '#src/server/approvals.ts';
+import { expandSkillsInline, listSkills } from '#src/server/skills.ts';
 import { proposePlanTool, todoTool, withPlanChecks } from './plan-tools.ts';
-import { attachmentsDir, readAttachment, shapeUserMessages } from '../attachments.ts';
-import { splitSteers } from '../../shared/steers.ts';
+import { attachmentsDir, readAttachment, shapeUserMessages } from '#src/server/attachments.ts';
+import { splitSteers } from '#src/shared/steers.ts';
 import {
     ATTACHMENT_SCHEME,
     attachmentIdOf,
     attachmentLimitError,
     type AttachmentMeta,
-} from '../../shared/attachments.ts';
-import { PLAN_CAPTURED, PLAN_MODE_INSTRUCTIONS, checkPlanText, notePlanWrite, saveCapturedPlan } from '../plans.ts';
-import { childWriteGuard, delegateTools, subagentLayer, subagentOf } from '../subagents.ts';
+} from '#src/shared/attachments.ts';
+import { PLAN_CAPTURED, PLAN_MODE_INSTRUCTIONS, checkPlanText, notePlanWrite, saveCapturedPlan } from '#src/server/plans.ts';
+import { childWriteGuard, delegateTools, subagentLayer, subagentOf } from '#src/server/subagents.ts';
 
 /**
  * One agent run (design §4): the chat's history from disk plus the new message, `streamText` with the project's

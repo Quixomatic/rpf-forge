@@ -7,11 +7,11 @@
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { startForge, type ForgeCore } from '../src/server/index.ts';
-import { fileTools, globToRegExp, lineStat } from '../src/server/agent/file-tools.ts';
-import { resolveInRoot } from '../src/server/agent/sandbox.ts';
-import { scrubSecrets } from '../src/server/settings.ts';
-import { WriteGate } from '../src/server/agent/write-gate.ts';
+import { startForge, type ForgeCore } from '#src/server/index.ts';
+import { fileTools, globToRegExp, lineStat } from '#src/server/agent/file-tools.ts';
+import { resolveInRoot } from '#src/server/agent/sandbox.ts';
+import { scrubSecrets } from '#src/server/settings.ts';
+import { WriteGate } from '#src/server/agent/write-gate.ts';
 import { WebSocket as WsClient } from 'ws';
 import { createRequire } from 'node:module';
 const require = createRequire(import.meta.url);

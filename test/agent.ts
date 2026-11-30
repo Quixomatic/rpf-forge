@@ -8,9 +8,9 @@
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { startForge, type ForgeCore } from '../src/server/index.ts';
+import { startForge, type ForgeCore } from '#src/server/index.ts';
 // forge-core is typechecked with its own settings: load the browser finder untyped.
-const agentModule = '../../forge-core/src/dev/agent.ts';
+const agentModule = '@quixomatic/rpf-core/dev/agent.ts';
 const { findBrowser } = (await import(agentModule)) as { findBrowser: () => string };
 
 process.env.FORGE_MOCK_DELAY_MS = '0';

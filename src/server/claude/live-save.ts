@@ -1,4 +1,4 @@
-import type { ForgeUIMessage } from '../store.ts';
+import type { ForgeUIMessage } from '#src/server/store.ts';
 
 /**
  * Saves of a Claude turn between its steps (B9 Run A: a stuck tool call was invisible). The AI SDK hands the

@@ -48,9 +48,9 @@ import { useMutation, useQuery } from '@tanstack/react-query';
 import { useTRPC, type PlanRow } from '@/lib/trpc';
 import { approvalDetail } from '@/lib/approval-detail';
 import { pushPlanWrites, type PushPlanWrites } from '@/lib/push-plan';
-import { MenuContent, MenuItem, MenuRoot, MenuTrigger } from '../ui/primitives';
+import { MenuContent, MenuItem, MenuRoot, MenuTrigger } from '#src/client/components/ui/primitives';
 
-const DiffView = React.lazy(() => import('../diff-view'));
+const DiffView = React.lazy(() => import('#src/client/components/diff-view'));
 
 /**
  * Work rows (design §3.5): one line per tool call (icon, label, trailing timestamp, a chevron when expandable), no

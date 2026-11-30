@@ -3,7 +3,7 @@ import { useMutation, useQuery } from '@tanstack/react-query';
 import { GlobeIcon, ShieldIcon } from 'lucide-react';
 import { useTRPC } from '@/lib/trpc';
 import { duration } from '@/lib/utils';
-import { Button } from '../ui/button';
+import { Button } from '#src/client/components/ui/button';
 
 /**
  * Writes the agent's browser tried to make while this chat has Browser writes on (design §11): each is parked by the

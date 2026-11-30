@@ -1,7 +1,7 @@
 import { createTRPCClient, httpBatchLink, httpSubscriptionLink, splitLink } from '@trpc/client';
 import { createTRPCContext } from '@trpc/tanstack-react-query';
 import type { inferRouterOutputs } from '@trpc/server';
-import type { ForgeRouter } from '../../server/trpc.ts';
+import type { ForgeRouter } from '#src/server/trpc.ts';
 import { csrfToken } from './utils';
 
 /**

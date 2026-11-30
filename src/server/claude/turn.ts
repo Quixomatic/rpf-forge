@@ -2,14 +2,14 @@ import { randomUUID } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import { createUIMessageStream, createUIMessageStreamResponse, type UIMessageStreamWriter } from 'ai';
 import type { HookCallback, SDKMessage, SDKResultMessage } from '@anthropic-ai/claude-agent-sdk';
-import type { ForgeContext } from '../context.ts';
-import type { Connection, ModelSelection } from '../settings.ts';
-import type { ChatRecord, ForgeMessageMeta, ForgeUIMessage, ProjectEntry } from '../store.ts';
-import { lineStat } from '../agent/file-tools.ts';
-import { resolveInRoot } from '../agent/sandbox.ts';
-import { attachmentsDir, claudeAttachmentContent } from '../attachments.ts';
-import { systemPrompt } from '../agent/prompt.ts';
-import { recordUsage } from '../usage.ts';
+import type { ForgeContext } from '#src/server/context.ts';
+import type { Connection, ModelSelection } from '#src/server/settings.ts';
+import type { ChatRecord, ForgeMessageMeta, ForgeUIMessage, ProjectEntry } from '#src/server/store.ts';
+import { lineStat } from '#src/server/agent/file-tools.ts';
+import { resolveInRoot } from '#src/server/agent/sandbox.ts';
+import { attachmentsDir, claudeAttachmentContent } from '#src/server/attachments.ts';
+import { systemPrompt } from '#src/server/agent/prompt.ts';
+import { recordUsage } from '#src/server/usage.ts';
 import {
     CLAUDE_TOOLS,
     DISALLOWED_TOOLS,
@@ -31,17 +31,17 @@ import {
     startSubagent,
     subagentLayer,
     updateSubagent,
-} from '../subagents.ts';
-import { OWNERSHIP_RULES } from '../../../../forge-core/src/ownership.ts';
-import type { SubagentStatus } from '../store.ts';
-import { PLAN_CAPTURED, checkPlanText, notePlanWrite, saveCapturedPlan } from '../plans.ts';
-import { problemsText } from '../../../../forge-core/src/plans.ts';
-import { LOCAL_CREATE_TOOLS, recordCreated, rpfEnv } from '../agent/mcp.ts';
+} from '#src/server/subagents.ts';
+import { OWNERSHIP_RULES } from '@quixomatic/rpf-core/ownership.ts';
+import type { SubagentStatus } from '#src/server/store.ts';
+import { PLAN_CAPTURED, checkPlanText, notePlanWrite, saveCapturedPlan } from '#src/server/plans.ts';
+import { problemsText } from '@quixomatic/rpf-core/plans.ts';
+import { LOCAL_CREATE_TOOLS, recordCreated, rpfEnv } from '#src/server/agent/mcp.ts';
 import { compileEffort } from './model-catalog.ts';
 import { LiveSave, stampStarted } from './live-save.ts';
-import { expandSkillsForClaude, listSkills } from '../skills.ts';
+import { expandSkillsForClaude, listSkills } from '#src/server/skills.ts';
 import type { ChatSession } from './provider.ts';
-import { STEER_PART, type SteerData } from '../../shared/steers.ts';
+import { STEER_PART, type SteerData } from '#src/shared/steers.ts';
 import {
     addTokens,
     contextTokens,

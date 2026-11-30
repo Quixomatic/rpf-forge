@@ -1,7 +1,7 @@
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { skillMentionPattern } from '../shared/skill-mentions.ts';
+import { skillMentionPattern } from '#src/shared/skill-mentions.ts';
 
 /**
  * Skills the composer's `$` menu offers, and how a `$name` mention reaches the agent (the reference app's inline

@@ -5,7 +5,7 @@
  *
  *   bun run test/live-save.ts
  */
-import { LIVE_SAVE_MS, LiveSave, applyChunks, stampStarted } from '../src/server/claude/live-save.ts';
+import { LIVE_SAVE_MS, LiveSave, applyChunks, stampStarted } from '#src/server/claude/live-save.ts';
 
 let failed = 0;
 const ok = (name: string, cond: boolean, extra: unknown = '') => {

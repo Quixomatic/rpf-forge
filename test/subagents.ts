@@ -14,19 +14,19 @@
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { startForge, type ForgeCore } from '../src/server/index.ts';
-import { childMcpRefusal, makeGate, ownsFromPrompt, type GateChild } from '../src/server/claude/gate.ts';
-import { fileTools } from '../src/server/agent/file-tools.ts';
-import { childWriteGuard, subagentCapabilities } from '../src/server/subagents.ts';
-import { bubbleWait } from '../src/server/store.ts';
+import { startForge, type ForgeCore } from '#src/server/index.ts';
+import { childMcpRefusal, makeGate, ownsFromPrompt, type GateChild } from '#src/server/claude/gate.ts';
+import { fileTools } from '#src/server/agent/file-tools.ts';
+import { childWriteGuard, subagentCapabilities } from '#src/server/subagents.ts';
+import { bubbleWait } from '#src/server/store.ts';
 import {
     isParentOnly,
     ownershipRefusal,
     ownsOverlap,
     ownsProblem,
     normalizeOwns,
-} from '../../forge-core/src/ownership.ts';
-import { checkPlan, parsePlan } from '../../forge-core/src/plans.ts';
+} from '@quixomatic/rpf-core/ownership.ts';
+import { checkPlan, parsePlan } from '@quixomatic/rpf-core/plans.ts';
 
 process.env.FORGE_CLAUDE_REPLAY_DELAY_MS = '0';
 process.env.FORGE_MOCK_DELAY_MS = '0';

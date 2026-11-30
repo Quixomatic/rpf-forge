@@ -1,4 +1,4 @@
-import type { UpdateOutcome, UpdaterState } from '../../server/core.ts';
+import type { UpdateOutcome, UpdaterState } from '#src/server/core.ts';
 
 /**
  * What the sidebar's update button shows for an updater state (after the reference app's desktop update button):

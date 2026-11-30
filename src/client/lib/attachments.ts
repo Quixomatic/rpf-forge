@@ -9,7 +9,7 @@ import {
     attachmentLimitError,
     isSupportedImage,
     type AttachmentMeta,
-} from '../../shared/attachments';
+} from '#src/shared/attachments';
 
 /**
  * The composer's attachments (T3's useComposerAttachmentIntake, reduced to what Forge needs): files are checked

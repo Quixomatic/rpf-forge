@@ -1,8 +1,8 @@
 import { tool, type ModelMessage, type ToolSet } from 'ai';
 import { z } from 'zod';
-import type { Ledger } from '../ledger.ts';
-import type { ChatRecord, ForgeUIMessage } from '../store.ts';
-import type { Connection, ModelInfo } from '../settings.ts';
+import type { Ledger } from '#src/server/ledger.ts';
+import type { ChatRecord, ForgeUIMessage } from '#src/server/store.ts';
+import type { Connection, ModelInfo } from '#src/server/settings.ts';
 
 /**
  * Context management, our thin layer (design §4.1): tool outputs over ~4k tokens go to the model as head + tail + a

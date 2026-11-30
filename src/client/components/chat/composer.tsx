@@ -30,7 +30,7 @@ import { PromptEditor, referenceTitles, rememberFolder, type PromptEditorHandle 
 import { AttachmentStrip } from './attachment-strip';
 import { useComposerAttachments, type AttachmentFilePart } from '@/lib/attachments';
 import { dispatchMode, modKey, type FollowUpBehavior } from '@/lib/follow-ups';
-import { MAX_INPUT_CHARS, foldsPaste, nextPastedTextName } from '../../../shared/attachments';
+import { MAX_INPUT_CHARS, foldsPaste, nextPastedTextName } from '#src/shared/attachments';
 import {
     ComposerMenu,
     optionId,
@@ -56,10 +56,10 @@ import {
     useAnnotations,
     withPendingAnnotations,
 } from '@/lib/preview-annotations';
-import { AnnotationChip } from '../preview-annotate';
-import { Button } from '../ui/button';
-import { ProviderIcon } from '../provider-icons';
-import { MenuContent, MenuItem, MenuLabel, MenuRoot, MenuSeparator, MenuTrigger, Tip } from '../ui/primitives';
+import { AnnotationChip } from '#src/client/components/preview-annotate';
+import { Button } from '#src/client/components/ui/button';
+import { ProviderIcon } from '#src/client/components/provider-icons';
+import { MenuContent, MenuItem, MenuLabel, MenuRoot, MenuSeparator, MenuTrigger, Tip } from '#src/client/components/ui/primitives';
 
 /**
  * The composer (design §3.4): the input, then a footer with attachments, the model picker, the Safety chip, the

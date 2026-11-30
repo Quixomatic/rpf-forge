@@ -13,7 +13,7 @@ import { tmpdir } from 'node:os';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { join } from 'node:path';
-import { startForge, type ForgeCore } from '../src/server/index.ts';
+import { startForge, type ForgeCore } from '#src/server/index.ts';
 import {
     appFields,
     normalizePlan,
@@ -22,8 +22,8 @@ import {
     normalizeThemes,
     normalizeUpdateSets,
     REACT_PORTAL_SCOPE,
-} from '../src/server/create-shapes.ts';
-import { mockCreateEngine } from '../src/server/mock-create.ts';
+} from '#src/server/create-shapes.ts';
+import { mockCreateEngine } from '#src/server/mock-create.ts';
 
 let failed = 0;
 const ok = (name: string, cond: boolean, extra: unknown = '') => {
@@ -292,7 +292,7 @@ Object.assign(process.env, {
     RP_PASSWORD: 'pw',
 });
 // rpforge is typechecked by its own package; load the engine untyped, as `rpf forge` injects it.
-const ENGINE = '../../rpforge/src/commands/forge-create.ts';
+const ENGINE = '@quixomatic/rpf/src/commands/forge-create.ts';
 const { makeCreate }: any = await import(ENGINE);
 
 /** A server with one engine injected; returns a tRPC caller and its close. */

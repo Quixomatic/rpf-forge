@@ -8,10 +8,10 @@
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { startForge, type ForgeCore, type ForgeHost } from '../src/server/index.ts';
-import { FORGE_FORMAT, FORMAT_TOO_NEW, writeJson } from '../src/server/paths.ts';
-import { SettingsStore } from '../src/server/settings.ts';
-import { Store } from '../src/server/store.ts';
+import { startForge, type ForgeCore, type ForgeHost } from '#src/server/index.ts';
+import { FORGE_FORMAT, FORMAT_TOO_NEW, writeJson } from '#src/server/paths.ts';
+import { SettingsStore } from '#src/server/settings.ts';
+import { Store } from '#src/server/store.ts';
 
 let failed = 0;
 const ok = (name: string, cond: boolean, extra = '') => {

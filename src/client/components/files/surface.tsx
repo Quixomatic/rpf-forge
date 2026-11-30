@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { Menu as M } from '@base-ui/react/menu';
-import { Spinner } from '../ui/activity';
-import { Tip } from '../ui/primitives';
+import { Spinner } from '#src/client/components/ui/activity';
+import { Tip } from '#src/client/components/ui/primitives';
 import { cn } from '@/lib/utils';
 
 /**

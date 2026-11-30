@@ -1,8 +1,8 @@
-import { classifyCommand, commandPrefix } from '../agent/commands.ts';
-import { REF_WRITE_TOOLS, classifyMcpTool, type McpEffect, type Safety } from '../agent/mcp.ts';
-import { resolveInRoot, resolveReadable, writeRefusal } from '../agent/sandbox.ts';
+import { classifyCommand, commandPrefix } from '#src/server/agent/commands.ts';
+import { REF_WRITE_TOOLS, classifyMcpTool, type McpEffect, type Safety } from '#src/server/agent/mcp.ts';
+import { resolveInRoot, resolveReadable, writeRefusal } from '#src/server/agent/sandbox.ts';
 import type { PermissionResult } from '@anthropic-ai/claude-agent-sdk';
-import { normalizeOwns, ownershipRefusal } from '../../../../forge-core/src/ownership.ts';
+import { normalizeOwns, ownershipRefusal } from '@quixomatic/rpf-core/ownership.ts';
 
 /**
  * The one gate for Claude subscription turns (design §10a): every tool call Claude Code wants to make passes

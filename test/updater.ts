@@ -19,16 +19,16 @@ import {
     judgeOutcome,
     type InstallStep,
     type UpdaterTimers,
-} from '../src/server/updater.ts';
-import type { UpdateApi, UpdateOutcome, UpdateState, UpdaterState } from '../src/server/core.ts';
-import type { ForgeEvent } from '../src/server/events.ts';
+} from '#src/server/updater.ts';
+import type { UpdateApi, UpdateOutcome, UpdateState, UpdaterState } from '#src/server/core.ts';
+import type { ForgeEvent } from '#src/server/events.ts';
 import {
     continueCheckSpin,
     outcomeToast,
     reconnectStep,
     updatePresentation,
     updateProgress,
-} from '../src/client/lib/update-presentation.ts';
+} from '#src/client/lib/update-presentation.ts';
 
 let failed = 0;
 /** Prints one check. */

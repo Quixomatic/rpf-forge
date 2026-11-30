@@ -5,8 +5,8 @@ import { costOf, priceFor, recordUsage } from './usage.ts';
 import { helperModel } from './agent/compact.ts';
 import { effectiveModel, languageModel, modelInfo, needsKey } from './agent/providers.ts';
 import { imageMode } from './agent/context.ts';
-import { updateRef, viewRef } from '../../../forge-core/src/refs/refs.ts';
-import { modelImage } from '../../../forge-core/src/compare/model-image.ts';
+import { updateRef, viewRef } from '@quixomatic/rpf-core/refs/refs.ts';
+import { modelImage } from '@quixomatic/rpf-core/compare/model-image.ts';
 
 /**
  * Vision captions for models without vision (.plans/forge-portal-builder.md §10): a reference image is described once

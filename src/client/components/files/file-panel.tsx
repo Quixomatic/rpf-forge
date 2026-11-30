@@ -14,9 +14,9 @@ import {
     useFileSaveProblem,
     type SaveProblem,
 } from '@/lib/file-saves';
-import { Markdown } from '../chat/markdown';
-import { Button } from '../ui/button';
-import { Tip } from '../ui/primitives';
+import { Markdown } from '#src/client/components/chat/markdown';
+import { Button } from '#src/client/components/ui/button';
+import { Tip } from '#src/client/components/ui/primitives';
 import { FileBrowser } from './file-browser';
 import { ExplorerPane } from './explorer-pane';
 import { FileBreadcrumbs } from './breadcrumbs';
@@ -25,7 +25,7 @@ import { SUBHEADER_CLASS, SurfaceAction, SurfaceFailure, SurfaceLoading, Surface
 // The file surface itself loads lazily (right-panel.tsx), so the editor comes with it in one chunk.
 import CodeSurface from './code-surface';
 // The diff view (and its highlighter) only loads when a save conflict shows both versions.
-const DiffView = React.lazy(() => import('../diff-view'));
+const DiffView = React.lazy(() => import('#src/client/components/diff-view'));
 
 /**
  * The file surface (the reference app's file preview panel): the open file on the left, the project's tree on the

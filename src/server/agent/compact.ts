@@ -1,8 +1,8 @@
 import { generateText } from 'ai';
-import type { ForgeContext } from '../context.ts';
-import { scrubSecrets, type Connection, type ModelSelection } from '../settings.ts';
-import type { ChatRecord, Compaction } from '../store.ts';
-import { costOf, priceFor, recordUsage } from '../usage.ts';
+import type { ForgeContext } from '#src/server/context.ts';
+import { scrubSecrets, type Connection, type ModelSelection } from '#src/server/settings.ts';
+import type { ChatRecord, Compaction } from '#src/server/store.ts';
+import { costOf, priceFor, recordUsage } from '#src/server/usage.ts';
 import { COMPACT_AT, COMPACTION_PROMPT, compactionCut, estimateTokens, transcript, visibleFrom } from './context.ts';
 import { BUILTIN_MODELS, effectiveModel, languageModel, needsKey } from './providers.ts';
 

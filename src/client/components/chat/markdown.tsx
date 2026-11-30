@@ -2,8 +2,8 @@ import * as React from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { CheckIcon, CopyIcon, WrapTextIcon } from 'lucide-react';
-import { Button } from '../ui/button';
-import { Tip } from '../ui/primitives';
+import { Button } from '#src/client/components/ui/button';
+import { Tip } from '#src/client/components/ui/primitives';
 import { useIsDark } from '@/lib/ui-state';
 import { codeThemeName, getSyntaxHighlighter } from '@/lib/syntax-highlighting';
 

@@ -6,9 +6,9 @@ import { cn } from '@/lib/utils';
 import { FileTypeIcon } from '@/lib/file-icons';
 import { setUi } from '@/lib/ui-state';
 import type { ComposerAttachment } from '@/lib/attachments';
-import { formatBytes } from '../../../shared/attachments';
-import { Button } from '../ui/button';
-import { Tip } from '../ui/primitives';
+import { formatBytes } from '#src/shared/attachments';
+import { Button } from '#src/client/components/ui/button';
+import { Tip } from '#src/client/components/ui/primitives';
 
 /**
  * The composer's attachment strip (T3's ComposerAttachmentStrip): image tiles (h-16 w-16, rounded-lg, border) with a

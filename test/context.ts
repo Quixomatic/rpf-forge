@@ -9,7 +9,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { tool } from 'ai';
 import { z } from 'zod';
-import { Ledger, sha } from '../src/server/ledger.ts';
+import { Ledger, sha } from '#src/server/ledger.ts';
 import {
     CORE_TOOLS,
     NO_VISION_NOTE,
@@ -29,15 +29,15 @@ import {
     trimText,
     trimTools,
     visibleFrom,
-} from '../src/server/agent/context.ts';
-import { costOf, recordUsage, readAllUsage, totals, usageReport } from '../src/server/usage.ts';
-import { overlaps } from '../src/server/diffs.ts';
-import { grepForModel, readForModel } from '../src/server/agent/file-tools.ts';
-import { classifyMcpTool, digestDev, recordCreated } from '../src/server/agent/mcp.ts';
-import { systemPrompt } from '../src/server/agent/prompt.ts';
-import { effectiveModel } from '../src/server/agent/providers.ts';
-import { agentPlace } from '../src/client/components/preview.tsx';
-import { foldPlan } from '../src/client/components/chat/fold.ts';
+} from '#src/server/agent/context.ts';
+import { costOf, recordUsage, readAllUsage, totals, usageReport } from '#src/server/usage.ts';
+import { overlaps } from '#src/server/diffs.ts';
+import { grepForModel, readForModel } from '#src/server/agent/file-tools.ts';
+import { classifyMcpTool, digestDev, recordCreated } from '#src/server/agent/mcp.ts';
+import { systemPrompt } from '#src/server/agent/prompt.ts';
+import { effectiveModel } from '#src/server/agent/providers.ts';
+import { agentPlace } from '#src/client/components/preview.tsx';
+import { foldPlan } from '#src/client/components/chat/fold.ts';
 
 let failed = 0;
 const ok = (name: string, cond: boolean, extra = '') => {

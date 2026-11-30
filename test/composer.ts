@@ -17,11 +17,11 @@ import {
     serializeFileLink,
     splitReviewComments,
     splitSegments,
-} from '../src/client/lib/composer-triggers.ts';
-import { formatReviewComment } from '../src/client/lib/review-comments.ts';
-import { titleFrom } from '../src/server/store.ts';
-import { searchSettings, settingTargetId, SETTINGS_SEARCH_ITEMS } from '../src/client/lib/settings-search.ts';
-import { expandSkillsForClaude, expandSkillsInline, frontmatter, listSkills } from '../src/server/skills.ts';
+} from '#src/client/lib/composer-triggers.ts';
+import { formatReviewComment } from '#src/client/lib/review-comments.ts';
+import { titleFrom } from '#src/server/store.ts';
+import { searchSettings, settingTargetId, SETTINGS_SEARCH_ITEMS } from '#src/client/lib/settings-search.ts';
+import { expandSkillsForClaude, expandSkillsInline, frontmatter, listSkills } from '#src/server/skills.ts';
 
 let failed = 0;
 /** Prints one check. */
@@ -281,7 +281,7 @@ const j = (v: unknown) => JSON.stringify(v);
         setItem: (k: string, v: string) => void store.set(k, v),
         removeItem: (k: string) => void store.delete(k),
     };
-    const f = await import('../src/client/lib/follow-ups.ts');
+    const f = await import('#src/client/lib/follow-ups.ts');
     ok('idle: a send is a send', f.dispatchMode({ running: false, canSteer: true, behavior: 'steer' }) === 'send');
     ok('running: steer by default', f.dispatchMode({ running: true, canSteer: true, behavior: 'steer' }) === 'steer');
     ok(
@@ -341,7 +341,7 @@ const j = (v: unknown) => JSON.stringify(v);
 
 /* ---------------- Steers split out of a Claude turn ---------------- */
 {
-    const { splitSteers } = await import('../src/shared/steers.ts');
+    const { splitSteers } = await import('#src/shared/steers.ts');
     const turn = {
         id: 'a1',
         role: 'assistant',
@@ -402,7 +402,7 @@ const j = (v: unknown) => JSON.stringify(v);
 /* ---------------- Agent cursor pacing ---------------- */
 {
     const { pointerSchedule, AGENT_CURSOR_MOVE_MS, AGENT_CURSOR_CLICK_LEAD_MS } = await import(
-        '../src/client/lib/agent-pointer.ts'
+        '#src/client/lib/agent-pointer.ts'
     );
     // rpf's dev tools send the move and the press together: the click waits for the glide, as the reference app paces it.
     const move = pointerSchedule('move', 1000, 0);
@@ -415,7 +415,7 @@ const j = (v: unknown) => JSON.stringify(v);
 
 /* ---------------- The floating agent preview's placement (B9 hr2: it covered "Approve again") ---------------- */
 {
-    const { miniPlayerPlacement, MINI_PLAYER_GAP } = await import('../src/client/lib/mini-player-layout.ts');
+    const { miniPlayerPlacement, MINI_PLAYER_GAP } = await import('#src/client/lib/mini-player-layout.ts');
     // The column's right edge after the timeline's padding (and any reserve), and the player's left edge.
     const columnRight = (container: number, chatMax: number, padding: number, reserve: number) => {
         const box = container - padding * 2 - reserve;
@@ -449,7 +449,7 @@ const j = (v: unknown) => JSON.stringify(v);
 
 /* ---------------- Approval details ---------------- */
 {
-    const { approvalDetail } = await import('../src/client/lib/approval-detail.ts');
+    const { approvalDetail } = await import('#src/client/lib/approval-detail.ts');
     const check = approvalDetail({
         type: 'tool-workspace_check',
         input: { tsc: true },
@@ -499,7 +499,7 @@ const j = (v: unknown) => JSON.stringify(v);
 
 // Push dry runs list a deactivation as an update and again under deactivates (B9 hr2: "Push 78 changes").
 {
-    const { pushPlanCount, pushPlanWrites } = await import('../src/client/lib/push-plan.ts');
+    const { pushPlanCount, pushPlanWrites } = await import('#src/client/lib/push-plan.ts');
     const j = (v: unknown) => JSON.stringify(v).slice(0, 300);
     const chunk: Parameters<typeof pushPlanWrites>[0] = {
         creates: [{ table: 'x_312987_portal_page', display: 'page:home' }],

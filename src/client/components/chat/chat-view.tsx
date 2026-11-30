@@ -17,9 +17,9 @@ import { useTRPC } from '@/lib/trpc';
 import { setUi, useUi } from '@/lib/ui-state';
 import { cn, csrfToken, isMac } from '@/lib/utils';
 import { isDesktop } from '@/lib/desktop';
-import { Button } from '../ui/button';
-import { WorkspaceBar } from '../workspace-bar';
-import { MenuContent, MenuItem, MenuRoot, MenuSeparator, MenuTrigger, Tip } from '../ui/primitives';
+import { Button } from '#src/client/components/ui/button';
+import { WorkspaceBar } from '#src/client/components/workspace-bar';
+import { MenuContent, MenuItem, MenuRoot, MenuSeparator, MenuTrigger, Tip } from '#src/client/components/ui/primitives';
 import { Composer, type InteractionMode, type ModelChoice, type PendingApproval, type SafetyState } from './composer';
 import { Timeline, fmtTokens, fmtUsd, type ForgeMessage } from './timeline';
 import { BrowserWrites } from './browser-writes';
@@ -44,7 +44,7 @@ import {
     type QueuedMessage,
 } from '@/lib/follow-ups';
 import { QueuedMessages } from './queued-messages';
-import { AgentMiniPlayer } from '../agent-tab';
+import { AgentMiniPlayer } from '#src/client/components/agent-tab';
 
 /**
  * A chat: header with the workspace bar, the timeline, and the composer. Messages come from disk (tRPC) and runs

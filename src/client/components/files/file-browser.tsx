@@ -15,7 +15,7 @@ import { useIsDark } from '@/lib/ui-state';
 import { FILE_ICONS } from '@/lib/file-icons';
 import { insertIntoComposer } from '@/lib/review-comments';
 import { serializeFileLink } from '@/lib/composer-triggers';
-import { Tip } from '../ui/primitives';
+import { Tip } from '#src/client/components/ui/primitives';
 import { PointMenu, type PointMenuItem } from './surface';
 
 /**

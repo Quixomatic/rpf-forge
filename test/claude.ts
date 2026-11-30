@@ -9,13 +9,13 @@
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { startForge, type ForgeCore } from '../src/server/index.ts';
-import { claudeTools, makeGate } from '../src/server/claude/gate.ts';
-import { outcomeOf, readRateLimit, turnCost, turnTokens } from '../src/server/claude/usage.ts';
-import { compileEffort } from '../src/server/claude/model-catalog.ts';
-import { replayRunner, subsetMatches } from '../src/server/claude/query-runner.ts';
-import { expandBinaryPath, expandHomePath, resolveUserPath } from '../src/server/home-path.ts';
-import { readUsage } from '../src/server/usage.ts';
+import { startForge, type ForgeCore } from '#src/server/index.ts';
+import { claudeTools, makeGate } from '#src/server/claude/gate.ts';
+import { outcomeOf, readRateLimit, turnCost, turnTokens } from '#src/server/claude/usage.ts';
+import { compileEffort } from '#src/server/claude/model-catalog.ts';
+import { replayRunner, subsetMatches } from '#src/server/claude/query-runner.ts';
+import { expandBinaryPath, expandHomePath, resolveUserPath } from '#src/server/home-path.ts';
+import { readUsage } from '#src/server/usage.ts';
 
 process.env.FORGE_CLAUDE_REPLAY_DELAY_MS = '0';
 let failed = 0;

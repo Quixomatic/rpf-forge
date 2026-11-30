@@ -18,14 +18,14 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { AddressInfo } from 'node:net';
-import { startForge, type ForgeCore } from '../src/server/index.ts';
-import type { UpdateApi, UpdateState } from '../src/server/core.ts';
-import { HANDOFF_DEADLINE_MS } from '../src/server/updater.ts';
-import { buildConfig } from '../../forge-core/src/config.ts';
-import { ForgeClient } from '../../forge-core/src/client.ts';
-import { startDevServer } from '../../forge-core/src/dev/server.ts';
-import { stopEsbuild } from '../../forge-core/src/dev/compile.ts';
-import { findBrowser } from '../../forge-core/src/dev/agent.ts';
+import { startForge, type ForgeCore } from '#src/server/index.ts';
+import type { UpdateApi, UpdateState } from '#src/server/core.ts';
+import { HANDOFF_DEADLINE_MS } from '#src/server/updater.ts';
+import { buildConfig } from '@quixomatic/rpf-core/config.ts';
+import { ForgeClient } from '@quixomatic/rpf-core/client.ts';
+import { startDevServer } from '@quixomatic/rpf-core/dev/server.ts';
+import { stopEsbuild } from '@quixomatic/rpf-core/dev/compile.ts';
+import { findBrowser } from '@quixomatic/rpf-core/dev/agent.ts';
 
 let failed = 0;
 /** Prints one check. */

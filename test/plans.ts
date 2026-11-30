@@ -11,10 +11,10 @@
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { startForge, type ForgeCore } from '../src/server/index.ts';
-import { MOCK_PLAN, MOCK_PLAN_CLEAN } from '../src/server/agent/mock.ts';
-import { withReviewComments } from '../src/client/lib/review-comments.ts';
-import { chatStatus } from '../src/client/components/sidebar-card.tsx';
+import { startForge, type ForgeCore } from '#src/server/index.ts';
+import { MOCK_PLAN, MOCK_PLAN_CLEAN } from '#src/server/agent/mock.ts';
+import { withReviewComments } from '#src/client/lib/review-comments.ts';
+import { chatStatus } from '#src/client/components/sidebar-card.tsx';
 
 process.env.FORGE_MOCK_DELAY_MS = '0';
 let failed = 0;

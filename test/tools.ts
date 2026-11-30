@@ -8,7 +8,7 @@
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { startForge, type ForgeCore } from '../src/server/index.ts';
+import { startForge, type ForgeCore } from '#src/server/index.ts';
 
 let failed = 0;
 const ok = (name: string, cond: boolean, extra = '') => {

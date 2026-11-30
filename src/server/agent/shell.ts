@@ -1,8 +1,8 @@
 import { spawn } from 'node:child_process';
 import { tool } from 'ai';
 import { z } from 'zod';
-import type { ForgeContext } from '../context.ts';
-import { userShell } from '../pty.ts';
+import type { ForgeContext } from '#src/server/context.ts';
+import { userShell } from '#src/server/pty.ts';
 import { classifyCommand, cleanEnv } from './commands.ts';
 
 /**

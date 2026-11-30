@@ -5,10 +5,10 @@ import { createRequire } from 'node:module';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import type { SDKControlInitializeResponse } from '@anthropic-ai/claude-agent-sdk';
-import type { ForgeContext } from '../context.ts';
-import type { Connection, ModelInfo } from '../settings.ts';
-import { cleanEnv } from '../agent/commands.ts';
-import { expandBinaryPath, resolveUserPath } from '../home-path.ts';
+import type { ForgeContext } from '#src/server/context.ts';
+import type { Connection, ModelInfo } from '#src/server/settings.ts';
+import { cleanEnv } from '#src/server/agent/commands.ts';
+import { expandBinaryPath, resolveUserPath } from '#src/server/home-path.ts';
 import { CLAUDE_MIN_VERSION, CLAUDE_MODELS, CLAUDE_RECOMMENDED_VERSION, compareVersions } from './model-catalog.ts';
 import {
     loadSdk,

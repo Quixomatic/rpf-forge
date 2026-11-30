@@ -5,8 +5,8 @@
  *
  *   bun run test/panel-tabs.ts
  */
-import { arrangeTabs, closableTabs, isTabPinned, moveTabs, selectionRange } from '../src/client/lib/panel-tabs.ts';
-import type { PanelTabId } from '../src/client/lib/ui-state.ts';
+import { arrangeTabs, closableTabs, isTabPinned, moveTabs, selectionRange } from '#src/client/lib/panel-tabs.ts';
+import type { PanelTabId } from '#src/client/lib/ui-state.ts';
 
 let failed = 0;
 /** Prints one check. */

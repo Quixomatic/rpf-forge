@@ -18,7 +18,7 @@ import { useTRPC } from '@/lib/trpc';
 import { cn } from '@/lib/utils';
 import { FileTypeIcon } from '@/lib/file-icons';
 import { basename, rankItems, scoreCommand, scoreSkill, type Trigger, type TriggerKind } from '@/lib/composer-triggers';
-import { Tip } from '../ui/primitives';
+import { Tip } from '#src/client/components/ui/primitives';
 
 /**
  * The composer's suggestion menu (the reference app's composer command menu): one list per trigger, `@` files and

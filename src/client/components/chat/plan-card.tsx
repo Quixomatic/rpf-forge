@@ -14,8 +14,8 @@ import { useTRPC, type PlanRow } from '@/lib/trpc';
 import { openFileTab } from '@/lib/ui-state';
 import { cn } from '@/lib/utils';
 import { canCollapsePlan, collapsedPlanPreview, downloadPlan, stripDisplayedPlanMarkdown } from '@/lib/proposed-plan';
-import { Button } from '../ui/button';
-import { Badge, MenuContent, MenuItem, MenuRoot, MenuSeparator, MenuTrigger, Tip } from '../ui/primitives';
+import { Button } from '#src/client/components/ui/button';
+import { Badge, MenuContent, MenuItem, MenuRoot, MenuSeparator, MenuTrigger, Tip } from '#src/client/components/ui/primitives';
 import { Markdown } from './markdown';
 
 /**
@@ -78,7 +78,7 @@ export function ProposedPlanCard({
     // Review and Edit open the plan in a file tab: load the file surface now, so the first click shows the file at
     // once rather than an empty pane while the editor's chunk downloads (B9 Run A: "Review didn't open the File tab").
     React.useEffect(() => {
-        void import('../files/file-panel').catch(() => {});
+        void import('#src/client/components/files/file-panel').catch(() => {});
     }, []);
     const [copied, setCopied] = React.useState(false);
     const approve = useMutation(trpc.plans.approve.mutationOptions());

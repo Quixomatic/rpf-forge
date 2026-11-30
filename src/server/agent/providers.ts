@@ -4,7 +4,7 @@ import { createGoogle } from '@ai-sdk/google';
 import { createOpenAI } from '@ai-sdk/openai';
 import { createOpenAICompatible } from '@ai-sdk/openai-compatible';
 import { createZai } from '@ai-sdk/zai';
-import { ZAI_BASE_URLS, type Connection, type ModelInfo } from '../settings.ts';
+import { ZAI_BASE_URLS, type Connection, type ModelInfo } from '#src/server/settings.ts';
 import { mockModel } from './mock.ts';
 
 /**

@@ -1,6 +1,6 @@
 import { tool, type ToolSet } from 'ai';
 import { z } from 'zod';
-import { isPlanPath, problemsText, type PlanProblem } from '../../../../forge-core/src/plans.ts';
+import { isPlanPath, problemsText, type PlanProblem } from '@quixomatic/rpf-core/plans.ts';
 
 /**
  * The BYOK side of plans (.plans/forge-portal-builder.md §6.3, §6.4):

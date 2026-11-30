@@ -5,13 +5,13 @@ import { isAbsolute, join, relative } from 'node:path';
 import { jsonSchema, tool, type ToolSet } from 'ai';
 import { createMCPClient } from '@ai-sdk/mcp';
 import { StdioMCPTransport } from '@ai-sdk/mcp/mcp-stdio';
-import type { ForgeContext } from '../context.ts';
-import { projectDir } from '../paths.ts';
-import type { ModelSelection } from '../settings.ts';
-import { describeReferenceImage } from '../describe.ts';
-import { attachmentsDir } from '../attachments.ts';
-import { childMcpRefusal } from '../claude/gate.ts';
-import { killTree } from '../shutdown.ts';
+import type { ForgeContext } from '#src/server/context.ts';
+import { projectDir } from '#src/server/paths.ts';
+import type { ModelSelection } from '#src/server/settings.ts';
+import { describeReferenceImage } from '#src/server/describe.ts';
+import { attachmentsDir } from '#src/server/attachments.ts';
+import { childMcpRefusal } from '#src/server/claude/gate.ts';
+import { killTree } from '#src/server/shutdown.ts';
 
 /**
  * rpf's MCP tools for the agent (design §5.1): one `rpf mcp --profile <p>` child per open project (stdio, the CLI's

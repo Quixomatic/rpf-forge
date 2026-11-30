@@ -7,7 +7,7 @@
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { Ledger, mergeText, undoEdit } from '../src/server/ledger.ts';
+import { Ledger, mergeText, undoEdit } from '#src/server/ledger.ts';
 
 let failed = 0;
 const ok = (name: string, cond: boolean, extra = '') => {

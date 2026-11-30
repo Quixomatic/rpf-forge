@@ -18,7 +18,7 @@ import {
     ownershipRefusal,
     ownsOverlap,
     ownsProblem,
-} from '../../../forge-core/src/ownership.ts';
+} from '@quixomatic/rpf-core/ownership.ts';
 
 /**
  * Parallel agents (.plans/forge-portal-builder.md §8): the reference app's sub-agent mechanism, mapped onto Forge.

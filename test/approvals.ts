@@ -11,10 +11,10 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, wri
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { convertToModelMessages } from 'ai';
-import { startForge, type ForgeCore, type ForgeServer } from '../src/server/index.ts';
-import { approvalKeyFile, signApproval, verifyApproval } from '../src/server/approvals.ts';
-import { settleOpenToolCalls } from '../src/server/agent/run.ts';
-import type { ChatRecord } from '../src/server/store.ts';
+import { startForge, type ForgeCore, type ForgeServer } from '#src/server/index.ts';
+import { approvalKeyFile, signApproval, verifyApproval } from '#src/server/approvals.ts';
+import { settleOpenToolCalls } from '#src/server/agent/run.ts';
+import type { ChatRecord } from '#src/server/store.ts';
 
 process.env.FORGE_MOCK_DELAY_MS = '0';
 let failed = 0;

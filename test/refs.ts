@@ -11,7 +11,7 @@
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { startForge, type ForgeCore } from '../src/server/index.ts';
+import { startForge, type ForgeCore } from '#src/server/index.ts';
 import {
     MAX_ATTACHMENTS,
     MAX_FILE_BYTES,
@@ -23,20 +23,20 @@ import {
     attachmentLimitError,
     foldsPaste,
     nextPastedTextName,
-} from '../src/shared/attachments.ts';
+} from '#src/shared/attachments.ts';
 import {
     NO_VISION_ATTACHMENT,
     attachmentsDir,
     claudeAttachmentContent,
     projectReferences,
     shapeUserMessages,
-} from '../src/server/attachments.ts';
-import { pruneImages } from '../src/server/agent/context.ts';
-import { fileTools } from '../src/server/agent/file-tools.ts';
-import { classifyMcpTool, mcpNeedsApproval } from '../src/server/agent/mcp.ts';
-import { makeGate } from '../src/server/claude/gate.ts';
-import { promptForTranscript } from '../src/server/claude/query-runner.ts';
-import { addFiles, getRef } from '../../forge-core/src/refs/refs.ts';
+} from '#src/server/attachments.ts';
+import { pruneImages } from '#src/server/agent/context.ts';
+import { fileTools } from '#src/server/agent/file-tools.ts';
+import { classifyMcpTool, mcpNeedsApproval } from '#src/server/agent/mcp.ts';
+import { makeGate } from '#src/server/claude/gate.ts';
+import { promptForTranscript } from '#src/server/claude/query-runner.ts';
+import { addFiles, getRef } from '@quixomatic/rpf-core/refs/refs.ts';
 
 process.env.FORGE_MOCK_DELAY_MS = '0';
 let failed = 0;

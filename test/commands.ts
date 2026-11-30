@@ -7,8 +7,8 @@
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { classifyCommand, cleanEnv, commandPrefix } from '../src/server/agent/commands.ts';
-import { shellTool } from '../src/server/agent/shell.ts';
+import { classifyCommand, cleanEnv, commandPrefix } from '#src/server/agent/commands.ts';
+import { shellTool } from '#src/server/agent/shell.ts';
 
 let failed = 0;
 const root = mkdtempSync(join(tmpdir(), 'forge-cmd-'));

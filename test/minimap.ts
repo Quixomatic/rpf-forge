@@ -15,7 +15,7 @@ import {
     minimapTopPercent,
     minimapTurnVisible,
     markdownPlainText,
-} from '../src/client/components/chat/minimap-items.ts';
+} from '#src/client/components/chat/minimap-items.ts';
 
 let failed = 0;
 /** Prints one check. */

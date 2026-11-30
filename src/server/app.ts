@@ -10,8 +10,8 @@ import { blobMediaType, readBlob } from './agent/mcp.ts';
 import { resolveInRoot } from './agent/sandbox.ts';
 import { AttachmentError, readAttachment, saveAttachment } from './attachments.ts';
 import { HandoffError, handleHandoff, type HandoffRequest } from './host.ts';
-import { getRef, REF_IMAGE_TYPES, resolveInRef } from '../../../forge-core/src/refs/refs.ts';
-import { evidenceFile } from '../../../forge-core/src/compare/evidence.ts';
+import { getRef, REF_IMAGE_TYPES, resolveInRef } from '@quixomatic/rpf-core/refs/refs.ts';
+import { evidenceFile } from '@quixomatic/rpf-core/compare/evidence.ts';
 
 /**
  * The Hono app (design §1b): the guard, the enter link, the AI SDK chat endpoint, tRPC, and the prebuilt client.

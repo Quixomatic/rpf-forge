@@ -5,8 +5,8 @@ import { ArrowLeftIcon, CheckIcon, ChevronRightIcon } from 'lucide-react';
 import { useTRPC } from '@/lib/trpc';
 import { cn } from '@/lib/utils';
 import { FileTypeIcon } from '@/lib/file-icons';
-import { Spinner } from '../ui/activity';
-import { Tip } from '../ui/primitives';
+import { Spinner } from '#src/client/components/ui/activity';
+import { Tip } from '#src/client/components/ui/primitives';
 
 /**
  * The open file's path as breadcrumbs (the reference app's): the project, each folder, then the file in medium weight.

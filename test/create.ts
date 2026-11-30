@@ -9,10 +9,10 @@
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { startForge, type ForgeCore } from '../src/server/index.ts';
-import { mockCreateEngine } from '../src/server/mock-create.ts';
+import { startForge, type ForgeCore } from '#src/server/index.ts';
+import { mockCreateEngine } from '#src/server/mock-create.ts';
 // forge-core is typechecked by its own package (a looser config); load it untyped here.
-const INIT = '../../forge-core/src/create/init.ts';
+const INIT = '@quixomatic/rpf-core/create/init.ts';
 const { answersProblems, createRequest, invalidAnswers }: any = await import(INIT);
 
 let failed = 0;
