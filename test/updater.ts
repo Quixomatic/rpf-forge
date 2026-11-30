@@ -1,22 +1,29 @@
 /**
  * The in-app updater without the network or a real install (design §29): the schedule on a fake clock (first check
  * after 15 s, then every 4 h, cache answers allowed for scheduled checks only), the opt-outs (off at start, turned
- * on and off while running), the state transitions (checking, up to date, available, installing, installed,
- * restarting), error handling (a failed check, a failed install, a failed restart, no backoff), and the sidebar
- * button's presentation table.
+ * on and off while running), the state transitions (checking, up to date, available, updating), the out-of-process
+ * update (quit and install: the hand-off, a hand-off that can't start, the relaunched Forge's outcome, success,
+ * failure and "npm said yes but the old version came back"), error handling (a failed check, no backoff), the
+ * sidebar button's presentation table, the outcome toast and the page's reconnect rule.
  *
  *   bun run test/updater.ts
  */
 import {
     POLL_INTERVAL_MS,
-    RESTART_DELAY_MS,
+    RESULT_RECHECK_MS,
     STARTUP_DELAY_MS,
     Updater,
+    judgeOutcome,
     type UpdaterTimers,
 } from '../src/server/updater.ts';
-import type { UpdateApi, UpdateState, UpdaterState } from '../src/server/core.ts';
+import type { UpdateApi, UpdateOutcome, UpdateState, UpdaterState } from '../src/server/core.ts';
 import type { ForgeEvent } from '../src/server/events.ts';
-import { continueCheckSpin, updatePresentation } from '../src/client/lib/update-presentation.ts';
+import {
+    continueCheckSpin,
+    outcomeToast,
+    reconnectStep,
+    updatePresentation,
+} from '../src/client/lib/update-presentation.ts';
 
 let failed = 0;
 /** Prints one check. */
@@ -60,10 +67,28 @@ const settle = async () => {
     for (let i = 0; i < 10; i++) await Promise.resolve();
 };
 
-/** A fake of rpf's update API (rpforge's makeUpdate), recording calls; the installer is never really run. */
-function fakeApi(o: { latest?: string; newer?: boolean; installer?: string } = {}) {
+/** A helper outcome as the relaunched Forge reads it. */
+function outcome(patch: Partial<UpdateOutcome> = {}): UpdateOutcome {
+    return {
+        id: 'job1',
+        phase: 'done',
+        ok: true,
+        from: '0.3.2',
+        target: '0.3.3',
+        error: '',
+        npmLog: '',
+        others: [],
+        tail: [],
+        logFile: '/home/.rpforge/update/update.log',
+        finishedAt: new Date().toISOString(),
+        ...patch,
+    };
+}
+
+/** A fake of rpf's update API (rpforge's makeUpdate), recording calls; nothing is installed and nothing exits. */
+function fakeApi(o: { latest?: string; newer?: boolean; installer?: string; current?: string } = {}) {
     const st: UpdateState = {
-        current: '0.3.2',
+        current: o.current ?? '0.3.2',
         latest: o.latest ?? null,
         checkedAt: '',
         newer: !!o.newer,
@@ -71,15 +96,17 @@ function fakeApi(o: { latest?: string; newer?: boolean; installer?: string } = {
         command: o.installer === 'unknown' ? '' : 'npm install -g @quixomatic/rpf@latest',
         disabled: '',
     };
-    const calls = { check: [] as { maxAgeMs?: number }[], run: 0, prepare: 0, cleanup: 0, relaunch: 0 };
+    const calls = { check: [] as { maxAgeMs?: number }[], prepare: 0, quit: 0, cleared: [] as string[] };
     const api: UpdateApi & {
         st: UpdateState;
         calls: typeof calls;
-        next: { latest: string | null; fail?: string; code?: number; gate?: Promise<void> };
+        next: { latest: string | null; fail?: string; gate?: Promise<void>; quitFail?: string };
+        result: UpdateOutcome | null;
     } = {
         st,
         calls,
         next: { latest: '0.3.2' },
+        result: null,
         state: () => ({ ...st }),
         check: async (opts = {}) => {
             calls.check.push(opts);
@@ -90,19 +117,19 @@ function fakeApi(o: { latest?: string; newer?: boolean; installer?: string } = {
             st.checkedAt = new Date().toISOString();
             return { ...st };
         },
-        run: async (onLine) => {
-            calls.run++;
-            onLine('$ npm install -g @quixomatic/rpf@latest');
-            onLine(api.next.code ? 'npm error code EACCES' : 'changed 1 package in 3s');
-            return { code: api.next.code ?? 0 };
-        },
         prepare: async () => {
             calls.prepare++;
             return ['Still running from this install: rpf dev (pid 42).'];
         },
-        cleanup: () => {
-            calls.cleanup++;
-            return { removed: ['.rpf-AbCd1234'], kept: [] };
+        quitAndInstall: async () => {
+            calls.quit++;
+            if (api.next.quitFail) throw new Error(api.next.quitFail);
+            return { id: 'job1', target: st.latest as string, log: '/home/.rpforge/update/update.log' };
+        },
+        lastResult: () => api.result,
+        clearResult: (id) => {
+            calls.cleared.push(id);
+            api.result = null;
         },
     };
     return api;
@@ -185,11 +212,11 @@ function make(api: ReturnType<typeof fakeApi> | undefined, extra: { beforeInstal
     ok('no update API: disabled, never checks', none.u.state().status === 'disabled' && !none.u.state().enabled);
 }
 
-/* ---------------- Available, install, restart ---------------- */
+/* ---------------- Available, then the out-of-process update ---------------- */
 {
     const api = fakeApi({ latest: '0.3.3', newer: true });
     let stopped = 0;
-    const { u, clock, events, statuses } = make(api, {
+    const { u, logs, statuses } = make(api, {
         beforeInstall: async () => {
             stopped++;
             return ['Stopped the preview servers for the update.'];
@@ -202,73 +229,154 @@ function make(api: ReturnType<typeof fakeApi> | undefined, extra: { beforeInstal
     ok('re-check while offered: still available', u.state().status === 'available');
 
     const r = await u.install();
-    ok('install: accepted, exit 0', r.accepted && r.code === 0);
+    ok('update: accepted, the job comes back', r.accepted && r.job?.id === 'job1' && r.job.target === '0.3.3');
+    ok('update: the state is updating (every tab hears it)', statuses().at(-1) === 'updating', statuses().join());
+    ok('update: stops what holds the install, then hands off', stopped === 1 && api.calls.prepare === 1);
+    ok('update: quitAndInstall called once', api.calls.quit === 1);
     ok(
-        'install: installing, then installed',
-        statuses().slice(-2).join() === 'installing,installed',
-        statuses().join()
-    );
-    ok('install: Forge stopped what holds the install first', stopped === 1 && api.calls.prepare === 1);
-    ok(
-        'install: notes, output and the cleanup in the log',
-        r.state.log[0] === 'Stopped the preview servers for the update.' &&
-            /rpf dev \(pid 42\)/.test(r.state.log[1] || '') &&
-            r.state.log.includes('changed 1 package in 3s') &&
-            /Removed 1 leftover/.test(r.state.log.at(-1) || ''),
-        r.state.log.join(' | ')
-    );
-    ok('install: leftovers swept after success', api.calls.cleanup === 1);
-    ok(
-        'install: lines streamed, then done',
-        events.some((e) => e.type === 'update' && e.line === 'changed 1 package in 3s') &&
-            events.some((e) => e.type === 'update' && e.done?.code === 0)
-    );
-    ok(
-        'installed: the version, and no relaunch → canRestart false',
-        r.state.installedVersion === '0.3.3' && !r.state.canRestart
+        'update: notes go to the server log',
+        logs.some((l) => /Stopped the preview servers/.test(l)) && logs.some((l) => /rpf dev \(pid 42\)/.test(l))
     );
     const again = await u.install();
-    ok('install twice: refused', !again.accepted && api.calls.run === 1);
+    ok('update twice: refused while handing off', !again.accepted && api.calls.quit === 1);
     const checked = await u.check('manual');
-    ok('installed: no more checks', !checked.checked);
-
-    const rs = await u.restart();
-    ok(
-        'restart without relaunch: not restarted, says how (Ctrl+C, rpf forge)',
-        !rs.restarted && /Ctrl\+C/.test(rs.message) && /0\.3\.3/.test(rs.message) && u.state().status === 'installed'
-    );
-
-    // Now with a relaunch.
-    let relaunched = 0;
-    api.relaunch = async () => void relaunched++;
-    const rs2 = await u.restart();
-    ok('restart: started, state restarting', rs2.restarted && u.state().status === 'restarting');
-    ok('restart: waits for the answer to go out first', relaunched === 0);
-    await clock.advance(RESTART_DELAY_MS);
-    ok('restart: relaunch called after the delay', relaunched === 1);
+    ok('updating: no checks', !checked.checked && u.state().status === 'updating');
+    api.st.disabled = 'RPF_NO_UPDATE_CHECK is set';
+    ok('updating: an opt-out flip does not interrupt it', u.state().status === 'updating');
+}
+{
+    // The cache learned of a newer version after the last check (a terminal `rpf update` asked the registry).
+    const api = fakeApi({ latest: null, newer: false });
+    const { u } = make(api);
+    ok('nothing offered yet', u.state().status === 'idle');
+    api.st.latest = '0.3.3';
+    api.st.newer = true;
+    const r = await u.install();
+    ok('update: a fresh cache read decides (rpf update from a terminal)', r.accepted && !!r.job);
+}
+{
+    const api = fakeApi({ latest: '0.3.2', newer: false });
+    const { u } = make(api);
+    const r = await u.install();
+    ok('update with nothing newer: refused, nothing handed off', !r.accepted && api.calls.quit === 0);
 }
 {
     const api = fakeApi({ latest: '0.3.3', newer: true });
-    api.relaunch = async () => {
-        throw new Error("Couldn't find rpf's entry script (x).");
-    };
-    const { u, clock, logs } = make(api);
-    await u.install();
-    ok('relaunch present: canRestart', u.state().canRestart);
-    await u.restart();
-    await clock.advance(RESTART_DELAY_MS);
+    delete api.quitAndInstall;
+    const { u } = make(api);
+    const r = await u.install();
+    ok(
+        'no quitAndInstall (not started by rpf forge): refused, says to update in a terminal',
+        !r.accepted && /terminal: npm install -g/.test(r.message) && u.state().status === 'available'
+    );
+}
+{
+    const api = fakeApi({ latest: '0.3.3', newer: true });
+    api.next = { latest: '0.3.3', quitFail: 'An update to rpf 0.3.3 is already running (helper pid 7).' };
+    const { u, logs } = make(api);
+    const r = await u.install();
+    ok('hand-off failure: accepted but no job', r.accepted && r.job === null);
+    ok(
+        'hand-off failure: back to available with the reason (Forge keeps running)',
+        u.state().status === 'available' &&
+            u.state().errorContext === 'install' &&
+            /already running/.test(u.state().message)
+    );
+    ok(
+        'hand-off failure: logged',
+        logs.some((l) => /failed to start/.test(l))
+    );
+    api.next = { latest: '0.3.3' };
+    ok('hand-off failure: a retry works', !!(await u.install()).job);
+}
+
+/* ---------------- After the relaunch: the helper's outcome ---------------- */
+{
+    // Success: this Forge runs the target version.
+    const api = fakeApi({ current: '0.3.3', latest: '0.3.3', newer: false });
+    api.result = outcome();
+    const { u, events } = make(api);
+    const s = u.state();
+    ok('relaunched after success: lastUpdate ok, idle', s.lastUpdate?.ok === true && s.status === 'idle');
+    const d = u.dismissUpdate();
+    ok('dismiss: forgotten for every tab, the file cleared', d.lastUpdate === null && api.calls.cleared[0] === 'job1');
+    ok(
+        'dismiss: pushed as an update event',
+        events.some((e) => e.type === 'update' && e.state && e.state.lastUpdate === null)
+    );
+    ok('dismiss again: nothing to do', u.dismissUpdate().lastUpdate === null && api.calls.cleared.length === 1);
+}
+{
+    // Failure: the helper relaunched the old version and recorded why.
+    const api = fakeApi({ current: '0.3.2', latest: '0.3.3', newer: true });
+    api.result = outcome({
+        ok: false,
+        error: "The installer couldn't replace files that other rpf processes still have open: rpf mcp (pid 9).",
+        npmLog: 'C:\\npm-cache\\_logs\\x-debug-0.log',
+        tail: ['npm error code EBUSY'],
+    });
+    const { u, clock } = make(api);
     const s = u.state();
     ok(
-        'restart failure: back to installed, the reason and the manual steps',
-        s.status === 'installed' &&
-            s.errorContext === 'restart' &&
-            /entry script/.test(s.message) &&
-            /Ctrl\+C/.test(s.message)
+        'relaunched after failure: available with the reason, npm log and output',
+        s.status === 'available' &&
+            s.errorContext === 'install' &&
+            /rpf mcp \(pid 9\)/.test(s.message) &&
+            /npm's log: C:/.test(s.message) &&
+            s.log[0] === 'npm error code EBUSY',
+        JSON.stringify(s)
     );
+    u.dismissUpdate();
+    ok('failure dismissed: the reason stays on the offer', u.state().errorContext === 'install');
+    api.next = { latest: '0.3.3' };
+    u.start();
+    await clock.advance(STARTUP_DELAY_MS);
     ok(
-        'restart failure: logged',
-        logs.some((l) => /restart failed/.test(l))
+        'failure: a scheduled re-check keeps the reason',
+        u.state().status === 'available' && u.state().errorContext === 'install'
     );
+    await u.check('manual');
+    ok('failure: a manual check starts over', u.state().errorContext === null && u.state().log.length === 0);
+    u.stop();
+}
+{
+    // npm exited 0 but the old copy came back (a file it couldn't replace): judged against the running version.
+    const api = fakeApi({ current: '0.3.2', latest: '0.3.3', newer: true });
+    api.result = outcome({ ok: true, others: ['rpf dev (pid 5)'] });
+    const { u } = make(api);
+    const s = u.state();
+    ok(
+        'npm said yes but the old version runs: a failure, naming what still ran',
+        s.lastUpdate?.ok === false &&
+            /still runs rpf 0\.3\.2 instead of 0\.3\.3/.test(s.lastUpdate.error) &&
+            /rpf dev \(pid 5\)/.test(s.lastUpdate.error) &&
+            s.errorContext === 'install'
+    );
+    ok('judgeOutcome: a matching version stays ok', judgeOutcome(outcome(), '0.3.3').ok);
+}
+{
+    // The helper starts the new Forge before it records done: the relaunched Forge looks again and then pushes it.
+    const api = fakeApi({ current: '0.3.3', latest: '0.3.3', newer: false });
+    api.result = outcome({ phase: 'relaunching', ok: true });
+    const { u, clock, events } = make(api);
+    ok('a result whose helper still runs is not shown yet', u.state().lastUpdate === null);
+    await clock.advance(RESULT_RECHECK_MS * 2);
+    ok('still relaunching: still nothing', u.state().lastUpdate === null);
+    api.result = outcome({ phase: 'done', ok: true });
+    await clock.advance(RESULT_RECHECK_MS);
+    ok(
+        'done appears: applied and pushed to every tab',
+        u.state().lastUpdate?.ok === true && events.some((e) => e.type === 'update' && e.state?.lastUpdate?.ok === true)
+    );
+    const pendingAfter = clock.pending.size;
+    await clock.advance(RESULT_RECHECK_MS * 5);
+    ok('then it stops looking', pendingAfter === 0);
+    u.stop();
+    api.result = null;
+    api.lastResult = () => {
+        throw new Error('unreadable');
+    };
+    ok('an unreadable result is ignored', make(api).u.state().lastUpdate === null);
 }
 
 /* ---------------- Errors ---------------- */
@@ -293,22 +401,6 @@ function make(api: ReturnType<typeof fakeApi> | undefined, extra: { beforeInstal
     await clock.advance(STARTUP_DELAY_MS + 1);
     ok('check failure: the next poll recovers', api.calls.check.length === 2 && u.state().status === 'available');
     u.stop();
-}
-{
-    const api = fakeApi({ latest: '0.3.3', newer: true });
-    api.next = { latest: '0.3.3', code: 243 };
-    const { u } = make(api);
-    const r = await u.install();
-    ok('install failure: exit code returned', r.accepted && r.code === 243);
-    ok(
-        'install failure: back to available with the reason (a click retries)',
-        r.state.status === 'available' &&
-            r.state.errorContext === 'install' &&
-            r.state.message === 'The update failed (exit 243): npm error code EACCES'
-    );
-    ok('install failure: no cleanup', api.calls.cleanup === 0);
-    api.next = { latest: '0.3.3', code: 0 };
-    ok('install failure: retry works', (await u.install()).code === 0 && u.state().status === 'installed');
 }
 {
     const api = fakeApi();
@@ -336,9 +428,8 @@ function make(api: ReturnType<typeof fakeApi> | undefined, extra: { beforeInstal
         enabled: true,
         message: '',
         errorContext: null,
-        installedVersion: null,
-        canRestart: true,
         log: [],
+        lastUpdate: null,
         ...patch,
     });
     const idle = updatePresentation(base({ status: 'up-to-date' }), false);
@@ -376,29 +467,49 @@ function make(api: ReturnType<typeof fakeApi> | undefined, extra: { beforeInstal
             avail.filled &&
             avail.title === 'Update 0.3.3 ready to install'
     );
-    const retry = updatePresentation(base({ status: 'available', errorContext: 'install' }), false);
-    ok('button after a failed install: "Click to retry."', retry.title === 'Install failed for 0.3.3. Click to retry.');
-    const inst = updatePresentation(base({ status: 'installing' }), false);
-    ok('button installing: ring, disabled but not dimmed', inst.icon === 'installing' && inst.disabled && !inst.dimmed);
-    const done = updatePresentation(base({ status: 'installed', installedVersion: '0.3.3' }), false);
-    ok(
-        'button installed: restart icon, restarts',
-        done.icon === 'installed' &&
-            done.action === 'restart' &&
-            done.title === 'Update 0.3.3 installed. Click to restart Forge.'
-    );
-    const rfail = updatePresentation(
-        base({ status: 'installed', installedVersion: '0.3.3', errorContext: 'restart' }),
+    const retry = updatePresentation(
+        base({ status: 'available', errorContext: 'install', message: 'rpf mcp (pid 9) held files.' }),
         false
     );
-    ok('button after a failed restart: "Click to retry."', rfail.title === 'Restart failed for 0.3.3. Click to retry.');
-    const restarting = updatePresentation(base({ status: 'restarting', installedVersion: '0.3.3' }), false);
-    ok('button restarting: disabled', restarting.disabled && restarting.title === 'Restarting Forge…');
+    ok(
+        'button after a failed update: "Click to retry." with the reason',
+        retry.title === 'Update to 0.3.3 failed. Click to retry.' && retry.detail === 'rpf mcp (pid 9) held files.'
+    );
+    const upd = updatePresentation(base({ status: 'updating' }), false);
+    ok(
+        'button updating: ring, "Updating to 0.3.3…", disabled but not dimmed',
+        upd.icon === 'updating' && upd.title === 'Updating to 0.3.3…' && upd.disabled && !upd.dimmed && upd.filled
+    );
     const err = updatePresentation(base({ status: 'error', errorContext: 'check', message: 'offline' }), false);
     ok('button after a failed check: idle again (the reason is in Settings)', err.icon === 'idle' && !err.disabled);
     ok(
         'spin: continues only while checking, never with reduced motion',
         continueCheckSpin(true, false) && !continueCheckSpin(false, false) && !continueCheckSpin(true, true)
+    );
+}
+
+/* ---------------- The outcome toast and the reconnect rule ---------------- */
+{
+    const good = outcomeToast(outcome());
+    ok('toast after success', good.ok && good.title === 'Updated to rpf 0.3.3' && /was 0\.3\.2/.test(good.description));
+    const bad = outcomeToast(outcome({ ok: false, error: 'EBUSY.', npmLog: '/x.log' }));
+    ok(
+        'toast after failure: reason, npm log, the version Forge is on',
+        !bad.ok &&
+            bad.title === 'Update to rpf 0.3.3 failed' &&
+            /EBUSY\. npm's log: \/x\.log Forge is on 0\.3\.2/.test(bad.description)
+    );
+    let r = reconnectStep({ before: '0.3.2', wentAway: false }, '0.3.2');
+    ok('reconnect: Forge still up on the old version, not gone yet: wait', !r.reload && !r.wentAway);
+    r = reconnectStep(r, null);
+    ok('reconnect: no answer: it went away', !r.reload && r.wentAway);
+    r = reconnectStep(r, null);
+    ok('reconnect: still away: wait', !r.reload);
+    r = reconnectStep(r, '0.3.2');
+    ok('reconnect: back (even on the old version, after a failed install): reload', r.reload);
+    ok(
+        'reconnect: a new version answering before any miss also reloads',
+        reconnectStep({ before: '0.3.2', wentAway: false }, '0.3.3').reload
     );
 }
 

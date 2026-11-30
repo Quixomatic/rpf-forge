@@ -1,4 +1,4 @@
-import type { UpdaterState } from '../../server/core.ts';
+import type { UpdateOutcome, UpdaterState } from '../../server/core.ts';
 
 /**
  * What the sidebar's update button shows for an updater state (after the reference app's desktop update button):
@@ -7,10 +7,10 @@ import type { UpdaterState } from '../../server/core.ts';
  */
 
 /** The button's icon. */
-export type UpdateIcon = 'idle' | 'checking' | 'available' | 'installing' | 'installed';
+export type UpdateIcon = 'idle' | 'checking' | 'available' | 'updating';
 
-/** What a click does: check now, install the offered version, or restart into the installed one. */
-export type UpdateAction = 'check' | 'install' | 'restart';
+/** What a click does: check now, or update to the offered version (quit, install, relaunch). */
+export type UpdateAction = 'check' | 'install';
 
 export interface UpdatePresentation {
     icon: UpdateIcon;
@@ -19,7 +19,7 @@ export interface UpdatePresentation {
     title: string;
     detail: string;
     disabled: boolean;
-    /** The filled control surface: an update is available, installing or installed. */
+    /** The filled control surface: an update is available or running. */
     filled: boolean;
     /** At 60% opacity: disabled while showing the plain refresh icon (checking, updates off). */
     dimmed: boolean;
@@ -33,39 +33,33 @@ export interface UpdatePresentation {
  */
 export function updatePresentation(st: UpdaterState | null, showChecking: boolean): UpdatePresentation {
     const status = st?.status ?? 'disabled';
-    const version = st?.installedVersion ?? st?.latest ?? '';
-    const action: UpdateAction = status === 'available' ? 'install' : status === 'installed' ? 'restart' : 'check';
-    const details = action !== 'check' || status === 'installing' || status === 'restarting';
+    const version = st?.latest ?? '';
+    const action: UpdateAction = status === 'available' ? 'install' : 'check';
+    const details = status === 'available' || status === 'updating';
     const icon: UpdateIcon = showChecking
         ? 'checking'
-        : status === 'installing'
-          ? 'installing'
-          : status === 'installed' || status === 'restarting'
-            ? 'installed'
-            : status === 'available'
-              ? 'available'
-              : 'idle';
+        : status === 'updating'
+          ? 'updating'
+          : status === 'available'
+            ? 'available'
+            : 'idle';
 
     let title = 'Check for updates';
     let detail = '';
     if (details) {
-        if (status === 'available')
-            title =
-                st?.errorContext === 'install'
-                    ? `Install failed for ${version}. Click to retry.`
-                    : `Update ${version} ready to install`;
-        else if (status === 'installing') title = 'Installing update';
-        else if (status === 'restarting') title = 'Restarting Forge…';
-        else if (st?.errorContext === 'restart') title = `Restart failed for ${version}. Click to retry.`;
-        else title = `Update ${version} installed. Click to restart Forge.`;
+        if (status === 'updating') title = `Updating to ${version}…`;
+        else if (st?.errorContext === 'install') {
+            title = `Update to ${version} failed. Click to retry.`;
+            detail = st.message;
+        } else title = `Update ${version} ready to install`;
     } else if (showChecking) title = 'Checking for updates…';
     else if (status === 'disabled') {
         title = 'Updates unavailable';
         detail = st?.message || 'Update checks are off.';
     }
 
-    const canCheck = !!st?.enabled && !['checking', 'installing', 'restarting', 'disabled'].includes(status);
-    const disabled = showChecking ? true : details ? status === 'installing' || status === 'restarting' : !canCheck;
+    const canCheck = !!st?.enabled && !['checking', 'updating', 'disabled'].includes(status);
+    const disabled = showChecking ? true : details ? status === 'updating' : !canCheck;
     const filled = details && !showChecking;
     return { icon, action, title, detail, disabled, filled, dimmed: disabled && !filled };
 }
@@ -77,4 +71,35 @@ export function updatePresentation(st: UpdaterState | null, showChecking: boolea
  */
 export function continueCheckSpin(checking: boolean, reducedMotion: boolean): boolean {
     return checking && !reducedMotion;
+}
+
+/**
+ * The toast for the last update's outcome, shown once after Forge came back.
+ * @param o the outcome
+ * @returns success or failure, a title and a description
+ */
+export function outcomeToast(o: UpdateOutcome): { ok: boolean; title: string; description: string } {
+    if (o.ok) return { ok: true, title: `Updated to rpf ${o.target}`, description: `Forge restarted (was ${o.from}).` };
+    const npm = o.npmLog ? ` npm's log: ${o.npmLog}` : '';
+    return {
+        ok: false,
+        title: `Update to rpf ${o.target} failed`,
+        description: `${o.error}${npm} Forge is on ${o.from}.`,
+    };
+}
+
+/**
+ * Where the page is while Forge is away for an update: waiting for it to go, waiting for it to come back, back.
+ * Pure, so the reconnect rule is tested (test/updater.ts): reload once Forge answered after having been unreachable,
+ * or once it answers with another version (the restart was faster than a poll).
+ * @param s what the page has seen so far
+ * @param answered the latest poll: Forge's version, or null when it didn't answer
+ * @returns the new state, and whether to reload now
+ */
+export function reconnectStep(
+    s: { before: string; wentAway: boolean },
+    answered: string | null
+): { before: string; wentAway: boolean; reload: boolean } {
+    if (answered === null) return { ...s, wentAway: true, reload: false };
+    return { ...s, reload: s.wentAway || (!!s.before && answered !== s.before) };
 }

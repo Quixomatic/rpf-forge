@@ -108,10 +108,7 @@ export function useLiveEvents(): void {
                     case 'update':
                         // The updater pushes its whole state on every change; older events only say "changed".
                         if (e.state) qc.setQueryData(trpc.about.update.queryKey(), e.state);
-                        else if (!e.line) qc.invalidateQueries({ queryKey: trpc.about.update.queryKey() });
-                        // The updater's output goes to Settings > Updates (it listens for this DOM event).
-                        if (e.line !== undefined || e.done)
-                            window.dispatchEvent(new CustomEvent('forge:update', { detail: e }));
+                        else qc.invalidateQueries({ queryKey: trpc.about.update.queryKey() });
                         break;
                     case 'profiles':
                         qc.invalidateQueries({ queryKey: trpc.profiles.list.queryKey() });

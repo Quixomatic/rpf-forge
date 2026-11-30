@@ -1,10 +1,15 @@
-import type { UpdateApi, UpdateState, UpdaterState } from './core.ts';
+import type { UpdateApi, UpdateOutcome, UpdateState, UpdaterState } from './core.ts';
 import type { ForgeEvent } from './events.ts';
 
 /**
  * The in-app updater behind the sidebar's update button and Settings › About (design §29, after the reference app's
  * desktop updater): a first check shortly after start, then one every few hours; idle → checking → up to date or
- * available → installing → installed → restarting, with each change pushed to every tab as an `update` event.
+ * available → updating, with each change pushed to every tab as an `update` event.
+ *
+ * Updating works like the reference app's `quitAndInstall({ isSilent: true, isForceRunAfter: true })`: Forge hands
+ * the install to a detached helper and exits; the helper installs once Forge is gone (Windows keeps a running
+ * process's native modules open, so an install from inside Forge fails with EBUSY) and starts Forge again on the
+ * same port. The relaunched Forge reads the helper's result and shows it (`lastUpdate`).
  *
  * The checks go through rpf's own update API (rpforge/src/commands/update.ts), so they share the CLI's cache
  * (~/.rpforge/update-check.json) and opt-outs (RPF_NO_UPDATE_CHECK, NO_UPDATE_NOTIFIER, `defaults.updateCheck`).
@@ -15,10 +20,13 @@ import type { ForgeEvent } from './events.ts';
 export const STARTUP_DELAY_MS = 15_000;
 /** Then one check every this long. A fixed interval, no backoff: a failed check just waits for the next one. */
 export const POLL_INTERVAL_MS = 4 * 60 * 60 * 1000;
-/** The restart waits this long, so the request that asked for it gets its answer first. */
-export const RESTART_DELAY_MS = 300;
-/** How many installer output lines the state keeps (Settings shows them after a tab reopens). */
-const LOG_LINES = 200;
+
+/**
+ * The helper starts the new Forge before it records `done` (it waits for the port first), so a relaunched Forge may
+ * find the result still `relaunching`: it looks again this often, this many times.
+ */
+export const RESULT_RECHECK_MS = 1000;
+const RESULT_RECHECKS = 120;
 
 /** Why a check ran: the start timer, the poll timer, or the user's click. */
 export type CheckReason = 'startup' | 'poll' | 'manual';
@@ -29,8 +37,9 @@ export interface UpdaterOptions {
     /** The server log (check failures go there, not to a toast). */
     log?: (line: string) => void;
     /**
-     * Before installing: stops what Forge started that runs binaries from the install folder (preview servers, the
-     * projects' `rpf mcp` children, idle Claude sessions), so npm can replace them. Returns notes for the install log.
+     * Before handing off: stops what Forge started that runs binaries from the install folder (preview servers, the
+     * projects' `rpf mcp` children, idle Claude sessions), so they are gone by the time the helper installs. Forge's
+     * close() stops the rest. Returns notes for the server log.
      */
     beforeInstall?: () => Promise<string[]>;
 }
@@ -64,17 +73,28 @@ export function disabledMessage(s: UpdateState): string {
 }
 
 /**
- * How to restart by hand, when Forge can't restart itself (or the restart failed).
- * @param version the installed version
+ * Whether a helper result says the update worked, checked against the version this process runs: npm can exit 0
+ * and still leave the old copy (a file it couldn't replace), and then the relaunched Forge is the old one.
+ * @param r the helper's result
+ * @param current the version this Forge runs
+ * @returns the outcome, with `ok` and `error` corrected
  */
-export function restartHint(version: string | null): string {
-    return `Restart Forge to run rpf${version ? ` ${version}` : ''}: press Ctrl+C in the terminal running rpf forge, then run rpf forge again.`;
+export function judgeOutcome(r: UpdateOutcome, current: string): UpdateOutcome {
+    if (r.ok && current && r.target && current !== r.target) {
+        const others = r.others.length ? ` Still running from this install: ${r.others.join(', ')}.` : '';
+        return {
+            ...r,
+            ok: false,
+            error: `The installer finished, but Forge still runs rpf ${current} instead of ${r.target}.${others}`,
+        };
+    }
+    return r;
 }
 
 export class Updater {
     private st: UpdaterState;
-    /** The one action in flight; checks, installs and restarts never overlap. */
-    private busy: 'check' | 'install' | 'restart' | null = null;
+    /** The one action in flight; checks and the update never overlap. */
+    private busy: 'check' | 'install' | null = null;
     private handles = new Set<unknown>();
     private stopped = false;
     private timers: UpdaterTimers;
@@ -92,15 +112,30 @@ export class Updater {
     ) {
         this.timers = opts.timers ?? realTimers;
         this.log = opts.log ?? (() => {});
-        this.st = this.fromCache(api ? api.state() : null);
+        this.st = this.fromCache(api ? api.state() : null, null);
+        if (!this.applyLastResult()) this.watchResult(0);
+    }
+
+    /**
+     * Looks for the helper's `done` again until it appears (or RESULT_RECHECKS run out), then pushes the outcome to
+     * every tab.
+     * @param tries how many looks so far
+     */
+    private watchResult(tries: number): void {
+        if (tries >= RESULT_RECHECKS) return;
+        this.after(RESULT_RECHECK_MS, () => {
+            if (this.applyLastResult()) this.publish({ type: 'update', state: this.state() });
+            else this.watchResult(tries + 1);
+        });
     }
 
     /**
      * A state from rpf's cache, with no action in flight: disabled, available (a newer version is already known, so
      * the button offers it without waiting for the first check) or idle.
      * @param s rpf's cached state (null without an update API)
+     * @param lastUpdate the last update's outcome to keep
      */
-    private fromCache(s: UpdateState | null): UpdaterState {
+    private fromCache(s: UpdateState | null, lastUpdate: UpdateOutcome | null): UpdaterState {
         const base: UpdateState = s ?? {
             current: '',
             latest: null,
@@ -117,28 +152,55 @@ export class Updater {
             enabled: !off,
             message: off,
             errorContext: null,
-            installedVersion: null,
-            canRestart: !!this.api?.relaunch,
             log: [],
+            lastUpdate,
         };
+    }
+
+    /**
+     * After a relaunch: the helper's result becomes `lastUpdate`, and a failed update keeps its reason and output on
+     * the offer (status `available`, errorContext `install`), so the button says the install failed and a click
+     * retries. A result whose helper is still running is left for later.
+     * @returns false while the helper is still finishing (look again), true otherwise
+     */
+    private applyLastResult(): boolean {
+        let raw: UpdateOutcome | null = null;
+        try {
+            raw = this.api?.lastResult?.() ?? null;
+        } catch {
+            raw = null;
+        }
+        if (!raw) return true;
+        if (raw.phase !== 'done') return false;
+        const r = judgeOutcome(raw, this.st.current);
+        this.st = { ...this.st, lastUpdate: r };
+        // A check or an update already running owns the status; the outcome still shows.
+        if (!r.ok && this.st.enabled && this.st.newer && !this.busy && this.st.status !== 'updating')
+            this.st = {
+                ...this.st,
+                status: 'available',
+                errorContext: 'install',
+                message: r.npmLog ? `${r.error} npm's log: ${r.npmLog}` : r.error,
+                log: r.tail,
+            };
+        return true;
     }
 
     /** Replaces the state and pushes it to every tab. */
     private set(patch: Partial<UpdaterState>): UpdaterState {
         this.st = { ...this.st, ...patch };
-        this.publish({ type: 'update', state: { ...this.st, log: [...this.st.log] } });
+        this.publish({ type: 'update', state: this.state() });
         return this.st;
     }
 
     /**
      * Follows an opt-out turned on or off while Forge runs (the config file, read on every call). Never interrupts an
-     * action in flight or an install already on disk.
+     * action in flight or an update being handed off.
      * @returns whether updates are on now
      */
     private syncEnabled(): boolean {
-        if (!this.api || this.busy || this.st.status === 'installed' || this.st.status === 'restarting')
-            return this.st.enabled;
-        const fresh = this.fromCache(this.api.state());
+        if (!this.api || this.busy || this.st.status === 'updating') return this.st.enabled;
+        const fresh = this.fromCache(this.api.state(), this.st.lastUpdate);
         if (fresh.enabled !== this.st.enabled) this.set(fresh);
         return fresh.enabled;
     }
@@ -183,23 +245,28 @@ export class Updater {
     }
 
     /**
-     * Checks for a newer rpf. Skipped (checked: false) while updates are off, while another action runs, and once an
-     * update is installed. An offer already showing stays on screen while it is re-checked (no spinner); otherwise
-     * the state goes to `checking` first. A failure becomes the `error` state with the reason, logged; it is not
-     * retried early.
+     * Checks for a newer rpf. Skipped (checked: false) while updates are off, while another action runs, and while
+     * the update is handed off. An offer already showing stays on screen while it is re-checked (no spinner);
+     * otherwise the state goes to `checking` first. A failure becomes the `error` state with the reason, logged; it is
+     * not retried early.
      * @param reason why the check runs; scheduled ones may answer from rpf's cache, a click always asks the registry
      * @returns whether a check ran, and the state after it
      */
     async check(reason: CheckReason): Promise<{ checked: boolean; state: UpdaterState }> {
         if (!this.api || this.stopped || !this.syncEnabled()) return { checked: false, state: this.state() };
-        if (this.busy || ['installing', 'installed', 'restarting'].includes(this.st.status))
-            return { checked: false, state: this.state() };
+        if (this.busy || this.st.status === 'updating') return { checked: false, state: this.state() };
         this.busy = 'check';
         if (this.st.status !== 'available') this.set({ status: 'checking', message: '', errorContext: null });
         try {
             const s = await this.api.check(reason === 'manual' ? {} : { maxAgeMs: POLL_INTERVAL_MS });
             this.busy = null;
-            this.set({ ...s, status: s.newer ? 'available' : 'up-to-date', message: '', errorContext: null });
+            // A failed update's reason stays on the offer through scheduled re-checks; a click starts over.
+            const keep = reason !== 'manual' && s.newer && this.st.errorContext === 'install';
+            this.set({
+                ...s,
+                status: s.newer ? 'available' : 'up-to-date',
+                ...(keep ? {} : { message: '', errorContext: null, log: [] }),
+            });
         } catch (e) {
             this.busy = null;
             const message = (e as Error)?.message || 'Update check failed.';
@@ -209,94 +276,62 @@ export class Updater {
         return { checked: true, state: this.state() };
     }
 
-    /** Adds a line to the install log and sends it to every tab. */
-    private line(line: string): void {
-        this.st.log.push(line);
-        if (this.st.log.length > LOG_LINES) this.st.log.splice(0, this.st.log.length - LOG_LINES);
-        this.publish({ type: 'update', line });
-    }
-
     /**
-     * Installs the offered version with rpf's installer (the same command as `rpf update`), streaming its output as
-     * `update` events. First it stops what holds binaries in the install folder (the reference app installs only
-     * after quitting; on Windows a running esbuild.exe or `rpf mcp` makes npm leave its old copy behind), and after a
-     * success it removes such leftovers. Success leaves the state `installed`, waiting for a restart; a failure goes
-     * back to `available` with the reason, so a click retries.
-     * @returns accepted: false when there is nothing to install or another action runs; else the exit code
+     * Updates to the newest known version, out of process: stops what Forge started from the install folder, then
+     * rpf's quitAndInstall writes the job, starts the helper and makes Forge exit. The state goes to `updating` and
+     * stays there until this process is gone; the page waits for the relaunched Forge. When the hand-off can't start
+     * (no helper, an update already running) nothing exits and the offer comes back with the reason.
+     * @returns accepted: false when there is nothing to install, another action runs, or this process can't update
+     *   itself (message says what to do instead); else the job, or null with the reason in message and state
      */
-    async install(): Promise<{ accepted: boolean; code: number; state: UpdaterState }> {
-        if (!this.api || this.busy || this.st.status !== 'available' || !this.st.command)
-            return { accepted: false, code: 1, state: this.state() };
+    async install(): Promise<{
+        accepted: boolean;
+        job: { id: string; target: string; log: string } | null;
+        message: string;
+        state: UpdaterState;
+    }> {
+        const no = (message = '') => ({ accepted: false, job: null, message, state: this.state() });
+        if (!this.api || this.busy || this.stopped) return no();
+        // The cache may know more than this state (a terminal `rpf update` checked since): a fresh read decides.
+        const fresh = this.api.state();
+        if (!fresh.newer || !fresh.latest || disabledMessage(fresh)) return no();
+        if (!this.api.quitAndInstall)
+            return no(`Forge can't update itself here. Update in a terminal: ${fresh.command}`);
         this.busy = 'install';
-        this.set({ status: 'installing', message: '', errorContext: null, log: [] });
-        let r: { code: number };
+        this.set({ ...fresh, status: 'updating', message: '', errorContext: null, log: [], lastUpdate: null });
         try {
-            // Releasing files is best effort: a failure here must not block the install itself.
+            // Releasing files is best effort: the helper waits for this process to exit either way.
             const notes = [
                 ...((await this.opts.beforeInstall?.().catch(() => [])) ?? []),
                 ...((await this.api.prepare?.().catch(() => [])) ?? []),
             ];
-            for (const n of notes) this.line(n);
-            r = await this.api.run((line) => this.line(line));
+            for (const n of notes) this.log(`update: ${n}`);
+            const job = await this.api.quitAndInstall();
+            this.log(`update: handed off to the helper (job ${job.id}, rpf ${job.target}); Forge exits now`);
+            return { accepted: true, job, message: '', state: this.state() };
         } catch (e) {
-            this.line((e as Error)?.message || String(e));
-            r = { code: 1 };
+            this.busy = null;
+            const message = (e as Error)?.message || 'The update could not start.';
+            this.log(`update failed to start: ${message}`);
+            this.set({ status: 'available', errorContext: 'install', message });
+            return { accepted: true, job: null, message, state: this.state() };
         }
-        if (r.code === 0) {
-            try {
-                const swept = this.api.cleanup?.();
-                if (swept?.removed.length) this.line(`Removed ${swept.removed.length} leftover old copy folder(s).`);
-                if (swept?.kept.length)
-                    this.line(
-                        `${swept.kept.length} old copy folder(s) are still in use; a later rpf update or rpf forge start removes them.`
-                    );
-            } catch {
-                // Leftovers are only disk space.
-            }
-        }
-        this.publish({ type: 'update', done: r });
-        this.busy = null;
-        if (r.code === 0) {
-            this.set({
-                status: 'installed',
-                installedVersion: this.st.latest,
-                canRestart: !!this.api.relaunch,
-                message: '',
-            });
-        } else {
-            const last = [...this.st.log].reverse().find((l) => l.trim() && !l.startsWith('$ '));
-            this.set({
-                status: 'available',
-                errorContext: 'install',
-                message: `The update failed (exit ${r.code})${last ? `: ${last.trim()}` : '.'}`,
-            });
-        }
-        return { accepted: true, code: r.code, state: this.state() };
     }
 
     /**
-     * Restarts Forge into the installed version. When the process can't restart itself, nothing happens and the
-     * answer says how to restart by hand. The restart runs after RESTART_DELAY_MS so this call's answer goes out
-     * first; if it fails, the state returns to `installed` with the reason and the manual steps.
-     * @returns restarted: true when the restart was started
+     * Forgets the last update's outcome once the page has shown it (for every tab; the result file goes too). A failed
+     * update's reason stays on the offer until the next manual check or update.
+     * @returns the state
      */
-    async restart(): Promise<{ restarted: boolean; message: string; state: UpdaterState }> {
-        if (!this.api || this.busy || this.st.status !== 'installed')
-            return { restarted: false, message: '', state: this.state() };
-        const hint = restartHint(this.st.installedVersion);
-        const relaunch = this.api.relaunch?.bind(this.api);
-        if (!relaunch) return { restarted: false, message: hint, state: this.state() };
-        this.busy = 'restart';
-        this.set({ status: 'restarting', message: '', errorContext: null });
-        // Not tracked by stop(): the restart itself stops Forge, which calls stop().
-        this.timers.setTimeout(() => {
-            relaunch().catch((e) => {
-                this.busy = null;
-                const why = (e as Error)?.message || 'Forge could not restart.';
-                this.log(`restart failed: ${why}`);
-                this.set({ status: 'installed', errorContext: 'restart', message: `${why} ${hint}` });
-            });
-        }, RESTART_DELAY_MS);
-        return { restarted: true, message: '', state: this.state() };
+    dismissUpdate(): UpdaterState {
+        const last = this.st.lastUpdate;
+        if (!last) return this.state();
+        try {
+            this.api?.clearResult?.(last.id);
+        } catch {
+            // Only a stale file: it ages out (RESULT_MAX_AGE_MS).
+        }
+        this.set({ lastUpdate: null });
+        return this.state();
     }
 }

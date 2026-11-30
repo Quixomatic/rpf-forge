@@ -385,22 +385,19 @@ export const router = t.router({
             return { ...r.state, checked: r.checked };
         }),
         /**
-         * Update: runs `rpf update`'s install command, streaming its lines as `update` events; then the state is
-         * `installed` and the button offers the restart (the running process keeps the old code until then).
+         * Update (quit and install): Forge hands the install to rpf's detached helper and exits; the helper installs
+         * and starts Forge again on the same port, and the relaunched Forge reports the outcome (`lastUpdate`). The
+         * answer goes out before Forge exits. `rpf update` in a terminal calls this too when Forge is running.
          */
         runUpdate: proc.mutation(async ({ ctx }) => {
             if (!ctx.core.update)
                 throw new TRPCError({ code: 'PRECONDITION_FAILED', message: 'Update rpf with rpf update here' });
             return ctx.updater.install();
         }),
-        /**
-         * Restart into the installed version. `restarted: false` with a message when Forge can't restart itself: the
-         * message says how to restart by hand.
-         */
-        restart: proc.mutation(async ({ ctx }) => {
-            if (!ctx.core.update)
-                throw new TRPCError({ code: 'PRECONDITION_FAILED', message: 'Restart rpf forge in its terminal' });
-            return ctx.updater.restart();
+        /** The page showed the last update's outcome: forget it (every tab). */
+        dismissUpdate: proc.mutation(({ ctx }) => {
+            if (!ctx.core.update) throw new TRPCError({ code: 'PRECONDITION_FAILED', message: 'No updater here' });
+            return ctx.updater.dismissUpdate();
         }),
         /** The bundled packages' notices (THIRD_PARTY_NOTICES.txt next to the client). */
         notices: proc.query(({ ctx }) => {

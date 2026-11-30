@@ -1,10 +1,16 @@
 import * as React from 'react';
 import { useMutation, useQuery } from '@tanstack/react-query';
-import { CheckIcon, DownloadIcon, RefreshCwIcon, RotateCwIcon } from 'lucide-react';
+import { DownloadIcon, RefreshCwIcon } from 'lucide-react';
 import { toast } from 'sonner';
 import { trpcClient, useTRPC } from '@/lib/trpc';
 import { cn } from '@/lib/utils';
-import { continueCheckSpin, updatePresentation, type UpdateIcon } from '@/lib/update-presentation';
+import {
+    continueCheckSpin,
+    outcomeToast,
+    reconnectStep,
+    updatePresentation,
+    type UpdateIcon,
+} from '@/lib/update-presentation';
 import { Button } from './ui/button';
 import { DialogClose, DialogContent, DialogRoot, Tip } from './ui/primitives';
 
@@ -12,12 +18,17 @@ import { DialogClose, DialogContent, DialogRoot, Tip } from './ui/primitives';
  * The sidebar footer's update button (design §29, after the reference app's): a round 32px icon button at the end of
  * the footer row. Idle it is a refresh icon that checks on click; it spins while the server's periodic check runs
  * (always finishing its turn, never with reduced motion); an available update is a download icon with a dot that
- * installs on click; installing draws a ring; installed is a restart icon with a check that asks before restarting.
- * Failures come back as toasts and in the tooltip ("… Click to retry.").
+ * asks, then updates like the reference app's quit-and-install: Forge stops, a helper installs and starts Forge again,
+ * and the page (a turning ring meanwhile) reloads when it is back and says how it went. Failures come back as toasts
+ * and in the tooltip ("… Click to retry.").
  */
 
 const RING_RADIUS = 14;
 const RING_LENGTH = 2 * Math.PI * RING_RADIUS;
+/** The toast that stays up while Forge is away for an update. */
+const UPDATING_TOAST = 'forge-update';
+/** How long the page waits for Forge to come back (a slow npm install takes minutes). */
+const RECONNECT_MS = 10 * 60_000;
 
 /** Tracks `prefers-reduced-motion`. */
 function useReducedMotion(): boolean {
@@ -49,7 +60,7 @@ function UpdateGlyph({ icon, spinning, onTurn }: { icon: UpdateIcon; spinning: b
                 />
             </span>
         );
-    if (icon === 'installing')
+    if (icon === 'updating')
         // The installer reports no percentage, so the ring turns a quarter arc instead of filling.
         return (
             <span className="relative grid size-8 place-items-center">
@@ -77,15 +88,6 @@ function UpdateGlyph({ icon, spinning, onTurn }: { icon: UpdateIcon; spinning: b
                 <DownloadIcon className="size-4" />
             </span>
         );
-    if (icon === 'installed')
-        return (
-            <span className="relative grid size-4 place-items-center">
-                <RotateCwIcon className="size-4" />
-                <span className="absolute -right-1 -bottom-1 grid size-2.5 place-items-center rounded-full bg-foreground text-background ring-2 ring-background">
-                    <CheckIcon className="size-2" strokeWidth={3} />
-                </span>
-            </span>
-        );
     return (
         <RefreshCwIcon
             aria-hidden
@@ -96,37 +98,94 @@ function UpdateGlyph({ icon, spinning, onTurn }: { icon: UpdateIcon; spinning: b
 }
 
 /**
- * After a restart was started: waits for Forge to answer again (it went away, or now reports another version), then
- * reloads the page onto the new build. Gives up after a minute and says how to restart by hand.
+ * While Forge is away for an update: keeps asking it for its version, and reloads the page once it answers again
+ * (reconnectStep). Gives up after RECONNECT_MS and says where the helper's log is.
  * @param before the version the old Forge reported
- * @param hint how to restart by hand
+ * @param cancelled true once the wait should stop (the hand-off failed, the button unmounted)
  */
-async function reloadWhenBack(before: string, hint: string): Promise<void> {
-    let wentAway = false;
-    const until = Date.now() + 60_000;
-    while (Date.now() < until) {
-        await new Promise((r) => setTimeout(r, 750));
+async function reloadWhenBack(before: string, cancelled: () => boolean): Promise<void> {
+    let s = { before, wentAway: false };
+    const until = Date.now() + RECONNECT_MS;
+    while (Date.now() < until && !cancelled()) {
+        await new Promise((r) => setTimeout(r, 1000));
+        let version: string | null = null;
         try {
-            const meta = await trpcClient.meta.query();
-            if (wentAway || meta.version !== before) {
-                window.location.reload();
-                return;
-            }
+            version = (await trpcClient.meta.query()).version;
         } catch {
-            wentAway = true;
+            version = null;
         }
+        if (cancelled()) return;
+        const next = reconnectStep(s, version);
+        if (next.reload) {
+            window.location.reload();
+            return;
+        }
+        s = next;
     }
-    toast.error("Forge didn't come back", { description: hint });
+    if (!cancelled())
+        toast.error("Forge didn't come back", {
+            id: UPDATING_TOAST,
+            description: 'See the update log in the rpf home (update/update.log), or run rpf forge again.',
+        });
 }
 
-/** The update button, with its restart confirmation. Renders nothing until the updater's state loads. */
+/**
+ * The question before an update (it stops Forge for a while), shared by the sidebar button and Settings › About.
+ * @param p.open shown
+ * @param p.version the version that will be installed
+ * @param p.onCancel closes it
+ * @param p.onConfirm starts the update
+ */
+export function UpdateConfirmDialog(p: {
+    open: boolean;
+    version: string;
+    onCancel: () => void;
+    onConfirm: () => void;
+}) {
+    return (
+        <DialogRoot open={p.open} onOpenChange={(o) => !o && p.onCancel()}>
+            <DialogContent
+                title={`Update to rpf ${p.version}?`}
+                description="Forge stops, installs the update and starts again; this page reconnects by itself. Running tasks will be interrupted."
+                footer={
+                    <>
+                        <DialogClose render={<Button variant="outline">Cancel</Button>} />
+                        <Button autoFocus onClick={p.onConfirm}>
+                            Update and restart
+                        </Button>
+                    </>
+                }
+            />
+        </DialogRoot>
+    );
+}
+
+/**
+ * Starts the update and reports a hand-off that didn't start (the server says why); waiting for Forge to come back is
+ * UpdateButton's job, driven by the `updating` state every tab receives.
+ * @param run the runUpdate mutation
+ */
+export async function startUpdate(
+    run: () => Promise<{ accepted: boolean; job: { id: string } | null; message: string }>
+): Promise<void> {
+    try {
+        const r = await run();
+        if (!r.accepted) {
+            if (r.message) toast.info('Update in a terminal', { description: r.message });
+        } else if (!r.job) toast.error('Could not start the update', { description: r.message });
+    } catch (e) {
+        toast.error('Could not start the update', { description: (e as Error).message });
+    }
+}
+
+/** The update button, with its update confirmation. Renders nothing until the updater's state loads. */
 export function UpdateButton() {
     const trpc = useTRPC();
     const upd = useQuery(trpc.about.update.queryOptions());
     const meta = useQuery(trpc.meta.queryOptions());
     const check = useMutation(trpc.about.checkUpdate.mutationOptions());
     const install = useMutation(trpc.about.runUpdate.mutationOptions());
-    const restart = useMutation(trpc.about.restart.mutationOptions());
+    const dismiss = useMutation(trpc.about.dismissUpdate.mutationOptions());
     const reduced = useReducedMotion();
     const [confirming, setConfirming] = React.useState(false);
     const st = upd.data ?? null;
@@ -143,40 +202,45 @@ export function UpdateButton() {
     }
     const showChecking = status === 'checking' || (latched && !reduced);
     const p = updatePresentation(st, showChecking);
-    const pending = check.isPending || install.isPending || restart.isPending;
+    const pending = check.isPending || install.isPending;
     const blocked = p.disabled || pending;
 
-    /** Asks the server to restart; when it can't restart itself, says how. */
-    const doRestart = async () => {
-        setConfirming(false);
-        try {
-            const r = await restart.mutateAsync();
-            if (r.restarted) void reloadWhenBack(meta.data?.version || '', r.message);
-            else if (r.message) toast.info('Restart Forge to finish updating', { description: r.message });
-        } catch (e) {
-            toast.error('Could not restart Forge', { description: (e as Error).message });
-        }
-    };
+    // Every tab sees `updating` (whichever tab or terminal started it): it shows the progress toast and waits for
+    // Forge to come back. If the state leaves `updating` while Forge still answers, the hand-off failed: stop waiting.
+    const version = meta.data?.version || '';
+    const target = st?.latest || '';
+    React.useEffect(() => {
+        if (status !== 'updating') return;
+        let stop = false;
+        toast.loading(`Updating to rpf ${target}…`, {
+            id: UPDATING_TOAST,
+            description: 'Forge stops, installs the update and starts again. This page reloads when it is back.',
+            duration: Infinity,
+        });
+        void reloadWhenBack(version, () => stop);
+        return () => {
+            stop = true;
+            toast.dismiss(UPDATING_TOAST);
+        };
+    }, [status, target, version]);
+
+    // After the relaunch: the helper's outcome, once (then forgotten for every tab).
+    const last = st?.lastUpdate ?? null;
+    const shown = React.useRef(new Set<string>());
+    const dismissUpdate = dismiss.mutate;
+    React.useEffect(() => {
+        if (!last || shown.current.has(last.id)) return;
+        shown.current.add(last.id);
+        const t = outcomeToast(last);
+        if (t.ok) toast.success(t.title, { description: t.description });
+        else toast.error(t.title, { description: t.description, duration: 30_000 });
+        dismissUpdate();
+    }, [last, dismissUpdate]);
 
     const onClick = async () => {
         if (blocked || !st) return;
         if (p.action === 'install') {
-            try {
-                const r = await install.mutateAsync();
-                if (!r.accepted) return;
-                if (r.code === 0)
-                    toast.success('Update installed', {
-                        description: 'Restart Forge from the update button to run it.',
-                    });
-                else toast.error('Could not install update', { description: r.state.message });
-            } catch (e) {
-                toast.error('Could not install update', { description: (e as Error).message });
-            }
-            return;
-        }
-        if (p.action === 'restart') {
-            if (st.canRestart) setConfirming(true);
-            else void doRestart();
+            setConfirming(true);
             return;
         }
         if (!reduced) setLatched(true);
@@ -233,20 +297,15 @@ export function UpdateButton() {
                     />
                 </button>
             </Tip>
-            <DialogRoot open={confirming} onOpenChange={(o) => !o && setConfirming(false)}>
-                <DialogContent
-                    title={`Restart Forge to run rpf ${st.installedVersion ?? st.latest ?? ''}?`}
-                    description="Any running tasks will be interrupted. Make sure you're ready before continuing."
-                    footer={
-                        <>
-                            <DialogClose render={<Button variant="outline">Cancel</Button>} />
-                            <Button autoFocus onClick={() => void doRestart()}>
-                                Restart
-                            </Button>
-                        </>
-                    }
-                />
-            </DialogRoot>
+            <UpdateConfirmDialog
+                open={confirming}
+                version={st.latest ?? ''}
+                onCancel={() => setConfirming(false)}
+                onConfirm={() => {
+                    setConfirming(false);
+                    void startUpdate(() => install.mutateAsync());
+                }}
+            />
         </>
     );
 }

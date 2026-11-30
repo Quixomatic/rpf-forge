@@ -24,6 +24,7 @@ import { Input, Switch } from '@/components/ui/form';
 import { Badge, Kbd, MenuContent, MenuItem, MenuRoot, MenuTrigger, Tip } from '@/components/ui/primitives';
 import { Spinner } from '@/components/ui/activity';
 import { SettingsRow, SettingsSection } from './settings-providers';
+import { UpdateConfirmDialog, startUpdate } from '@/components/update-button';
 
 /**
  * The remaining Settings sections, each on the reference app's panel of the same name: Projects (pick a project,
@@ -685,8 +686,8 @@ export function AboutSettings() {
           ? st.message
           : st.status === 'error'
             ? `Couldn't check for updates: ${st.message}`
-            : st.status === 'installed' || st.status === 'restarting'
-              ? `rpf ${st.installedVersion ?? st.latest} is installed. Restart Forge to run it.`
+            : st.status === 'updating'
+              ? `Updating to rpf ${st.latest}…`
               : st.newer
                 ? `rpf ${st.latest} is available.${st.command ? ` Update with: ${st.command}` : ''}`
                 : st.checkedAt
@@ -730,10 +731,7 @@ export function AboutSettings() {
                             size="sm"
                             variant="outline"
                             disabled={
-                                check.isPending ||
-                                !st ||
-                                !st.enabled ||
-                                ['checking', 'installing', 'restarting'].includes(st.status)
+                                check.isPending || !st || !st.enabled || ['checking', 'updating'].includes(st.status)
                             }
                             onClick={() => check.mutate()}
                         >
@@ -766,9 +764,7 @@ export function AboutSettings() {
                         Open
                     </Button>
                 </SettingsRow>
-                {st && ['available', 'installing', 'installed', 'restarting'].includes(st.status) && (
-                    <UpdateRow st={st} />
-                )}
+                {st && ['available', 'updating'].includes(st.status) && <UpdateRow st={st} />}
             </SettingsSection>
             <SettingsSection title="Legal">
                 <SettingsRow title="Open-source licenses" description="Notices for the libraries bundled in Forge.">
@@ -1164,88 +1160,60 @@ export function SkillsSettings() {
 
 /**
  * The update itself (design §3.8 "Update", in About as the reference app has it): the installer and the exact command,
- * Update (runs it and streams its output, the same step as the sidebar's update button), then Restart Forge.
+ * and Update, which asks first and then works like the sidebar's update button (Forge stops, a helper installs and
+ * starts it again, the page reloads). A failed update shows its reason, npm's log and the installer's last lines.
  * @param st the updater state
  */
 function UpdateRow({ st }: { st: RouterOutputs['about']['update'] & {} }) {
     const trpc = useTRPC();
     const run = useMutation(trpc.about.runUpdate.mutationOptions());
-    const restart = useMutation(trpc.about.restart.mutationOptions());
-    // The installer's output so far comes with the state; new lines stream in as events.
-    const [lines, setLines] = React.useState<string[]>(st.log);
-    React.useEffect(() => {
-        const on = (e: Event) => {
-            const d = (e as CustomEvent).detail as { line?: string };
-            if (d.line !== undefined) setLines((l) => [...l, d.line!].slice(-200));
-        };
-        window.addEventListener('forge:update', on);
-        return () => window.removeEventListener('forge:update', on);
-    }, []);
-    React.useEffect(() => {
-        if (st.status === 'installing' && !st.log.length) setLines([]);
-    }, [st.status, st.log.length]);
-    const version = st.installedVersion ?? st.latest;
-    const note =
-        st.status === 'installed'
-            ? st.errorContext === 'restart'
-                ? st.message
-                : st.canRestart
-                  ? `Installed. Restart Forge to run rpf ${version}.`
-                  : `Installed. ${restart.data?.message || 'Restart Forge (Ctrl+C in its terminal, then rpf forge) to run the new version.'}`
-            : st.status === 'restarting'
-              ? 'Restarting Forge…'
-              : st.errorContext === 'install'
-                ? st.message
-                : '';
+    const [confirming, setConfirming] = React.useState(false);
+    const failed = st.status === 'available' && st.errorContext === 'install';
     return (
         <SettingsRow
-            title={`Update to rpf ${version}`}
+            title={`Update to rpf ${st.latest}`}
             description={
                 <>
-                    Runs <code className="font-mono">{st.command}</code> ({st.installer}).
-                    {lines.length > 0 && (
+                    Runs <code className="font-mono">{st.command}</code> ({st.installer}) after Forge stops, then starts
+                    Forge again.
+                    {failed && st.log.length > 0 && (
                         <pre className="mt-2 max-h-48 overflow-auto rounded-md bg-muted p-2 font-mono text-2xs whitespace-pre-wrap text-foreground/80">
-                            {lines.join('\n')}
+                            {st.log.join('\n')}
                         </pre>
                     )}
-                    {note && (
+                    {(failed || st.status === 'updating') && (
                         <span
                             className={cn(
                                 'mt-1 block',
-                                st.errorContext ? 'text-destructive-foreground' : 'text-success-foreground'
+                                failed ? 'text-destructive-foreground' : 'text-muted-foreground'
                             )}
                         >
-                            {note}
+                            {failed ? st.message : 'Forge restarts when the install is done; this page reconnects.'}
                         </span>
                     )}
                 </>
             }
         >
-            {st.status === 'installed' || st.status === 'restarting' ? (
-                <Button
-                    size="sm"
-                    disabled={st.status === 'restarting' || restart.isPending}
-                    onClick={() => restart.mutate()}
-                >
-                    {st.status === 'restarting' ? (
-                        <>
-                            <Spinner size="xs" /> Restarting…
-                        </>
-                    ) : (
-                        'Restart Forge'
-                    )}
-                </Button>
-            ) : (
-                <Button size="sm" disabled={st.status === 'installing' || run.isPending} onClick={() => run.mutate()}>
-                    {st.status === 'installing' ? (
-                        <>
-                            <Spinner size="xs" /> Updating…
-                        </>
-                    ) : (
-                        'Update'
-                    )}
-                </Button>
-            )}
+            <Button size="sm" disabled={st.status === 'updating' || run.isPending} onClick={() => setConfirming(true)}>
+                {st.status === 'updating' ? (
+                    <>
+                        <Spinner size="xs" /> Updating…
+                    </>
+                ) : failed ? (
+                    'Retry update'
+                ) : (
+                    'Update'
+                )}
+            </Button>
+            <UpdateConfirmDialog
+                open={confirming}
+                version={st.latest ?? ''}
+                onCancel={() => setConfirming(false)}
+                onConfirm={() => {
+                    setConfirming(false);
+                    void startUpdate(() => run.mutateAsync());
+                }}
+            />
         </SettingsRow>
     );
 }

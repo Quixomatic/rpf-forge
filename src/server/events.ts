@@ -13,8 +13,8 @@ export type ForgeEvent =
     | { type: 'chats'; projectId: string }
     | { type: 'projects' }
     | { type: 'settings' }
-    /** The updater: its new state on every change, an installer output line, or the installer's exit. */
-    | { type: 'update'; state?: UpdaterState; line?: string; done?: { code: number } }
+    /** The updater: its new state on every change. */
+    | { type: 'update'; state?: UpdaterState }
     | { type: 'create'; id: string; line?: string; state: string }
     /** Profiles changed; `login` reports how a sign-in started from Settings ended. */
     | { type: 'profiles'; login?: { id: string; ok: boolean; user?: string; error?: string } }

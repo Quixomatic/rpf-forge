@@ -135,12 +135,14 @@ const core: ForgeCore = {
             upd.checkedAt = new Date().toISOString();
             return { ...upd };
         },
-        run: async (onLine) => {
-            onLine('$ npm install -g @quixomatic/rpf@latest');
-            return { code: 0 };
+        // The hand-off is recorded, never real: nothing is installed and the test server doesn't exit.
+        quitAndInstall: async () => {
+            handoffs++;
+            return { id: 'job-test', target: upd.latest as string, log: join(HOME, 'update', 'update.log') };
         },
     },
 };
+let handoffs = 0;
 const upd = {
     current: '0.0.0-test',
     latest: null as string | null,
@@ -500,13 +502,16 @@ try {
     ok('about: check finds a newer version', u1.newer && u1.latest === '9.9.9');
     const upEvents = await eventsDuring(async () => {
         const r = await trpc('about.runUpdate', {}, true);
-        ok('update: the installer ran', r.code === 0);
+        ok('update: handed off (job returned)', r.accepted && r.job?.id === 'job-test' && handoffs === 1);
     });
     ok(
-        'update: output streamed, then done',
-        upEvents.some((e: any) => e.type === 'update' && /npm install/.test(e.line || '')) &&
-            upEvents.some((e: any) => e.type === 'update' && e.done?.code === 0)
+        'update: every tab hears "updating"',
+        upEvents.some((e: any) => e.type === 'update' && e.state?.status === 'updating')
     );
+    const again = await trpc('about.runUpdate', {}, true);
+    ok('update: a second click while handing off is refused', !again.accepted && handoffs === 1);
+    const dis = await trpc('about.dismissUpdate', {}, true);
+    ok('update: dismiss with no outcome is a no-op', dis.lastUpdate === null);
     const n = await trpc('about.notices');
     ok(
         'licenses: entries with license ids and text',

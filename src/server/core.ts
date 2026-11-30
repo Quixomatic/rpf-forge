@@ -244,6 +244,30 @@ export interface UpdateState {
     disabled: string;
 }
 
+/**
+ * How the last out-of-process update ended, as the helper recorded it (forge-core/src/update/update-job.ts); the
+ * relaunched Forge shows it to the page once.
+ */
+export interface UpdateOutcome {
+    id: string;
+    /** `done` once the helper finished; anything else means it is still running. */
+    phase: string;
+    ok: boolean;
+    from: string;
+    target: string;
+    /** Why it failed ('' on success). */
+    error: string;
+    /** npm's log of the run, when it named one. */
+    npmLog: string;
+    /** Other rpf processes from the install that still ran at install time. */
+    others: string[];
+    /** The installer's last output lines. */
+    tail: string[];
+    /** The helper's log file. */
+    logFile: string;
+    finishedAt: string;
+}
+
 /** rpf's update check and updater, injected so the server uses the CLI's own code and cache. */
 export interface UpdateApi {
     /** The cached state (no network). */
@@ -254,34 +278,28 @@ export interface UpdateApi {
      * @throws when the registry can't be reached (the attempt is still cached)
      */
     check(o?: { maxAgeMs?: number }): Promise<UpdateState>;
-    /** Runs the update command, streaming its output lines; resolves with its exit code. */
-    run(onLine: (line: string) => void): Promise<{ code: number }>;
     /**
-     * Before installing: releases what this process holds in the install folder (esbuild's service) and returns
-     * notes for the install log (other rpf processes still running from it).
+     * Before the update: releases what this process holds in the install folder (esbuild's service) and returns
+     * notes for the server log (other rpf processes still running from it).
      */
     prepare?(): Promise<string[]>;
-    /** After installing: removes npm's leftover old copies (`.rpf-*`) that nothing holds any more. */
-    cleanup?(): { removed: string[]; kept: string[]; skipped?: boolean };
     /**
-     * Stops this Forge and starts the newly installed `rpf forge` in its place (same port and run key, so open tabs
-     * reconnect). Absent when the process can't restart itself; Forge then tells the user how.
-     * @throws before stopping anything when the restart can't be done
+     * The update itself, after the reference app's quitAndInstall: writes the update job, starts the detached helper
+     * and makes Forge exit shortly after (so this call's answer still goes out). The helper installs once Forge is
+     * gone and starts it again on the same port. Absent when this process can't update itself (set by `rpf forge`).
+     * @returns the job's id, the version it installs and the helper's log file
+     * @throws before anything stops when the job can't be started (no newer version known, helper missing, an update
+     *   already running)
      */
-    relaunch?(): Promise<void>;
+    quitAndInstall?(): Promise<{ id: string; target: string; log: string }>;
+    /** The last update's outcome (null when none, or when it is old). */
+    lastResult?(): UpdateOutcome | null;
+    /** Forgets the last update's outcome (the page showed it). */
+    clearResult?(id: string): void;
 }
 
 /** Where the in-app updater is (the sidebar's update button and Settings › About). */
-export type UpdaterStatus =
-    | 'disabled'
-    | 'idle'
-    | 'checking'
-    | 'up-to-date'
-    | 'available'
-    | 'installing'
-    | 'installed'
-    | 'restarting'
-    | 'error';
+export type UpdaterStatus = 'disabled' | 'idle' | 'checking' | 'up-to-date' | 'available' | 'updating' | 'error';
 
 /** The updater's state, pushed to every tab as an `update` event whenever it changes. */
 export interface UpdaterState extends UpdateState {
@@ -291,13 +309,11 @@ export interface UpdaterState extends UpdateState {
     /** Why the last step failed, or why updates are unavailable ('' when neither). */
     message: string;
     /** Which step failed, when one did. */
-    errorContext: 'check' | 'install' | 'restart' | null;
-    /** The version the installer put on disk (status `installed`). */
-    installedVersion: string | null;
-    /** Forge can restart itself into the installed version (else it says how). */
-    canRestart: boolean;
-    /** The installer's latest output lines (bounded). */
+    errorContext: 'check' | 'install' | null;
+    /** The installer's last output lines, after a failed update. */
     log: string[];
+    /** The last update's outcome, until the page has shown it (dismissUpdate). */
+    lastUpdate: UpdateOutcome | null;
 }
 
 /** A profile as Settings shows it: never a secret, only which secret fields are stored. */
