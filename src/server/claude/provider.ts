@@ -1,10 +1,14 @@
 import { execFile } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { readFileSync, realpathSync } from 'node:fs';
 import { createRequire } from 'node:module';
+import { homedir } from 'node:os';
+import { join, resolve } from 'node:path';
 import type { SDKControlInitializeResponse } from '@anthropic-ai/claude-agent-sdk';
 import type { ForgeContext } from '../context.ts';
 import type { Connection, ModelInfo } from '../settings.ts';
 import { cleanEnv } from '../agent/commands.ts';
+import { expandBinaryPath, resolveUserPath } from '../home-path.ts';
 import { CLAUDE_MIN_VERSION, CLAUDE_MODELS, CLAUDE_RECOMMENDED_VERSION, compareVersions } from './model-catalog.ts';
 import {
     loadSdk,
@@ -19,7 +23,9 @@ import type { UsageLimit } from './usage.ts';
 /**
  * The Claude provider (design §10a), as the reference app structures its Claude driver:
  * - **Status** comes from a capabilities probe: the SDK's `query()` with a prompt that never yields, so no API
- *   request is sent, and its `initializationResult()` (account, models). Cached for five minutes; Refresh forces it.
+ *   request is sent, and its `initializationResult()` (account, models). Each Claude connection is probed on its own,
+ *   with its own binary, Variables and config folder (CLAUDE_CONFIG_DIR, `~` expanded), and cached per connection
+ *   for five minutes (a settings change makes it stale); Refresh forces it. Plan-limit notices are per connection too.
  *   Signed in = a token or key source, an email or a subscription type. The Claude Code version comes from the SDK's
  *   bundled build, or `<binary> --version` when the connection points at its own `claude`.
  * - **Sessions:** one long-lived query per chat (streaming input; each turn offers one prompt), closed after an
@@ -31,6 +37,10 @@ import type { UsageLimit } from './usage.ts';
 
 /** What Settings and the picker show about the Claude provider. */
 export interface ClaudeStatus {
+    /** The Claude connection this status belongs to. */
+    connectionId?: string;
+    /** The connection's config folder, absolute (CLAUDE_CONFIG_DIR as Claude Code receives it). */
+    configDir?: string;
     status: 'ready' | 'warning' | 'error' | 'unknown';
     /** "Authenticated · Claude Max Subscription", "Not authenticated", "Checking provider status" … */
     headline: string;
@@ -72,6 +82,11 @@ export interface ChatSession {
     idle?: ReturnType<typeof setTimeout>;
     /** The Safety switches the session's tool list was built for (a change reopens the session). */
     safetyKey?: string;
+    /**
+     * The Claude connection the session's process runs with (its binary, Variables and config folder): a chat moved
+     * to another connection reopens the session with that connection's environment.
+     */
+    connectionId?: string;
     /** The last result's `total_cost_usd`: the SDK reports it cumulative for the session (turn cost = the difference). */
     costTotal?: number;
     /** The session's Claude sub-agents (claude/turn.ts NativeRegistry): its gate and hooks outlive a turn. */
@@ -119,6 +134,19 @@ function bundledVersions(): { sdk: string; claude: string } {
     }
 }
 
+/**
+ * A disabled connection's status (no probe runs).
+ * @param base the status fields to keep
+ */
+function disabled(base: ClaudeStatus): ClaudeStatus {
+    return {
+        ...base,
+        status: 'warning',
+        headline: 'Disabled',
+        message: 'This Claude connection is turned off in Settings.',
+    };
+}
+
 /** `<binary> --version` → "2.1.332" ('' when it can't run). */
 function binaryVersion(bin: string): Promise<string> {
     return new Promise((resolve) => {
@@ -128,13 +156,35 @@ function binaryVersion(bin: string): Promise<string> {
     });
 }
 
+/** The probe's environment for one connection (tests replace the probe with `setProbe`). */
+export interface ProbeInput {
+    connection: Connection;
+    /** The environment Claude Code would run with (CLAUDE_CONFIG_DIR expanded). */
+    env: Record<string, string>;
+    /** The expanded binary path ('' = the SDK's bundled build). */
+    binary: string;
+}
+
+/** A capabilities probe: the connection's Claude Code → its initialization result (account, models). */
+export type ClaudeProbe = (input: ProbeInput) => Promise<SDKControlInitializeResponse>;
+
+/** A connection's last probe and the settings it ran with (a settings change makes it stale). */
+interface CachedStatus {
+    status: ClaudeStatus;
+    fingerprint: string;
+}
+
 export class ClaudeProvider {
     /** Claude Code's slash commands as its last session start listed them (the composer's `/` menu, Claude chats). */
     slashCommands: string[] = [];
     private runnerOverride: QueryRunner | null = null;
-    private cached: ClaudeStatus | null = null;
-    private probing: Promise<ClaudeStatus> | null = null;
-    private limitState: UsageLimit | null = null;
+    private probeOverride: ClaudeProbe | null = null;
+    /** Probe results per connection id. */
+    private readonly cached = new Map<string, CachedStatus>();
+    /** Probes in flight per connection id (a second caller waits for the same one). */
+    private readonly probing = new Map<string, Promise<ClaudeStatus>>();
+    /** Plan-limit notices per connection id (each connection is its own account). */
+    private readonly limits = new Map<string, UsageLimit>();
     readonly sessions = new Map<string, ChatSession>();
     readonly parked = new Map<string, Parked>();
 
@@ -143,7 +193,13 @@ export class ClaudeProvider {
     /** Uses another runner (tests: a replay of a transcript). */
     setRunner(r: QueryRunner | null): void {
         this.runnerOverride = r;
-        this.cached = null;
+        this.cached.clear();
+    }
+
+    /** Uses another capabilities probe (tests: one account per config folder). */
+    setProbe(p: ClaudeProbe | null): void {
+        this.probeOverride = p;
+        this.cached.clear();
     }
 
     /** The runner for new sessions. */
@@ -157,73 +213,207 @@ export class ClaudeProvider {
         return sdkRunner;
     }
 
-    /** The first enabled Claude connection's settings (binary path, config folder), if any. */
-    connection(): Connection | undefined {
-        return this.ctx.settings.read().connections.find((c) => c.kind === 'claude-subscription');
+    /** Every Claude connection in Settings, enabled or not, in Settings order. */
+    connections(): Connection[] {
+        return this.ctx.settings.read().connections.filter((c) => c.kind === 'claude-subscription');
+    }
+
+    /**
+     * One Claude connection.
+     * @param id the connection id; absent = the first enabled one (else the first), for callers with no chat
+     */
+    connection(id?: string): Connection | undefined {
+        const all = this.connections();
+        if (id) return all.find((c) => c.id === id);
+        return all.find((c) => c.enabled) || all[0];
+    }
+
+    /**
+     * The Variables (Settings) of a connection, with a CLAUDE_CONFIG_DIR among them expanded like the folder field
+     * (the reference app expands that variable the same way).
+     * @param c the connection
+     */
+    private variables(c: Connection): Record<string, string> {
+        const vars = this.ctx.settings.environment(c);
+        if (vars.CLAUDE_CONFIG_DIR) vars.CLAUDE_CONFIG_DIR = resolveUserPath(vars.CLAUDE_CONFIG_DIR);
+        return vars;
+    }
+
+    /**
+     * The config folder a connection's Claude Code uses, absolute: its CLAUDE_CONFIG_DIR field, else a
+     * CLAUDE_CONFIG_DIR Variable, else the one Forge inherited, else `~/.claude`.
+     * @param c the connection (absent = the default folder)
+     */
+    configDir(c?: Connection): string {
+        if (c?.homePath?.trim()) return resolveUserPath(c.homePath);
+        const fromVars = c ? this.variables(c).CLAUDE_CONFIG_DIR : '';
+        if (fromVars) return fromVars;
+        // An inherited variable is not shell-expanded (the reference app keeps a literal `~` there too).
+        const inherited = process.env.CLAUDE_CONFIG_DIR?.trim();
+        return inherited ? resolve(inherited) : join(homedir(), '.claude');
+    }
+
+    /**
+     * The executable a connection runs ('' = the SDK's bundled Claude Code), `~` expanded.
+     * @param c the connection
+     */
+    binary(c?: Connection): string {
+        return expandBinaryPath(c?.binaryPath);
+    }
+
+    /**
+     * Which Claude sessions a connection can resume: `claude:home:<config folder>` (the real path, so two
+     * connections that reach one folder through a link share it; case-folded on Windows). A chat's Claude session
+     * lives in the config folder it started in, so it only continues on a connection with the same key (the
+     * reference app's continuation group).
+     * @param c the connection
+     */
+    continuationKey(c?: Connection): string {
+        const dir = this.configDir(c);
+        let real = dir;
+        try {
+            real = realpathSync.native(dir);
+        } catch {
+            // A folder that doesn't exist yet keeps its resolved path.
+        }
+        return `claude:home:${process.platform === 'win32' ? real.toLowerCase() : real}`;
     }
 
     /**
      * The environment Claude Code runs with: the cleaned environment, the connection's Variables (Settings), then its
-     * config folder. Variables are the user's own choice, so they may set what cleaning removed.
+     * config folder, expanded. Variables are the user's own choice, so they may set what cleaning removed.
+     * @param c the connection
      */
     env(c?: Connection): Record<string, string> {
         const env = cleanEnv(process.env);
-        if (c) Object.assign(env, this.ctx.settings.environment(c));
-        if (c?.homePath) env.CLAUDE_CONFIG_DIR = c.homePath;
+        if (c) Object.assign(env, this.variables(c));
+        if (c?.homePath?.trim()) env.CLAUDE_CONFIG_DIR = resolveUserPath(c.homePath);
         return env;
     }
 
-    /** The latest plan-limit notice. */
-    get limit(): UsageLimit | null {
-        // A limit whose reset time has passed no longer blocks.
-        if (this.limitState?.resetsAt && Date.parse(this.limitState.resetsAt) < Date.now()) this.limitState = null;
-        return this.limitState;
-    }
-
-    /** Records a plan-limit notice (null clears it) and tells the UI. */
-    setLimit(l: UsageLimit | null): void {
-        this.limitState = l;
-        if (this.cached) this.cached.limit = l;
-        this.ctx.bus.emit({ type: 'claude' });
+    /**
+     * What a probe depends on (enabled, binary, config folder, Variables), hashed: a cached status whose connection
+     * changed since is stale.
+     * @param c the connection
+     */
+    private fingerprint(c: Connection): string {
+        const parts = JSON.stringify([c.enabled, this.binary(c), this.configDir(c), this.ctx.settings.environment(c)]);
+        return createHash('sha256').update(parts).digest('hex');
     }
 
     /**
-     * The provider's status (probe cached for five minutes).
+     * A connection's latest plan-limit notice (a limit whose reset time has passed no longer blocks).
+     * @param id the connection id (absent = the default connection)
+     */
+    limitFor(id?: string): UsageLimit | null {
+        const key = id ?? this.connection()?.id ?? '';
+        const l = this.limits.get(key);
+        if (l?.resetsAt && Date.parse(l.resetsAt) < Date.now()) {
+            this.limits.delete(key);
+            return null;
+        }
+        return l || null;
+    }
+
+    /**
+     * Records a connection's plan-limit notice (null clears it) and tells the UI.
+     * @param id the connection id (absent with null = clear every connection's)
+     * @param l the notice
+     */
+    setLimit(id: string | undefined, l: UsageLimit | null): void {
+        if (!id) {
+            if (l) return;
+            this.limits.clear();
+        } else if (l) this.limits.set(id, l);
+        else this.limits.delete(id);
+        this.ctx.bus.emit({ type: 'claude' });
+    }
+
+    /** A status with the connection's current limit notice. */
+    private withLimit(s: ClaudeStatus, id: string): ClaudeStatus {
+        return { ...s, limit: this.limitFor(id) };
+    }
+
+    /**
+     * A connection's status (its probe cached five minutes, per connection).
+     * @param id the connection id (absent = the default connection)
      * @param force run the probe now (Refresh)
      */
-    async status(force = false): Promise<ClaudeStatus> {
-        const fresh = this.cached?.checkedAt && Date.now() - Date.parse(this.cached.checkedAt) < PROBE_TTL_MS;
-        if (this.cached && fresh && !force) return this.cached;
-        if (!this.probing)
-            this.probing = this.probe().finally(() => {
-                this.probing = null;
-            });
-        const s = await this.probing;
-        this.cached = s;
+    async status(id?: string, force = false): Promise<ClaudeStatus> {
+        const c = this.connection(id);
+        if (!c) return this.peek(id);
+        const fingerprint = this.fingerprint(c);
+        const hit = this.cached.get(c.id);
+        const fresh =
+            hit?.fingerprint === fingerprint &&
+            !!hit.status.checkedAt &&
+            Date.now() - Date.parse(hit.status.checkedAt) < PROBE_TTL_MS;
+        if (hit && fresh && !force) return this.withLimit(hit.status, c.id);
+        let running = this.probing.get(c.id);
+        if (!running) {
+            running = this.probe(c).finally(() => this.probing.delete(c.id));
+            this.probing.set(c.id, running);
+        }
+        const s = await running;
+        this.cached.set(c.id, { status: s, fingerprint });
         this.ctx.bus.emit({ type: 'claude' });
-        return s;
+        return this.withLimit(s, c.id);
     }
 
-    /** The status without probing (Settings' first paint). */
-    peek(): ClaudeStatus {
-        return (
-            this.cached || {
-                status: 'unknown',
-                headline: 'Checking provider status',
-                message: 'Claude provider status has not been checked in this session yet.',
-                version: '',
-                sdkVersion: '',
-                models: CLAUDE_MODELS,
-                limit: this.limitState,
-            }
-        );
+    /**
+     * Every Claude connection's status, probed side by side (each with its own environment).
+     * @param force run every probe now (Refresh)
+     * @returns statuses by connection id
+     */
+    async statusAll(force = false): Promise<Record<string, ClaudeStatus>> {
+        const all = this.connections();
+        const out: Record<string, ClaudeStatus> = {};
+        const results = await Promise.all(all.map((c) => this.status(c.id, force)));
+        all.forEach((c, i) => (out[c.id] = results[i]!));
+        return out;
     }
 
-    /** Runs the capabilities probe. */
-    private async probe(): Promise<ClaudeStatus> {
-        const c = this.connection();
-        const v = bundledVersions();
+    /**
+     * A connection's status without probing (Settings' first paint): its cached probe while the connection's
+     * settings are unchanged, else "unknown" (the UI then asks for a probe).
+     * @param id the connection id (absent = the default connection)
+     */
+    peek(id?: string): ClaudeStatus {
+        const c = this.connection(id);
+        const key = c?.id ?? id ?? '';
+        const hit = c ? this.cached.get(c.id) : undefined;
+        if (c && hit && hit.fingerprint === this.fingerprint(c)) return this.withLimit(hit.status, key);
         const base: ClaudeStatus = {
+            connectionId: c?.id,
+            configDir: this.configDir(c),
+            status: 'unknown',
+            headline: 'Checking provider status',
+            message: 'Claude provider status has not been checked in this session yet.',
+            version: '',
+            sdkVersion: '',
+            models: CLAUDE_MODELS,
+            limit: this.limitFor(key),
+        };
+        return c && !c.enabled ? disabled(base) : base;
+    }
+
+    /** Every Claude connection's status without probing, by connection id. */
+    peekAll(): Record<string, ClaudeStatus> {
+        const out: Record<string, ClaudeStatus> = {};
+        for (const c of this.connections()) out[c.id] = this.peek(c.id);
+        return out;
+    }
+
+    /**
+     * Runs one connection's capabilities probe, with that connection's binary, Variables and config folder.
+     * @param c the connection
+     */
+    private async probe(c: Connection): Promise<ClaudeStatus> {
+        const v = bundledVersions();
+        const binary = this.binary(c);
+        const base: ClaudeStatus = {
+            connectionId: c.id,
+            configDir: this.configDir(c),
             status: 'unknown',
             headline: '',
             message: '',
@@ -231,12 +421,11 @@ export class ClaudeProvider {
             sdkVersion: v.sdk,
             models: CLAUDE_MODELS,
             checkedAt: new Date().toISOString(),
-            limit: this.limitState,
+            limit: null,
         };
-        if (c && !c.enabled)
-            return { ...base, status: 'warning', headline: 'Disabled', message: 'Claude is turned off in Settings.' };
-        if (c?.binaryPath) {
-            base.version = await binaryVersion(c.binaryPath);
+        if (!c.enabled) return disabled(base);
+        if (binary) {
+            base.version = await binaryVersion(binary);
             if (!base.version)
                 return {
                     ...base,
@@ -251,7 +440,7 @@ export class ClaudeProvider {
             base.advisory = `Limited support: update Claude Code to ${CLAUDE_RECOMMENDED_VERSION} or newer`;
         let init: SDKControlInitializeResponse;
         try {
-            init = await this.initResult(c);
+            init = await this.initResult(c, binary);
         } catch (e) {
             const msg = String((e as Error)?.message || e);
             return {
@@ -270,7 +459,9 @@ export class ClaudeProvider {
                 models,
                 status: 'error',
                 headline: 'Not authenticated',
-                message: 'Claude Code is not signed in. Run `claude auth login` in a terminal, then Refresh.',
+                message: c.homePath?.trim()
+                    ? `Claude Code is not signed in for ${base.configDir}. Run \`claude auth login\` with CLAUDE_CONFIG_DIR set to that folder, then Refresh.`
+                    : 'Claude Code is not signed in. Run `claude auth login` in a terminal, then Refresh.',
             };
         const label = authLabel(init.account);
         return {
@@ -294,8 +485,19 @@ export class ClaudeProvider {
         return out;
     }
 
-    /** The SDK's initialization result, from a query that never sends a prompt. */
-    private async initResult(c?: Connection): Promise<SDKControlInitializeResponse> {
+    /**
+     * The SDK's initialization result, from a query that never sends a prompt.
+     * @param c the connection
+     * @param binary its expanded binary path ('' = bundled)
+     */
+    private async initResult(c: Connection, binary: string): Promise<SDKControlInitializeResponse> {
+        const env = {
+            ...this.env(c),
+            ENABLE_CLAUDEAI_MCP_SERVERS: 'false',
+            CLAUDE_CODE_AUTO_CONNECT_IDE: '0',
+            CLAUDE_CODE_IDE_SKIP_AUTO_INSTALL: '1',
+        };
+        if (this.probeOverride) return this.probeOverride({ connection: c, env, binary });
         const r = this.runner();
         if (r.kind.startsWith('replay:')) {
             // A replay's account comes from its transcript (metadata.account), else a signed-in test account.
@@ -328,13 +530,8 @@ export class ClaudeProvider {
                 allowedTools: [],
                 mcpServers: {},
                 strictMcpConfig: true,
-                ...(c?.binaryPath ? { pathToClaudeCodeExecutable: c.binaryPath } : {}),
-                env: {
-                    ...this.env(c),
-                    ENABLE_CLAUDEAI_MCP_SERVERS: 'false',
-                    CLAUDE_CODE_AUTO_CONNECT_IDE: '0',
-                    CLAUDE_CODE_IDE_SKIP_AUTO_INSTALL: '1',
-                },
+                ...(binary ? { pathToClaudeCodeExecutable: binary } : {}),
+                env,
                 stderr: () => {},
             },
         });

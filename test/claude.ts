@@ -7,13 +7,15 @@
  *   bun run test/claude.ts
  */
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { homedir, tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
 import { startForge, type ForgeCore } from '../src/server/index.ts';
 import { claudeTools, makeGate } from '../src/server/claude/gate.ts';
 import { outcomeOf, readRateLimit, turnCost, turnTokens } from '../src/server/claude/usage.ts';
 import { compileEffort } from '../src/server/claude/model-catalog.ts';
 import { replayRunner, subsetMatches } from '../src/server/claude/query-runner.ts';
+import { expandBinaryPath, expandHomePath, resolveUserPath } from '../src/server/home-path.ts';
+import { readUsage } from '../src/server/usage.ts';
 
 process.env.FORGE_CLAUDE_REPLAY_DELAY_MS = '0';
 let failed = 0;
@@ -953,6 +955,205 @@ try {
         r.chunks.some((x) => x.type === 'error' && /expected the prompt/.test(x.errorText))
     );
     await waitIdle(c.id);
+
+    // Several Claude connections (the reference app's "Multiple accounts"): paths expand, each connection probes and
+    // caches its own status with its own CLAUDE_CONFIG_DIR, a chat on the second runs with its folder, and a chat's
+    // Claude session only continues on a connection sharing that folder.
+    {
+        const H0 = join(TMP, 'userhome');
+        ok('paths: ~ is the home folder', expandHomePath('~', H0) === H0);
+        ok('paths: ~/ expands', expandHomePath('~/.claude_alt', H0) === join(H0, '.claude_alt'));
+        ok('paths: ~\\ expands', expandHomePath('~\\.claude_alt', H0) === join(H0, '.claude_alt'));
+        ok('paths: ~user is left alone', expandHomePath('~other/x', H0) === '~other/x');
+        ok('paths: absolute is unchanged', expandHomePath(join(H0, 'x'), H0) === join(H0, 'x'));
+        ok(
+            'paths: a folder resolves to absolute',
+            resolveUserPath('  ~/.claude_alt  ', H0) === join(H0, '.claude_alt')
+        );
+        ok(
+            'paths: a relative folder resolves from the working folder',
+            resolveUserPath('rel/dir', H0) === resolve('rel/dir')
+        );
+        ok('paths: empty stays empty', resolveUserPath('', H0) === '' && expandBinaryPath(undefined, H0) === '');
+        ok('paths: a bare binary name stays a PATH lookup', expandBinaryPath('claude', H0) === 'claude');
+        ok('paths: a binary under ~ expands', expandBinaryPath('~/bin/claude', H0) === join(H0, 'bin', 'claude'));
+
+        const claude = srv.ctx.claude;
+        const altDir = join(homedir(), '.forge-test-claude-alt');
+        await trpc(
+            'settings.saveConnection',
+            {
+                connection: {
+                    id: 'claude-alt',
+                    kind: 'claude-subscription',
+                    name: 'Claude Alt',
+                    homePath: '~/.forge-test-claude-alt',
+                },
+            },
+            true
+        );
+        const saved = (await trpc('settings.get')).connections.find((x: any) => x.id === 'claude-alt');
+        ok('paths: the stored folder keeps what the user typed', saved?.homePath === '~/.forge-test-claude-alt');
+        ok(
+            'paths: the connection env carries the expanded folder',
+            claude.env(claude.connection('claude-alt')).CLAUDE_CONFIG_DIR === altDir
+        );
+        ok(
+            'paths: the default connection sets no folder',
+            !claude.env(claude.connection('claude')).CLAUDE_CONFIG_DIR || !!process.env.CLAUDE_CONFIG_DIR
+        );
+        ok(
+            'continuation: two folders, two keys',
+            claude.continuationKey(claude.connection('claude')) !==
+                claude.continuationKey(claude.connection('claude-alt'))
+        );
+
+        // A probe that answers by config folder, as Claude Code does: each folder is its own account.
+        const probed: { id: string; dir: string | undefined }[] = [];
+        claude.setProbe(async ({ connection, env }) => {
+            probed.push({ id: connection.id, dir: env.CLAUDE_CONFIG_DIR });
+            const alt = env.CLAUDE_CONFIG_DIR === altDir;
+            return {
+                models: [],
+                account: alt
+                    ? { email: 'alt@example.test', subscriptionType: 'max', tokenSource: 'oauth' }
+                    : { email: 'main@example.test', subscriptionType: 'max20', tokenSource: 'oauth' },
+            } as any;
+        });
+        const peekBefore = await trpc('claude.statuses');
+        ok(
+            'status: both connections listed, unchecked after a probe change',
+            peekBefore.claude?.status === 'unknown' && peekBefore['claude-alt']?.status === 'unknown',
+            JSON.stringify(peekBefore)
+        );
+        const all = await trpc('claude.refreshAll', undefined, true);
+        ok(
+            'status: each connection shows its own account',
+            all.claude?.message === 'Signed in as main@example.test' &&
+                all['claude-alt']?.message === 'Signed in as alt@example.test' &&
+                /Ultra/.test(all.claude.headline) &&
+                /Max/.test(all['claude-alt'].headline),
+            JSON.stringify(all)
+        );
+        ok(
+            'status: each probe ran with its own CLAUDE_CONFIG_DIR',
+            probed.length === 2 &&
+                probed.find((p) => p.id === 'claude-alt')?.dir === altDir &&
+                probed.find((p) => p.id === 'claude')?.dir !== altDir,
+            JSON.stringify(probed)
+        );
+        ok('status: the folder shown is the expanded one', all['claude-alt'].configDir === altDir);
+        const one = await trpc('claude.status', { connectionId: 'claude-alt' });
+        ok('status: one connection by id', one.message === 'Signed in as alt@example.test');
+        await trpc('claude.refreshAll', { force: false }, true);
+        ok('cache: a fresh probe is reused per connection', probed.length === 2, String(probed.length));
+        await trpc('claude.refresh', { connectionId: 'claude-alt' }, true);
+        ok(
+            'cache: Refresh on one card probes only that connection',
+            probed.length === 3 && probed[2]!.id === 'claude-alt',
+            JSON.stringify(probed)
+        );
+        // A changed folder makes that connection's cached status stale (the UI probes it again).
+        await trpc(
+            'settings.saveConnection',
+            {
+                connection: {
+                    id: 'claude-alt',
+                    kind: 'claude-subscription',
+                    name: 'Claude Alt',
+                    homePath: '~/.forge-test-claude-other',
+                },
+            },
+            true
+        );
+        const stale = await trpc('claude.statuses');
+        ok(
+            'cache: a settings change makes only that connection stale',
+            stale['claude-alt'].status === 'unknown' && stale.claude.status === 'ready',
+            JSON.stringify(stale)
+        );
+        await trpc(
+            'settings.saveConnection',
+            {
+                connection: {
+                    id: 'claude-alt',
+                    kind: 'claude-subscription',
+                    name: 'Claude Alt',
+                    homePath: '~/.forge-test-claude-alt',
+                },
+            },
+            true
+        );
+        const models2 = await trpc('models');
+        const mm = models2.find((g: any) => g.connectionId === 'claude');
+        const ma = models2.find((g: any) => g.connectionId === 'claude-alt');
+        ok(
+            'picker: each Claude connection carries its own continuation key',
+            !!mm?.continuationKey && !!ma?.continuationKey && mm.continuationKey !== ma.continuationKey
+        );
+        claude.setProbe(null);
+
+        // A chat on the second connection: its session runs with that folder, and usage names the connection.
+        use('simple');
+        const base = replayRunner(process.env.FORGE_CLAUDE_REPLAY!, { delayMs: 0 });
+        const opened: any[] = [];
+        claude.setRunner({
+            kind: base.kind,
+            open(o) {
+                opened.push(o);
+                return base.open(o);
+            },
+        });
+        const altSel = { connectionId: 'claude-alt', model: 'claude-sonnet-5-5' };
+        const ac = await trpc('chats.create', { projectId: pid }, true);
+        await trpc('chats.setModel', { projectId: pid, chatId: ac.id, model: altSel }, true);
+        const ar = await send(pid, ac.id, 'Say hello');
+        ok(
+            'alt: the turn completes',
+            ar.chunks.some((x) => x.type === 'finish') && !ar.chunks.some((x) => x.type === 'error'),
+            JSON.stringify(ar.chunks.filter((x) => x.type === 'error'))
+        );
+        await waitIdle(ac.id);
+        ok(
+            'alt: the session runs with the expanded CLAUDE_CONFIG_DIR',
+            opened.length === 1 && opened[0].env?.CLAUDE_CONFIG_DIR === altDir,
+            opened[0]?.env?.CLAUDE_CONFIG_DIR
+        );
+        const arec = await trpc('chats.get', { projectId: pid, chatId: ac.id });
+        ok(
+            'alt: the chat records the session folder key',
+            arec.sdkSessionId && arec.sdkContinuationKey === ma.continuationKey,
+            arec.sdkContinuationKey
+        );
+        const rows = readUsage(HOME, pid).filter((x) => x.chatId === ac.id);
+        ok(
+            'alt: usage records the connection',
+            rows.length > 0 && rows.every((x) => x.connectionId === 'claude-alt'),
+            JSON.stringify(rows.map((x) => x.connectionId))
+        );
+        // Moving the chat to a connection with another folder is refused (its session lives in the other folder).
+        await trpc('chats.setModel', { projectId: pid, chatId: ac.id, model: sel }, true);
+        const moved = await send(pid, ac.id, 'Say hello');
+        ok(
+            'continuation: another folder cannot resume the chat',
+            moved.status === 409 && moved.body.code === 'claude_account_mismatch',
+            JSON.stringify(moved.body)
+        );
+        ok('continuation: no session opened for the refused turn', opened.length === 1);
+        // Plan limits are per connection: a limit on the second account does not block the first.
+        claude.setLimit('claude-alt', {
+            blocked: true,
+            message: 'Alt limit',
+            resetsAt: new Date(Date.now() + 3600_000).toISOString(),
+        } as any);
+        const lm = await trpc('claude.status', { connectionId: 'claude' });
+        const la = await trpc('claude.status', { connectionId: 'claude-alt' });
+        ok('limit: per connection', !lm.limit && la.limit?.message === 'Alt limit');
+        await trpc('claude.clearLimit', { connectionId: 'claude-alt' }, true);
+        ok('limit: cleared per connection', !(await trpc('claude.status', { connectionId: 'claude-alt' })).limit);
+        claude.setRunner(null);
+        await trpc('settings.removeConnection', { id: 'claude-alt' }, true);
+    }
 } catch (e) {
     failed++;
     console.log('FAIL  threw', e);

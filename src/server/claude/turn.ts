@@ -389,7 +389,9 @@ export function runClaudeTurn(
         // the same way, before the next turn).
         const safetyKey = `${safety.remoteWrites ? 1 : 0}${safety.browserWrites ? 1 : 0}${planMode ? 'p' : 'b'}`;
         const open = provider.sessions.get(chat.id);
-        if (open && open.safetyKey === safetyKey) return open;
+        // A session runs with one connection's environment: another connection (even one sharing the config folder)
+        // reopens it, resuming the same conversation.
+        if (open && open.safetyKey === safetyKey && open.connectionId === conn.id) return open;
         if (open) provider.closeSession(chat.id);
         // rpf's tools as Forge classifies them (the same CLI entry Claude Code starts below lists the same tools).
         const defs = await withTimeout(ctx.mcp.definitions(project.id), 20_000, null);
@@ -412,6 +414,9 @@ export function runClaudeTurn(
             ''
         );
         const resume = (chat as any).sdkSessionId as string | undefined;
+        // The session (new or resumed) lives in this connection's config folder; run.ts refused a turn whose chat
+        // resumes from another folder, so recording the key here also covers chats saved before the key existed.
+        chat.sdkContinuationKey = provider.continuationKey(conn);
         const sessionId = resume || randomUUID();
         const cs: ChatSession = {
             chatId: chat.id,
@@ -420,6 +425,7 @@ export function runClaudeTurn(
             sessionId,
             turn: null,
             safetyKey,
+            connectionId: conn.id,
             // A resumed session restores Claude's running cost total, so turn costs count from the chat's last total.
             costTotal: resume ? ctx.store.chat(project.id, chat.id)?.sdkCostTotal : undefined,
         };
@@ -470,7 +476,9 @@ export function runClaudeTurn(
             disallowedTools: [...DISALLOWED_TOOLS, ...hidden],
             thinking: { type: 'adaptive', display: 'summarized' } as any,
             settings: { showThinkingSummaries: true } as any,
-            ...(conn.binaryPath ? { pathToClaudeCodeExecutable: conn.binaryPath } : {}),
+            // The connection's own binary and config folder (CLAUDE_CONFIG_DIR), `~` expanded: a chat on a second
+            // account's connection runs signed in as that account.
+            ...(provider.binary(conn) ? { pathToClaudeCodeExecutable: provider.binary(conn) } : {}),
             env: provider.env(conn),
             stderr: () => {},
             // Forge's sub-agent types (§8.2); the gate refuses any other subagent_type.
@@ -984,7 +992,7 @@ export function runClaudeTurn(
         const shaped = claudeAttachmentContent(m, { home: ctx.core.home, projectId: project.id, dir: project.path });
         const prompt = expandSkillsForClaude(
             shaped ? shaped.text : plain,
-            listSkills(project.path, ctx.core.skillsDir?.(), conn.homePath || undefined)
+            listSkills(project.path, ctx.core.skillsDir?.(), provider.configDir(conn))
         );
         // The effort prefix goes first; a skill command keeps its own block so it still starts one.
         const skillCommand = !Array.isArray(prompt) && prompt !== plain && prompt.startsWith('/');
@@ -1141,6 +1149,7 @@ export function runClaudeTurn(
                     }
                     if (m.session_id && m.session_id !== (chat as any).sdkSessionId) {
                         (chat as any).sdkSessionId = m.session_id;
+                        chat.sdkContinuationKey = provider.continuationKey(conn);
                         cs.sessionId = m.session_id;
                     }
                     // A sub-agent's frames (§8.2): routed by parent_tool_use_id into its own chat.
@@ -1333,7 +1342,7 @@ export function runClaudeTurn(
                     if (m.type === 'rate_limit_event') {
                         const l = readRateLimit((m as any).rate_limit_info);
                         turn.limit = l;
-                        provider.setLimit(l);
+                        provider.setLimit(conn.id, l);
                         continue;
                     }
                     if (m.type === 'result') {
@@ -1402,9 +1411,11 @@ export function runClaudeTurn(
                     const c = ctx.store.chat(project.id, chat.id);
                     if (c) {
                         delete (c as any).sdkSessionId;
+                        delete c.sdkContinuationKey;
                         ctx.store.saveChat(project.id, c);
                     }
                     delete (chat as any).sdkSessionId;
+                    delete chat.sdkContinuationKey;
                 }
                 writer.write({
                     type: 'error',
@@ -1436,7 +1447,7 @@ export function runClaudeTurn(
                 return;
             }
             const outcome = outcomeOf(result, turn.limit);
-            if (!outcome.usageLimited && provider.limit?.blocked) provider.setLimit(null);
+            if (!outcome.usageLimited && provider.limitFor(conn.id)?.blocked) provider.setLimit(conn.id, null);
             const tokens = segments ? addTokens(segments, turnTokens(result)) : turnTokens(result);
             const costTotal = Number((result as any).total_cost_usd || 0);
             const apiEquivalent = turnCost(costTotal, cs.costTotal);
@@ -1466,6 +1477,7 @@ export function runClaudeTurn(
             const msgs = messages as ForgeUIMessage[];
             persist(msgs, (c) => {
                 (c as any).sdkSessionId = (chat as any).sdkSessionId;
+                c.sdkContinuationKey = chat.sdkContinuationKey;
                 if (chat.compactions) c.compactions = chat.compactions;
                 if (costAfter !== undefined) c.sdkCostTotal = costAfter;
             });

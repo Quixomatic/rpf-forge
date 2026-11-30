@@ -87,10 +87,11 @@ function useDebounced<T>(value: T, ms: number): T {
 /**
  * The skills for a project (shared by the `$` menu and the chips, which need the names to know what to draw).
  * @param projectId the open project
+ * @param connectionId a Claude chat's connection (its personal skills come from that connection's config folder)
  */
-export function useComposerSkills(projectId: string | undefined) {
+export function useComposerSkills(projectId: string | undefined, connectionId?: string) {
     const trpc = useTRPC();
-    return useQuery({ ...trpc.composer.skills.queryOptions({ projectId }), staleTime: 30_000 });
+    return useQuery({ ...trpc.composer.skills.queryOptions({ projectId, connectionId }), staleTime: 30_000 });
 }
 
 /**

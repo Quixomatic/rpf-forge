@@ -116,19 +116,22 @@ const effortWord = (efforts: EffortOption[], id?: string) => efforts.find((e) =>
  * The model picker (the reference app's provider model picker): the trigger shows the provider glyph, the model and
  * its reasoning level; the popup lists connections and their models, and, for models with reasoning levels, a
  * Reasoning column on the right (w-48, muted) with the model's default marked. Unready connections point to
- * Settings.
+ * Settings. A chat with a Claude session offers only the Claude connections that share its config folder.
  * @param open / onOpenChange optional control of the popup (the composer's /model opens it)
+ * @param lockedContinuationKey the chat's Claude session key: Claude connections with another key are unavailable
  */
 export function ModelPicker({
     value,
     onChange,
     open,
     onOpenChange,
+    lockedContinuationKey,
 }: {
     value: ModelChoice | null;
     onChange: (m: ModelChoice) => void;
     open?: boolean;
     onOpenChange?: (open: boolean) => void;
+    lockedContinuationKey?: string;
 }) {
     const trpc = useTRPC();
     const groups = useQuery(trpc.models.queryOptions());
@@ -162,41 +165,62 @@ export function ModelPicker({
             <MenuContent side="top" align="end" className={cn('min-w-56', efforts.length > 0 && 'p-0')}>
                 <div className={cn(efforts.length > 0 && 'flex max-h-86.5')}>
                     <div className={cn(efforts.length > 0 && 'min-w-56 overflow-y-auto p-1')}>
-                        {groups.data?.map((g, gi) => (
-                            <React.Fragment key={g.connectionId}>
-                                {gi > 0 && <MenuSeparator />}
-                                <MenuLabel className="flex items-center gap-1.5">
-                                    <ProviderGlyph kind={g.kind} name={g.name} accent={g.accentColor} badge={g.badge} />
-                                    {g.name}
-                                    {!g.ready && (
-                                        <span className="ml-1 text-warning-foreground">
-                                            · {g.kind === 'claude-subscription' ? 'not signed in' : 'no key'}
-                                        </span>
-                                    )}
-                                </MenuLabel>
-                                {g.models.map((m) => {
-                                    const on = value?.connectionId === g.connectionId && value.model === m.id;
-                                    return (
-                                        <MenuItem
-                                            key={m.id}
-                                            disabled={!g.ready}
-                                            closeOnClick={!(g as any).efforts?.length}
-                                            onClick={() =>
-                                                onChange({
-                                                    connectionId: g.connectionId,
-                                                    model: m.id,
-                                                    // A model switch keeps a chosen level only within the same connection.
-                                                    ...(on && value?.effort ? { effort: value.effort } : {}),
-                                                })
-                                            }
-                                        >
-                                            <span className="flex-1">{m.name || m.id}</span>
-                                            {on && <CheckIcon className="!text-foreground" />}
-                                        </MenuItem>
-                                    );
-                                })}
-                            </React.Fragment>
-                        ))}
+                        {groups.data?.map((g, gi) => {
+                            // The chat's Claude session lives in another config folder (another account).
+                            const otherAccount =
+                                !!lockedContinuationKey &&
+                                g.kind === 'claude-subscription' &&
+                                g.continuationKey !== lockedContinuationKey;
+                            return (
+                                <React.Fragment key={g.connectionId}>
+                                    {gi > 0 && <MenuSeparator />}
+                                    <MenuLabel className="flex items-center gap-1.5">
+                                        <ProviderGlyph
+                                            kind={g.kind}
+                                            name={g.name}
+                                            accent={g.accentColor}
+                                            badge={g.badge}
+                                        />
+                                        {g.name}
+                                        {otherAccount ? (
+                                            <span
+                                                className="ml-1 text-muted-foreground"
+                                                title="This chat's Claude session lives in another config folder. Start a new chat to use this account."
+                                            >
+                                                · new chat only
+                                            </span>
+                                        ) : (
+                                            !g.ready && (
+                                                <span className="ml-1 text-warning-foreground">
+                                                    · {g.kind === 'claude-subscription' ? 'not signed in' : 'no key'}
+                                                </span>
+                                            )
+                                        )}
+                                    </MenuLabel>
+                                    {g.models.map((m) => {
+                                        const on = value?.connectionId === g.connectionId && value.model === m.id;
+                                        return (
+                                            <MenuItem
+                                                key={m.id}
+                                                disabled={!g.ready || otherAccount}
+                                                closeOnClick={!(g as any).efforts?.length}
+                                                onClick={() =>
+                                                    onChange({
+                                                        connectionId: g.connectionId,
+                                                        model: m.id,
+                                                        // A model switch keeps a chosen level only within the same connection.
+                                                        ...(on && value?.effort ? { effort: value.effort } : {}),
+                                                    })
+                                                }
+                                            >
+                                                <span className="flex-1">{m.name || m.id}</span>
+                                                {on && <CheckIcon className="!text-foreground" />}
+                                            </MenuItem>
+                                        );
+                                    })}
+                                </React.Fragment>
+                            );
+                        })}
                     </div>
                     {efforts.length > 0 && value && (
                         <div className="flex w-48 shrink-0 flex-col border-l border-border/70 bg-muted/40 p-1">
@@ -392,6 +416,7 @@ export function Composer({
     onResume,
     onSteerQueued,
     onEditLastQueued,
+    claudeLock,
 }: {
     /**
      * Sends the text and the uploaded attachments (file parts naming the store's ids). While a turn runs, `alternate`
@@ -434,6 +459,8 @@ export function Composer({
     onSteerQueued?: () => void;
     /** Alt+Up: the last queued message into the field for editing. */
     onEditLastQueued?: () => void;
+    /** The chat's Claude session key (its config folder): the picker keeps Claude choices to that folder. */
+    claudeLock?: string;
 }) {
     const [text, setText] = React.useState(initialText);
     const editor = React.useRef<PromptEditorHandle>(null);
@@ -489,7 +516,8 @@ export function Composer({
     const refList = useQuery({ ...trpc.refs.list.queryOptions({ projectId: projectId || '' }), enabled: !!projectId });
     for (const r of refList.data?.refs || []) referenceTitles.set(r.id, r.title);
     const claude = groups.data?.find((g) => g.connectionId === model?.connectionId)?.kind === 'claude-subscription';
-    const skills = useComposerSkills(projectId);
+    // A Claude chat's personal skills come from its connection's config folder.
+    const skills = useComposerSkills(projectId, claude ? model?.connectionId : undefined);
     // Descriptions by name: the chips draw only names that exist and show the description as their tooltip.
     const skillMap = React.useMemo(
         () => new Map((skills.data || []).map((s) => [s.name, s.description] as const)),
@@ -859,6 +887,7 @@ export function Composer({
                             <SafetyChip value={safety} onChange={onSafety} />
                             <ModelPicker
                                 value={model}
+                                lockedContinuationKey={claudeLock}
                                 onChange={onModel}
                                 open={modelOpen}
                                 onOpenChange={setModelOpen}

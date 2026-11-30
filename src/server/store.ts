@@ -191,6 +191,11 @@ export interface ChatRecord {
     /** Claude subscription: the Agent SDK's session id, so the next turn resumes the conversation. */
     sdkSessionId?: string;
     /**
+     * Claude subscription: the continuation key (ClaudeProvider.continuationKey, the config folder) the session
+     * lives under. Only a Claude connection with the same key can resume it (the model picker and run.ts enforce it).
+     */
+    sdkContinuationKey?: string;
+    /**
      * Claude subscription: Claude's running `total_cost_usd` for the session after the chat's last turn. A resumed
      * session restores that total, so the next turn's cost is the difference from this (claude/usage.ts turnCost).
      */

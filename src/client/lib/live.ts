@@ -117,7 +117,7 @@ export function useLiveEvents(): void {
                         if (e.login) window.dispatchEvent(new CustomEvent('forge:login', { detail: e.login }));
                         break;
                     case 'claude':
-                        qc.invalidateQueries({ queryKey: trpc.claude.status.queryKey() });
+                        qc.invalidateQueries({ queryKey: trpc.claude.pathKey() });
                         qc.invalidateQueries({ queryKey: trpc.models.queryKey() });
                         break;
                 }

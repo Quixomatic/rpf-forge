@@ -105,8 +105,9 @@ export function WelcomePage() {
     const profilesQ = useQuery({ ...trpc.profiles.list.queryOptions(), retry: false });
     const settingsQ = useQuery(trpc.settings.get.queryOptions());
     const projects = useQuery(trpc.projects.list.queryOptions());
-    const claude = useQuery(trpc.claude.status.queryOptions());
-    const refreshClaude = useMutation(trpc.claude.refresh.mutationOptions());
+    // Every Claude connection's status (each its own account), by connection id.
+    const claude = useQuery(trpc.claude.statuses.queryOptions());
+    const refreshClaude = useMutation(trpc.claude.refreshAll.mutationOptions());
     const done = useMutation(trpc.settings.setOnboarded.mutationOptions());
     const open = useOpenProject();
     const [addingInstance, setAddingInstance] = React.useState(false);
@@ -117,16 +118,18 @@ export function WelcomePage() {
     const profiles = profilesQ.data?.profiles || [];
     const hasClaude = ((settingsQ.data?.connections || []) as any[]).some((c) => c.kind === 'claude-subscription');
     // The first look at a Claude connection runs its probe (no API request), as the providers panel does.
+    const unchecked = Object.values(claude.data || {}).some((x) => x.status === 'unknown');
     React.useEffect(() => {
-        if (hasClaude && claude.data?.status === 'unknown' && !refreshClaude.isPending) refreshClaude.mutate();
+        if (hasClaude && unchecked && !refreshClaude.isPending) refreshClaude.mutate({ force: false });
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [hasClaude, claude.data?.status]);
+    }, [hasClaude, unchecked]);
     const conns = ((settingsQ.data?.connections || []) as any[]).filter((c) => c.kind !== 'mock' || meta.data?.devMock);
     const list = projects.data || [];
     const instanceReady = profiles.some((p: any) => p.verifiedAt);
     const providerReady = conns.some(
         (c) =>
-            c.enabled && (c.kind === 'claude-subscription' ? claude.data?.status === 'ready' : !c.needsKey || c.key.set)
+            c.enabled &&
+            (c.kind === 'claude-subscription' ? claude.data?.[c.id]?.status === 'ready' : !c.needsKey || c.key.set)
     );
 
     /** Finishes onboarding and lands in the newest project (with the one-time hint), or on the projects home. */
@@ -198,7 +201,7 @@ export function WelcomePage() {
                                     name={c.name}
                                     detail={
                                         c.kind === 'claude-subscription'
-                                            ? claude.data?.headline
+                                            ? claude.data?.[c.id]?.headline
                                             : c.needsKey && !c.key.set
                                               ? 'Add a key in Settings › Providers and models'
                                               : undefined
@@ -206,7 +209,7 @@ export function WelcomePage() {
                                     ready={
                                         c.enabled &&
                                         (c.kind === 'claude-subscription'
-                                            ? claude.data?.status === 'ready'
+                                            ? claude.data?.[c.id]?.status === 'ready'
                                             : !c.needsKey || c.key.set)
                                     }
                                     action={

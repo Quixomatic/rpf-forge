@@ -189,19 +189,28 @@ export function ProvidersSettings() {
     const meta = useQuery(trpc.meta.queryOptions());
     const conns = (s.data?.connections || []) as Conn[];
     const hasClaude = conns.some((c) => c.kind === 'claude-subscription');
-    const claude = useQuery({ ...trpc.claude.status.queryOptions(), enabled: hasClaude });
-    const refreshClaude = useMutation(trpc.claude.refresh.mutationOptions());
-    const invalidate = () => qc.invalidateQueries({ queryKey: trpc.settings.get.queryKey() });
+    // Each Claude connection has its own status (its own config folder and account), by connection id.
+    const claude = useQuery({ ...trpc.claude.statuses.queryOptions(), enabled: hasClaude });
+    const refreshClaude = useMutation(trpc.claude.refreshAll.mutationOptions());
+    const invalidate = () => {
+        qc.invalidateQueries({ queryKey: trpc.settings.get.queryKey() });
+        qc.invalidateQueries({ queryKey: trpc.claude.pathKey() });
+    };
     const save = useMutation(trpc.settings.saveConnection.mutationOptions({ onSuccess: invalidate }));
     const [selected, setSelected] = React.useState('');
     const [adding, setAdding] = React.useState(false);
     const cur = conns.find((c) => c.id === selected) || conns[0];
-    // The first look at a Claude connection runs the probe (no API request).
+    // The first look at a Claude connection (or one whose settings changed) runs its probe (no API request); the
+    // others keep their cached status.
+    const unchecked = Object.values(claude.data || {}).some((x) => x.status === 'unknown');
     React.useEffect(() => {
-        if (hasClaude && claude.data?.status === 'unknown' && !refreshClaude.isPending) refreshClaude.mutate();
+        if (hasClaude && unchecked && !refreshClaude.isPending) refreshClaude.mutate({ force: false });
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [hasClaude, claude.data?.status]);
-    const lastChecked = [claude.data?.checkedAt, ...conns.map((c) => c.checkedAt)].filter(Boolean).sort().at(-1);
+    }, [hasClaude, unchecked]);
+    const lastChecked = [...Object.values(claude.data || {}).map((x) => x.checkedAt), ...conns.map((c) => c.checkedAt)]
+        .filter(Boolean)
+        .sort()
+        .at(-1);
 
     return (
         <>
@@ -236,7 +245,8 @@ export function ProvidersSettings() {
                         <div className="border-b border-border/60 bg-muted/10 @min-[48rem]/providers:border-e @min-[48rem]/providers:border-b-0">
                             <div className="divide-y divide-border/50">
                                 {conns.map((c) => {
-                                    const st = connStatus(c, claude.data);
+                                    const cs = claude.data?.[c.id];
+                                    const st = connStatus(c, cs);
                                     const on = cur?.id === c.id;
                                     return (
                                         <div
@@ -264,9 +274,9 @@ export function ProvidersSettings() {
                                                     <span className="truncate text-sm font-medium text-foreground">
                                                         {c.name}
                                                     </span>
-                                                    {c.kind === 'claude-subscription' && claude.data?.version && (
+                                                    {c.kind === 'claude-subscription' && cs?.version && (
                                                         <code className="max-w-24 truncate text-xs text-muted-foreground">
-                                                            v{claude.data.version}
+                                                            v{cs.version}
                                                         </code>
                                                     )}
                                                 </div>
@@ -311,7 +321,7 @@ export function ProvidersSettings() {
                                 <ConnectionEditor
                                     key={cur.id}
                                     c={cur}
-                                    claude={claude.data}
+                                    claude={claude.data?.[cur.id]}
                                     badge={hasBadge(cur, conns)}
                                     onRemoved={() => setSelected('')}
                                 />
@@ -378,7 +388,11 @@ function ConnectionEditor({
 }) {
     const trpc = useTRPC();
     const qc = useQueryClient();
-    const invalidate = () => qc.invalidateQueries({ queryKey: trpc.settings.get.queryKey() });
+    // A changed binary, folder or Variable makes the Claude status stale: refetch it so the probe runs again.
+    const invalidate = () => {
+        qc.invalidateQueries({ queryKey: trpc.settings.get.queryKey() });
+        qc.invalidateQueries({ queryKey: trpc.claude.pathKey() });
+    };
     const save = useMutation(trpc.settings.saveConnection.mutationOptions({ onSuccess: invalidate }));
     const remove = useMutation(trpc.settings.removeConnection.mutationOptions({ onSuccess: invalidate }));
     const test = useMutation(trpc.settings.testConnection.mutationOptions({ onSuccess: invalidate }));
@@ -465,7 +479,9 @@ function ConnectionEditor({
                             variant="outline"
                             disabled={test.isPending || refreshClaude.isPending}
                             onClick={() =>
-                                c.kind === 'claude-subscription' ? refreshClaude.mutate() : test.mutate({ id: c.id })
+                                c.kind === 'claude-subscription'
+                                    ? refreshClaude.mutate({ connectionId: c.id })
+                                    : test.mutate({ id: c.id })
                             }
                         >
                             {test.isPending || refreshClaude.isPending
@@ -582,7 +598,9 @@ function ConnectionEditor({
                                 description="Claude Code keeps its own sign-in; Forge never reads it. Sign in once in a terminal, then Refresh."
                             >
                                 <code className="self-center rounded-md bg-muted px-2 py-1 text-xs">
-                                    claude auth login
+                                    {c.homePath?.trim()
+                                        ? `CLAUDE_CONFIG_DIR=${c.homePath.trim()} claude auth login`
+                                        : 'claude auth login'}
                                 </code>
                             </SettingsRow>
                             <SettingsRow
@@ -603,7 +621,14 @@ function ConnectionEditor({
                             </SettingsRow>
                             <SettingsRow
                                 title="CLAUDE_CONFIG_DIR path"
-                                description="Another Claude Code profile (its sign-in and history)."
+                                description={
+                                    <>
+                                        Another Claude Code profile (its sign-in and history).
+                                        {claude?.configDir && (
+                                            <span className="block font-mono break-all">Uses {claude.configDir}</span>
+                                        )}
+                                    </>
+                                }
                             >
                                 <Input
                                     size="compact"

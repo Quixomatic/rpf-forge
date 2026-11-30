@@ -1189,7 +1189,7 @@ export const router = t.router({
             const c = ctx.settings.read().connections.find((x) => x.id === input.id);
             if (!c) throw new TRPCError({ code: 'NOT_FOUND', message: 'Unknown connection' });
             if (c.kind === 'claude-subscription') {
-                const st = await ctx.claude.status(true);
+                const st = await ctx.claude.status(c.id, true);
                 return {
                     ok: st.status === 'ready',
                     latencyMs: 0,
@@ -1760,23 +1760,51 @@ export const router = t.router({
         }),
     }),
 
-    /** The Claude provider (design §10a): status (probe cached five minutes; refresh forces it). */
+    /**
+     * The Claude provider (design §10a): status per Claude connection (each probed with its own binary, Variables and
+     * config folder; cached five minutes per connection; refresh forces it).
+     */
     claude: t.router({
-        status: proc.query(({ ctx }) => ctx.claude.peek()),
-        refresh: proc.mutation(({ ctx }) => ctx.claude.status(true)),
-        /** Clears the plan-limit banner (Try again after the reset; a blocked turn sets it again). */
-        clearLimit: proc.mutation(({ ctx }) => ctx.claude.setLimit(null)),
+        /** One connection's status without probing (absent = the default Claude connection). */
+        status: proc
+            .input(z.object({ connectionId: z.string().optional() }).optional())
+            .query(({ ctx, input }) => ctx.claude.peek(input?.connectionId)),
+        /** Every Claude connection's status without probing, by connection id. */
+        statuses: proc.query(({ ctx }) => ctx.claude.peekAll()),
+        /** Probes one connection (absent = the default one); `force: false` reuses a fresh cached probe. */
+        refresh: proc
+            .input(z.object({ connectionId: z.string().optional(), force: z.boolean().optional() }).optional())
+            .mutation(({ ctx, input }) => ctx.claude.status(input?.connectionId, input?.force ?? true)),
+        /** Probes every Claude connection side by side; `force: false` reuses fresh cached probes. */
+        refreshAll: proc
+            .input(z.object({ force: z.boolean().optional() }).optional())
+            .mutation(({ ctx, input }) => ctx.claude.statusAll(input?.force ?? true)),
+        /**
+         * Clears a connection's plan-limit banner (absent = every connection's; Try again after the reset; a blocked
+         * turn sets it again).
+         */
+        clearLimit: proc
+            .input(z.object({ connectionId: z.string().optional() }).optional())
+            .mutation(({ ctx, input }) => ctx.claude.setLimit(input?.connectionId, null)),
     }),
 
     /** The composer's trigger menus: `$` skills and Claude Code's own `/` commands (files come from files.search). */
     composer: t.router({
-        /** Skills for a project: its .claude/skills, the user's ~/.claude/skills, then rpf's bundled ones. */
-        skills: proc.input(z.object({ projectId: z.string().optional() })).query(({ ctx, input }) => {
-            const p = input.projectId ? ctx.store.project(input.projectId) : undefined;
-            return listSkills(p && !p.missing ? p.path : undefined, ctx.core.skillsDir?.()).map(
-                ({ name, description, source, installed }) => ({ name, description, source, installed })
-            );
-        }),
+        /**
+         * Skills for a project: its .claude/skills, the user's personal skills, then rpf's bundled ones. With a Claude
+         * connection, personal skills come from that connection's config folder (its CLAUDE_CONFIG_DIR/skills).
+         */
+        skills: proc
+            .input(z.object({ projectId: z.string().optional(), connectionId: z.string().optional() }))
+            .query(({ ctx, input }) => {
+                const p = input.projectId ? ctx.store.project(input.projectId) : undefined;
+                const claudeConn = input.connectionId ? ctx.claude.connection(input.connectionId) : undefined;
+                return listSkills(
+                    p && !p.missing ? p.path : undefined,
+                    ctx.core.skillsDir?.(),
+                    claudeConn ? ctx.claude.configDir(claudeConn) : undefined
+                ).map(({ name, description, source, installed }) => ({ name, description, source, installed }));
+            }),
         /** Claude Code's slash commands as its last session listed them (empty until a Claude chat has run). */
         claudeCommands: proc.query(({ ctx }) => ctx.claude.slashCommands),
     }),
@@ -1794,8 +1822,11 @@ export const router = t.router({
             badge: !!c.accentColor || conns.filter((x) => x.kind === c.kind).length > 1,
             ready:
                 c.kind === 'claude-subscription'
-                    ? ctx.claude.peek().status !== 'error'
+                    ? ctx.claude.peek(c.id).status !== 'error'
                     : !needsKey(c.kind) || ctx.settings.keyHint(c.id).set,
+            // Claude: which sessions this connection can resume (its config folder). A chat with a Claude session
+            // only switches between connections with the same key (the reference app's continuation group).
+            continuationKey: c.kind === 'claude-subscription' ? ctx.claude.continuationKey(c) : undefined,
             defaultModel: c.defaultModel,
             // Claude models carry their default Reasoning level from the catalog (the picker marks it).
             models: c.models

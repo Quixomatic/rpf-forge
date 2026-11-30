@@ -409,7 +409,11 @@ function ChatInner({
     const isClaude = modelsQ.data?.some(
         (g) => g.connectionId === model?.connectionId && g.kind === 'claude-subscription'
     );
-    const claudeQ = useQuery({ ...trpc.claude.status.queryOptions(), enabled: !!isClaude });
+    // The chat's own Claude connection: each connection is its own account with its own limits.
+    const claudeQ = useQuery({
+        ...trpc.claude.status.queryOptions({ connectionId: model?.connectionId }),
+        enabled: !!isClaude,
+    });
     // Follow-ups while a turn runs (lib/follow-ups.ts). Claude turns steer natively (into the live query), BYOK runs
     // by interrupt and restart, as in the reference app. A Stop already sent or a compaction can't take a steer.
     const ui = useUi();
@@ -537,6 +541,14 @@ function ChatInner({
         setLoadText({ text: m.text, id: Date.now() });
     };
     const limitBanner = isClaude && claudeQ.data?.limit ? claudeQ.data.limit.message : undefined;
+    // A chat with a Claude session continues only on Claude connections sharing its config folder (the reference
+    // app's rule). Chats saved before the key existed fall back to their current connection's key.
+    const rec = chatRec.data as { sdkSessionId?: string; sdkContinuationKey?: string } | undefined;
+    const claudeLock = rec?.sdkSessionId
+        ? rec.sdkContinuationKey ||
+          modelsQ.data?.find((g) => g.connectionId === model?.connectionId && g.kind === 'claude-subscription')
+              ?.continuationKey
+        : undefined;
     const compact = async () => {
         setError(undefined);
         try {
@@ -629,6 +641,7 @@ function ChatInner({
                     // A run started before a reload (or in another tab) still shows Stop, which always frees the chat.
                     running={running || !!serverRunning}
                     model={model}
+                    claudeLock={claudeLock}
                     onModel={(m) => {
                         setModel(m);
                         setModelMut.mutate({ projectId, chatId, model: m });

@@ -271,7 +271,20 @@ export async function runChat(ctx: ForgeContext, body: ChatRequest): Promise<Res
     if (conn.kind === 'claude-subscription') {
         if (body.message.role !== 'user')
             throw new RunError(409, 'no_pending_approval', 'Claude approvals are answered while the turn runs');
-        if (ctx.claude.limit?.blocked) throw new RunError(429, 'usage_limit', ctx.claude.limit.message);
+        const limit = ctx.claude.limitFor(conn.id);
+        if (limit?.blocked) throw new RunError(429, 'usage_limit', limit.message);
+        // A chat's Claude session lives in the config folder it started in: it continues only on a connection that
+        // shares that folder (the reference app's rule), never under another account.
+        if (
+            chat.sdkSessionId &&
+            chat.sdkContinuationKey &&
+            chat.sdkContinuationKey !== ctx.claude.continuationKey(conn)
+        )
+            throw new RunError(
+                409,
+                'claude_account_mismatch',
+                `This chat's Claude session belongs to another Claude account (config folder). Pick a Claude connection that shares it, or start a new chat to use ${conn.name}.`
+            );
         mergeIncoming(chat, body.message, attachmentLookup(ctx, project.id));
         chat.model = selection;
         ctx.store.saveChat(project.id, chat);
