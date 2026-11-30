@@ -6,12 +6,13 @@
  */
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { createMCPClient } from '@ai-sdk/mcp';
 import { StdioMCPTransport } from '@ai-sdk/mcp/mcp-stdio';
 
 const home = mkdtempSync(join(tmpdir(), 'forge-mcp-'));
-const cli = resolve(import.meta.dir, '..', '..', 'rpforge', 'src', 'cli.ts');
+const cli = join(dirname(fileURLToPath(import.meta.resolve('@quixomatic/rpf/package.json'))), 'src', 'cli.ts');
 const transport = new StdioMCPTransport({
     command: process.execPath,
     args: ['run', cli, 'mcp'],

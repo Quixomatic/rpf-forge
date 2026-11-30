@@ -7,7 +7,8 @@
  */
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { startForge, type ForgeCore } from '#src/server/index.ts';
 
 let failed = 0;
@@ -26,7 +27,7 @@ process.env.RPFORGE_KEY_SOURCE = 'env';
 process.env.RPFORGE_ENCRYPTION_KEY = 'a'.repeat(64);
 // Global skills would go to ~/.claude: point Claude's config folder at the temp dir too.
 process.env.CLAUDE_CONFIG_DIR = join(TMP, 'claude');
-const cli = resolve(import.meta.dir, '..', '..', 'rpforge', 'src', 'cli.ts');
+const cli = join(dirname(fileURLToPath(import.meta.resolve('@quixomatic/rpf/package.json'))), 'src', 'cli.ts');
 const core: ForgeCore = {
     version: '0.0.0-test',
     home: HOME,

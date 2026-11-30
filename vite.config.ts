@@ -1,4 +1,5 @@
-import { resolve } from 'node:path';
+import { existsSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
 import { defineConfig, type Plugin } from 'vite';
 import react from '@vitejs/plugin-react';
 import tailwindcss from '@tailwindcss/vite';
@@ -7,6 +8,19 @@ import tailwindcss from '@tailwindcss/vite';
  * The Forge client build: src/client → dist/app (copied into rpf's assets/forge-app/app by the rpf build).
  * Source maps stay off in the shipped build (they'd repeat every library's source).
  */
+
+/**
+ * A package's folder, found the way Node looks for it: node_modules here, then in each parent folder (the TurboForge
+ * workspace hoists packages to its root). Used for files a package's exports map doesn't expose.
+ * @param name the package name
+ * @returns its folder
+ */
+function packageDir(name: string): string {
+    for (let d = import.meta.dirname; ; d = dirname(d)) {
+        if (existsSync(join(d, 'node_modules', name, 'package.json'))) return join(d, 'node_modules', name);
+        if (dirname(d) === d) throw new Error(`vite.config: package ${name} not found`);
+    }
+}
 
 /** The highlighting languages diffs load (a React Portal workspace's files); everything else shows as plain text. */
 export const DIFF_LANGS = [
@@ -49,10 +63,7 @@ function trimDiffs(): Plugin {
                     '\n};\n'
                 );
             if (id === THEMES) {
-                const mod = resolve(
-                    import.meta.dirname,
-                    'node_modules/@pierre/theming/dist/modules/createThemeCollection.js'
-                )
+                const mod = join(packageDir('@pierre/theming'), 'dist/modules/createThemeCollection.js')
                     .split('\\')
                     .join('/');
                 return `import { createThemeCollection } from ${JSON.stringify(mod)};\nexport const shikiThemes = createThemeCollection({ themes: [] });\n`;
@@ -69,9 +80,9 @@ export default defineConfig({
     resolve: {
         alias: {
             '@': resolve(import.meta.dirname, 'src/client'),
-            // The brand logo is the host kit's (packages/portal-host/src/components/ui/logo.jsx, our own code):
+            // The brand logo is the host kit's (logo.jsx, React Portal's own code, as rpf-dev-host's kit/ carries it):
             // imported, not copied, so its generated geometry can't drift. Its `cn` import maps to ours.
-            '@brand': resolve(import.meta.dirname, '../portal-host/src/components/ui'),
+            '@brand': join(packageDir('@quixomatic/rpf-dev-host'), 'kit', 'components', 'ui'),
             cn: resolve(import.meta.dirname, 'src/client/lib/cn.ts'),
         },
         // One React: files outside this package must not pull the host's own react shim.

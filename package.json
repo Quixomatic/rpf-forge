@@ -30,7 +30,8 @@
     "main": "dist/server.mjs",
     "exports": {
         ".": "./dist/server.mjs",
-        "./package.json": "./package.json"
+        "./package.json": "./package.json",
+        "./src/*": "./src/*"
     },
     "imports": {
         "#src/*": "./src/*"

@@ -15,8 +15,7 @@
 import { createServer, type Server } from 'node:http';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { join } from 'node:path';
 import type { AddressInfo } from 'node:net';
 import { startForge, type ForgeCore } from '#src/server/index.ts';
 import type { UpdateApi, UpdateState } from '#src/server/core.ts';
@@ -42,8 +41,11 @@ try {
     process.exit(0);
 }
 
-const here = dirname(fileURLToPath(import.meta.url));
-const assetsDir = resolve(here, '..', '..', 'rpforge', 'assets', 'dev-host');
+// The dev host's build isn't needed here: an assets folder with the two kit sheets the portal sheet imports, empty.
+const assetsDir = mkdtempSync(join(tmpdir(), 'forge-update-steps-'));
+mkdirSync(join(assetsDir, 'css'));
+writeFileSync(join(assetsDir, 'css', 'tw-animate.css'), '');
+writeFileSync(join(assetsDir, 'css', 'shadcn-tailwind.css'), '');
 
 // A fake instance: a session for the dev server, and an /amb long poll that never answers.
 let ambSeen = 0;

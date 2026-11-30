@@ -13,13 +13,19 @@
  */
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { builtinModules } from 'node:module';
-import { dirname, join, resolve } from 'node:path';
+import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { build, type Plugin } from 'vite';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const DIST = join(ROOT, 'dist');
-const KIT = resolve(ROOT, '..', 'portal-host', 'src', 'components', 'ui');
+// The React Portal host kit as rpf-dev-host carries it (kit/, synced from React Portal): only its logo is read.
+const KIT = join(
+    dirname(fileURLToPath(import.meta.resolve('@quixomatic/rpf-dev-host/package.json'))),
+    'kit',
+    'components',
+    'ui'
+);
 
 /** Collects every module id that reaches a bundle, and refuses app code. */
 function collector(ids: Set<string>): Plugin {

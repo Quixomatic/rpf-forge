@@ -7,7 +7,8 @@
  */
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { startForge, type ForgeCore } from '#src/server/index.ts';
 // forge-core is typechecked with its own settings: load the browser finder untyped.
 const agentModule = '@quixomatic/rpf-core/dev/agent.ts';
@@ -33,7 +34,7 @@ const PROJ = join(TMP, 'proj');
 mkdirSync(PROJ, { recursive: true });
 writeFileSync(join(PROJ, 'README.md'), '# Agent test\n');
 process.env.RPFORGE_HOME = HOME;
-const cli = resolve(import.meta.dir, '..', '..', 'rpforge', 'src', 'cli.ts');
+const cli = join(dirname(fileURLToPath(import.meta.resolve('@quixomatic/rpf/package.json'))), 'src', 'cli.ts');
 
 const core: ForgeCore = {
     version: 'agent-test',
