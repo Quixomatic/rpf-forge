@@ -12,7 +12,7 @@
         "build": "bun run scripts/build.ts",
         "dev:client": "vite --config vite.config.ts",
         "typecheck": "tsc --noEmit -p tsconfig.json",
-        "test": "bun run test/server.ts && bun run test/claude.ts && bun run test/live-save.ts && bun run test/subagents.ts && bun run test/plans.ts && bun run test/file-saves.ts && bun run test/compare.ts && bun run test/refs.ts && bun run test/annotations.ts && bun run test/settings.ts && bun run test/create.ts && bun run test/create-shapes.ts && bun run test/tools.ts && bun run test/context.ts && bun run test/ledger.ts && bun run test/commands.ts && bun run test/agent.ts && bun run test/approvals.ts && bun run test/minimap.ts && bun run test/composer.ts && bun run test/sidebar.ts && bun run test/panel-tabs.ts && bun run test/wizard-picks.ts && bun run test/updater.ts && bun run build && node test/dist-smoke.mjs",
+        "test": "bun run test/server.ts && bun run test/claude.ts && bun run test/live-save.ts && bun run test/subagents.ts && bun run test/plans.ts && bun run test/file-saves.ts && bun run test/compare.ts && bun run test/refs.ts && bun run test/annotations.ts && bun run test/settings.ts && bun run test/create.ts && bun run test/create-shapes.ts && bun run test/tools.ts && bun run test/context.ts && bun run test/ledger.ts && bun run test/commands.ts && bun run test/agent.ts && bun run test/approvals.ts && bun run test/minimap.ts && bun run test/composer.ts && bun run test/sidebar.ts && bun run test/panel-tabs.ts && bun run test/wizard-picks.ts && bun run test/updater.ts && bun run test/host.ts && bun run build && node test/dist-smoke.mjs",
         "probe:mcp": "bun run test/mcp-probe.ts"
     },
     "devDependencies": {

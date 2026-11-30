@@ -50,7 +50,9 @@ export function guard(keys: Keys, port: () => number): MiddlewareHandler {
         const host = c.req.header('host') || '';
         if (!hosts.has(host)) return c.text('rpf forge: wrong Host', 403);
         const path = c.req.path;
-        if (path === '/__forge/enter') return next();
+        // The enter link carries the key itself; the health probe answers only "a Forge, this pid" (forge-core's
+        // lock uses it to tell a live Forge from a reused pid) and needs no key.
+        if (path === '/__forge/enter' || path === '/__forge/health') return next();
         const cookies = c.req.header('cookie');
         if (!safeEqual(cookie(cookies, RUN_COOKIE), keys.run))
             return c.text('rpf forge: open the link rpf forge printed (it carries this run’s key)', 401);

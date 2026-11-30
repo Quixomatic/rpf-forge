@@ -9,6 +9,7 @@ import { router } from './trpc.ts';
 import { blobMediaType, readBlob } from './agent/mcp.ts';
 import { resolveInRoot } from './agent/sandbox.ts';
 import { AttachmentError, readAttachment, saveAttachment } from './attachments.ts';
+import { HandoffError, handleHandoff, type HandoffRequest } from './host.ts';
 import { getRef, REF_IMAGE_TYPES, resolveInRef } from '../../../forge-core/src/refs/refs.ts';
 import { evidenceFile } from '../../../forge-core/src/compare/evidence.ts';
 
@@ -85,6 +86,26 @@ export function createApp(ctx: ForgeContext, keys: Keys, appDir: string, port: (
         c.header('Set-Cookie', `${CSRF_COOKIE}=${keys.csrf}; Path=/; SameSite=Strict`, { append: true });
         // Only same-origin paths: never an open redirect.
         return c.redirect(/^\/(?!\/)/.test(to) ? to : '/', 302);
+    });
+
+    // The one-Forge lock's probe (forge-core/src/forge-lock.ts): which process this is, and nothing else.
+    app.get('/__forge/health', (c) => c.json({ forge: true, pid: process.pid, host: ctx.host.kind }));
+
+    // A second `rpf forge` or the desktop app handing off to this Forge (host.ts): open a project, focus, or stop.
+    // Behind the run cookie and the CSRF token like every API call; callers read both from forge-server.json.
+    app.post('/api/handoff', async (c) => {
+        let body: HandoffRequest;
+        try {
+            body = await c.req.json();
+        } catch {
+            return c.json({ code: 'bad_request', message: 'Expected JSON' }, 400);
+        }
+        try {
+            return c.json(handleHandoff(ctx, ctx.host, body || {}));
+        } catch (e) {
+            if (e instanceof HandoffError) return c.json({ code: e.code, message: e.message }, e.status as 400);
+            return c.json({ code: 'failed', message: (e as Error).message }, 500);
+        }
     });
 
     app.post('/api/chat', async (c) => {

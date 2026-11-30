@@ -13,6 +13,7 @@ import type { Store } from './store.ts';
 import type { ClaudeProvider } from './claude/provider.ts';
 import type { CreateManager } from './create.ts';
 import type { Updater } from './updater.ts';
+import type { ForgeHost } from './host.ts';
 
 /** Everything a request handler needs: one instance per `rpf forge` run. */
 export interface ForgeContext {
@@ -54,4 +55,6 @@ export interface ForgeContext {
     appDir: string;
     /** Forge's own origin (http://127.0.0.1:<port>), known once listening; dev servers allow it to frame them. */
     origin(): string;
+    /** Where Forge runs: a browser tab (`rpf forge`) or the desktop app (host.ts). */
+    host: ForgeHost;
 }

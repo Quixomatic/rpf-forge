@@ -25,12 +25,14 @@ import { Store } from './store.ts';
 import { ClaudeProvider } from './claude/provider.ts';
 import { loadApprovalSecret } from './approvals.ts';
 import { Updater } from './updater.ts';
+import { BROWSER_HOST, type ForgeHost } from './host.ts';
 
 /**
  * The Forge server entry: `rpf forge` imports this file (assets/forge-app/server.mjs) and calls startForge.
  */
 
 export type { ForgeCore } from './core.ts';
+export type { ForgeHost, ForgeHostKind, HandoffRequest, HandoffResult } from './host.ts';
 
 export interface ForgeOptions {
     core: ForgeCore;
@@ -45,12 +47,16 @@ export interface ForgeOptions {
     /** Offer the replay model (development and tests). */
     devMock?: boolean;
     log?: (line: string) => void;
+    /** Where Forge runs (host.ts); default: a browser tab started by `rpf forge`. */
+    host?: ForgeHost;
 }
 
 export interface ForgeServer {
     url: string;
     /** The launch link (carries the run key): never log it anywhere but the user's own terminal. */
     enterUrl: string;
+    /** The run key and CSRF token, for a host that sets the cookies itself (the desktop window): never logged. */
+    keys: Keys;
     /** The project opened on start, if any. */
     projectId?: string;
     /** The server context, for in-process tests and tooling (the context budget replay); never sent anywhere. */
@@ -92,6 +98,7 @@ export async function startForge(o: ForgeOptions): Promise<ForgeServer> {
         appDir: o.appDir,
         create: null as unknown as CreateManager,
         updater: null as unknown as Updater,
+        host: o.host ?? BROWSER_HOST,
     };
     ctx.dev = new DevManager(ctx);
     ctx.browsers = new BrowserManager(ctx);
@@ -171,6 +178,7 @@ export async function startForge(o: ForgeOptions): Promise<ForgeServer> {
     return {
         url,
         enterUrl: `${url}/__forge/enter?k=${keys.run}&to=${encodeURIComponent(to)}`,
+        keys,
         projectId,
         ctx,
         async close() {

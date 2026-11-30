@@ -51,11 +51,44 @@ export function readJson<T>(file: string, fallback: T): T {
 }
 
 /**
+ * The newest `format` this build writes in any of Forge's JSON files (forge.json, the projects index, project.json,
+ * chat records, the approval key). A file with a higher number came from a newer rpf or Forge app sharing this rpf
+ * home (.plans/forge-desktop.md §4.3): Forge still reads it, but writeJson refuses to replace it.
+ */
+export const FORGE_FORMAT = 1;
+
+/** The error code of a refused write (the same code forge-core's format guard uses for config.json). */
+export const FORMAT_TOO_NEW = 'format_too_new';
+
+/** A write refused because the data came from a newer Forge. */
+export class FormatTooNewError extends Error {
+    readonly code = FORMAT_TOO_NEW;
+    /**
+     * @param file the file that wasn't written
+     * @param found the data's format
+     */
+    constructor(
+        readonly file: string,
+        readonly found: number
+    ) {
+        super(
+            `${file} was written by a newer rpf or Forge app (format ${found}; this one knows up to ${FORGE_FORMAT}), so this one won't change it. Update rpf (npm i -g @quixomatic/rpf) or the Forge app. Nothing was changed.`
+        );
+    }
+}
+
+/**
  * Writes JSON atomically (temp file + rename) with owner-only permissions, creating the folder.
  * @param file absolute path
  * @param value any JSON-serializable value
+ * @throws FormatTooNewError when `value.format` is newer than FORGE_FORMAT (the record was read from a file a newer
+ *   Forge wrote, and writing it back would drop what this build doesn't understand)
  */
 export function writeJson(file: string, value: unknown): void {
+    // Records keep the `format` they were read with, so checking the value catches every read-modify-write of a newer
+    // file without reading the file again on each save (chats are saved often while a turn streams).
+    const found = (value as { format?: unknown } | null)?.format;
+    if (typeof found === 'number' && found > FORGE_FORMAT) throw new FormatTooNewError(file, found);
     mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
     const tmp = `${file}.${process.pid}.${Date.now()}.tmp`;
     writeFileSync(tmp, JSON.stringify(value, null, 2) + '\n', { mode: 0o600 });

@@ -1,7 +1,7 @@
 import { join } from 'node:path';
 import { z } from 'zod';
 import type { SecretStore } from './core.ts';
-import { readJson, writeJson } from './paths.ts';
+import { FORGE_FORMAT, readJson, writeJson } from './paths.ts';
 
 /**
  * Forge settings and model connections (design §3.7, §10): connection instances with an id, kind and name; a model
@@ -98,7 +98,8 @@ export type ModelSelection = z.infer<typeof ModelSelection>;
 export const Price = z.object({ input: z.number(), cached: z.number().optional(), output: z.number() });
 
 export const ForgeSettings = z.object({
-    format: z.literal(1).default(1),
+    /** FORGE_FORMAT (paths.ts); a newer number is kept as read so writeJson refuses to replace that file. */
+    format: z.number().int().min(1).default(1),
     connections: z.array(Connection).default([]),
     defaults: z
         .object({
@@ -152,9 +153,18 @@ export class SettingsStore {
         this.file = join(home, 'forge.json');
     }
 
-    /** The settings (defaults filled in). */
+    /**
+     * The settings (defaults filled in). A forge.json from a newer Forge is read as far as this build understands
+     * it; when its shape doesn't parse at all, the defaults stand in, still marked with the newer format so that
+     * update() refuses to overwrite the file.
+     * @returns the settings
+     */
     read(): ForgeSettings {
-        return ForgeSettings.parse(readJson(this.file, {}));
+        const raw = readJson<Record<string, unknown>>(this.file, {});
+        const format = typeof raw?.format === 'number' ? raw.format : 1;
+        if (format <= FORGE_FORMAT) return ForgeSettings.parse(raw);
+        const parsed = ForgeSettings.safeParse(raw);
+        return parsed.success ? parsed.data : ForgeSettings.parse({ format });
     }
 
     /**
