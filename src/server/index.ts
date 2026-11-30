@@ -25,6 +25,7 @@ import { Store } from './store.ts';
 import { ClaudeProvider } from './claude/provider.ts';
 import { loadApprovalSecret } from './approvals.ts';
 import { Updater } from './updater.ts';
+import { withDeadline } from './shutdown.ts';
 import { BROWSER_HOST, type ForgeHost } from './host.ts';
 
 /**
@@ -50,6 +51,9 @@ export interface ForgeOptions {
     /** Where Forge runs (host.ts); default: a browser tab started by `rpf forge`. */
     host?: ForgeHost;
 }
+
+/** How long close() waits for each kind of child (MCP, agent browsers, preview servers) before forcing it. */
+const CLOSE_STEP_MS = 5000;
 
 export interface ForgeServer {
     url: string;
@@ -111,15 +115,37 @@ export async function startForge(o: ForgeOptions): Promise<ForgeServer> {
     ctx.create = new CreateManager(ctx);
     ctx.updater = new Updater(o.core.update, (e) => ctx.bus.emit(e), {
         log: o.log,
-        // What Forge started from the install folder: npm can't replace those files while they run (Windows).
-        beforeInstall: async () => {
-            const notes: string[] = [];
-            if (await ctx.dev.stopAll()) notes.push('Stopped the preview servers for the update.');
-            await ctx.mcp.closeAll();
-            // Idle sessions resume by session id on the next turn; a chat mid-turn keeps its session.
-            for (const id of [...ctx.claude.sessions.keys()]) if (!ctx.runs.has(id)) ctx.claude.closeSession(id);
-            return notes;
-        },
+        // What Forge started from the install folder: npm can't replace those files while they run (Windows). Each
+        // step has a deadline (updater.ts); a late one is forced and the update goes on.
+        installSteps: () => [
+            {
+                // First: its Chrome holds connections to the preview servers (and files in its profile).
+                label: 'Closing the agent browser',
+                run: () => ctx.browsers.closeAll(),
+                force: () => ctx.browsers.killAll(),
+            },
+            {
+                label: 'Stopping preview servers',
+                run: async () => {
+                    const n = await ctx.dev.stopAll();
+                    return n ? [`Stopped ${n} preview server${n === 1 ? '' : 's'}.`] : [];
+                },
+                force: () => ctx.dev.abandonAll(),
+            },
+            {
+                label: 'Closing MCP servers',
+                run: () => ctx.mcp.closeAll(true),
+                force: () => ctx.mcp.killAll(),
+            },
+            {
+                label: 'Closing idle Claude sessions',
+                run: () => {
+                    // Idle sessions resume by session id on the next turn; a chat mid-turn keeps its session.
+                    for (const id of [...ctx.claude.sessions.keys()])
+                        if (!ctx.runs.has(id)) ctx.claude.closeSession(id);
+                },
+            },
+        ],
     });
     // The replay workspace engine (development only): the push UI without an instance.
     if (o.devMock && process.env.FORGE_DEV_MOCK_PUSH === '1')
@@ -189,9 +215,10 @@ export async function startForge(o: ForgeOptions): Promise<ForgeServer> {
             ctx.ptys.closeAll();
             ctx.watch.closeAll();
             wss.close();
-            await ctx.mcp.closeAll();
-            await ctx.browsers.closeAll();
-            await ctx.dev.closeAll();
+            // Each bounded: one stuck close would keep this process alive, and an update's helper waits for it to exit.
+            if (!(await withDeadline(ctx.mcp.closeAll(true), CLOSE_STEP_MS)).done) ctx.mcp.killAll();
+            if (!(await withDeadline(ctx.browsers.closeAll(), CLOSE_STEP_MS)).done) ctx.browsers.killAll();
+            if (!(await withDeadline(ctx.dev.closeAll(), CLOSE_STEP_MS)).done) ctx.dev.abandonAll();
             await new Promise<void>((r) => {
                 server.close(() => r());
                 // Open event streams (one per tab) would hold close() forever; a restart needs the port back now.

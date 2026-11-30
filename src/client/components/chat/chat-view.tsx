@@ -15,7 +15,8 @@ import {
 } from 'lucide-react';
 import { useTRPC } from '@/lib/trpc';
 import { setUi, useUi } from '@/lib/ui-state';
-import { csrfToken, isMac } from '@/lib/utils';
+import { cn, csrfToken, isMac } from '@/lib/utils';
+import { isDesktop } from '@/lib/desktop';
 import { Button } from '../ui/button';
 import { WorkspaceBar } from '../workspace-bar';
 import { MenuContent, MenuItem, MenuRoot, MenuSeparator, MenuTrigger, Tip } from '../ui/primitives';
@@ -820,7 +821,17 @@ export function ChatHeader({
 }) {
     const ui = useUi();
     return (
-        <header className="flex h-[var(--topbar-h)] shrink-0 items-center gap-2 px-3 sm:px-5">
+        <header
+            className={cn(
+                'flex h-[var(--topbar-h)] shrink-0 items-center gap-2 px-3 sm:px-5',
+                // The desktop app: the top bar drags the window (lib/desktop.ts); it keeps clear of macOS's traffic
+                // lights when it's the leftmost bar, and of the window controls when it's the rightmost.
+                isDesktop && 'drag-region',
+                !ui.sidebarOpen &&
+                    'ps-[max(0.75rem,var(--desktop-leading-inset))] sm:ps-[max(1.25rem,var(--desktop-leading-inset))]',
+                isDesktop && !ui.panelOpen && 'wco:pr-[var(--workspace-native-controls-inset)]'
+            )}
+        >
             {!ui.sidebarOpen && (
                 <Tip label="Show sidebar">
                     <Button variant="ghost" size="icon-sm" onClick={() => setUi({ sidebarOpen: true })}>

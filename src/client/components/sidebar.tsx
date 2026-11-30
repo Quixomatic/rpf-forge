@@ -18,6 +18,7 @@ import {
 import { useTRPC, type ProjectRow } from '@/lib/trpc';
 import { setUi, useUi } from '@/lib/ui-state';
 import { cn, isMac } from '@/lib/utils';
+import { isDesktop } from '@/lib/desktop';
 import { Button } from './ui/button';
 import { Kbd, Tip } from './ui/primitives';
 import { ForgeMark } from './brand';
@@ -47,7 +48,13 @@ export function Sidebar() {
             className="relative flex h-full shrink-0 flex-col border-r border-sidebar-border bg-sidebar text-sidebar-foreground"
             style={{ width: ui.sidebarWidth }}
         >
-            <div className="flex h-[var(--topbar-h)] shrink-0 items-center gap-2 px-2">
+            <div
+                className={cn(
+                    // In the desktop app the top bar drags the window, clear of macOS's traffic lights (lib/desktop.ts).
+                    'flex h-[var(--topbar-h)] shrink-0 items-center gap-2 ps-[max(0.5rem,var(--desktop-leading-inset))] pe-2',
+                    isDesktop && 'drag-region'
+                )}
+            >
                 <Tip
                     label={
                         <span>

@@ -217,6 +217,18 @@ export class DevManager {
         return own;
     }
 
+    /**
+     * Forgets every server at once without waiting for them to close (each close keeps running in the background):
+     * the update's fallback when stopAll() didn't finish in time. A preview starts again the next time it is opened.
+     */
+    abandonAll(): void {
+        for (const [id, e] of [...this.entries]) {
+            this.entries.delete(id);
+            if (e.handle) void e.handle.close().catch(() => {});
+            this.ctx.bus.emit({ type: 'dev', projectId: id, state: 'stopped' });
+        }
+    }
+
     /** Stops everything (Forge exiting). */
     async closeAll(): Promise<void> {
         clearInterval(this.timer);

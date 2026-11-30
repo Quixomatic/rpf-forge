@@ -9,11 +9,15 @@
  *   bun run test/updater.ts
  */
 import {
+    FORCE_DEADLINE_MS,
+    HANDOFF_DEADLINE_MS,
     POLL_INTERVAL_MS,
     RESULT_RECHECK_MS,
     STARTUP_DELAY_MS,
+    STEP_DEADLINE_MS,
     Updater,
     judgeOutcome,
+    type InstallStep,
     type UpdaterTimers,
 } from '../src/server/updater.ts';
 import type { UpdateApi, UpdateOutcome, UpdateState, UpdaterState } from '../src/server/core.ts';
@@ -23,6 +27,7 @@ import {
     outcomeToast,
     reconnectStep,
     updatePresentation,
+    updateProgress,
 } from '../src/client/lib/update-presentation.ts';
 
 let failed = 0;
@@ -136,7 +141,7 @@ function fakeApi(o: { latest?: string; newer?: boolean; installer?: string; curr
 }
 
 /** An updater on a fake clock, collecting its events. */
-function make(api: ReturnType<typeof fakeApi> | undefined, extra: { beforeInstall?: () => Promise<string[]> } = {}) {
+function make(api: ReturnType<typeof fakeApi> | undefined, extra: { installSteps?: () => InstallStep[] } = {}) {
     const clock = fakeClock();
     const events: ForgeEvent[] = [];
     const logs: string[] = [];
@@ -217,10 +222,15 @@ function make(api: ReturnType<typeof fakeApi> | undefined, extra: { beforeInstal
     const api = fakeApi({ latest: '0.3.3', newer: true });
     let stopped = 0;
     const { u, logs, statuses } = make(api, {
-        beforeInstall: async () => {
-            stopped++;
-            return ['Stopped the preview servers for the update.'];
-        },
+        installSteps: () => [
+            {
+                label: 'Stopping preview servers',
+                run: async () => {
+                    stopped++;
+                    return ['Stopped the preview servers for the update.'];
+                },
+            },
+        ],
     });
     ok('a newer version in the cache is offered at once', u.state().status === 'available');
     api.next = { latest: '0.3.3' };
@@ -288,6 +298,170 @@ function make(api: ReturnType<typeof fakeApi> | undefined, extra: { beforeInstal
     );
     api.next = { latest: '0.3.3' };
     ok('hand-off failure: a retry works', !!(await u.install()).job);
+}
+
+/* ---------------- Steps before the hand-off: progress, deadlines, the watchdog ---------------- */
+{
+    // Progress: every step's start and end (and its notes) reach the state's log and the server log, in order.
+    const api = fakeApi({ latest: '0.3.3', newer: true });
+    const { u, logs, events } = make(api, {
+        installSteps: () => [
+            { label: 'Closing the agent browser', run: async () => {} },
+            { label: 'Stopping preview servers', run: async () => ['Stopped 1 preview server.'] },
+        ],
+    });
+    const r = await u.install();
+    ok('steps: handed off', !!r.job && api.calls.quit === 1);
+    const log = u.state().log;
+    const expected = [
+        'Closing the agent browser…',
+        /^Closing the agent browser: done \(\d+\.\d s\)\.$/,
+        'Stopping preview servers…',
+        'Stopped 1 preview server.',
+        /^Stopping preview servers: done/,
+        'Stopping the compiler…',
+        'Still running from this install: rpf dev (pid 42).',
+        /^Stopping the compiler: done/,
+        'Handing off to the installer…',
+    ];
+    ok(
+        'progress: each step starts and finishes in the state log, in order',
+        log.length === expected.length &&
+            expected.every((e, i) => (typeof e === 'string' ? log[i] === e : e.test(log[i] || ''))),
+        log.join(' | ')
+    );
+    ok(
+        'progress: pushed to every tab while updating',
+        events.some(
+            (e) =>
+                e.type === 'update' &&
+                (e as { state: UpdaterState }).state.status === 'updating' &&
+                (e as { state: UpdaterState }).state.log.at(-1) === 'Stopping preview servers…'
+        )
+    );
+    ok('progress: in the server log too', logs.includes('update: Closing the agent browser…'));
+    ok(
+        'progress: the button and About show the current step',
+        updatePresentation({ ...u.state(), status: 'updating' }, false).detail === 'Handing off to the installer…' &&
+            updateProgress({ ...u.state(), status: 'updating' }) === 'Handing off to the installer…' &&
+            updateProgress({ ...u.state(), status: 'available' }) === ''
+    );
+}
+{
+    // A step that never finishes (a preview server whose connections never close) is forced, and the update goes on.
+    const api = fakeApi({ latest: '0.3.3', newer: true });
+    let forced = 0;
+    let after = 0;
+    const { u, clock } = make(api, {
+        installSteps: () => [
+            { label: 'Stopping preview servers', run: () => new Promise<void>(() => {}), force: () => void forced++ },
+            { label: 'Closing MCP servers', run: async () => void after++ },
+        ],
+    });
+    let done = false;
+    const p = u.install().then((r) => {
+        done = true;
+        return r;
+    });
+    await clock.advance(STEP_DEADLINE_MS - 1);
+    ok('stuck step: still waiting before its deadline', !done && forced === 0 && api.calls.quit === 0);
+    ok('stuck step: the page shows which step', u.state().log.at(-1) === 'Stopping preview servers…');
+    await clock.advance(1);
+    const r = await p;
+    ok('stuck step: forced at its deadline', forced === 1);
+    ok('stuck step: the next steps still run and Forge hands off', after === 1 && !!r.job && api.calls.quit === 1);
+    ok(
+        'stuck step: the timeout is in the progress lines',
+        u.state().log.includes('Stopping preview servers: no answer after 6 s; forcing it and going on.'),
+        u.state().log.join(' | ')
+    );
+}
+{
+    // A step that fails doesn't stop the update either; neither does a failing prepare.
+    const api = fakeApi({ latest: '0.3.3', newer: true });
+    api.prepare = async () => {
+        throw new Error('esbuild is gone');
+    };
+    const { u } = make(api, {
+        installSteps: () => [
+            {
+                label: 'Closing MCP servers',
+                run: async () => {
+                    throw new Error('EPIPE');
+                },
+            },
+        ],
+    });
+    const r = await u.install();
+    ok('failing steps: hands off anyway', !!r.job && api.calls.quit === 1);
+    ok(
+        'failing steps: each failure is a progress line',
+        u.state().log.includes('Closing MCP servers: failed (EPIPE); going on.') &&
+            u.state().log.includes('Stopping the compiler: failed (esbuild is gone); going on.'),
+        u.state().log.join(' | ')
+    );
+}
+{
+    // The watchdog: no hand-off after HANDOFF_DEADLINE_MS (steps whose force hangs too) calls the update off and
+    // names the step; nothing is handed off later, and a click retries.
+    const api = fakeApi({ latest: '0.3.3', newer: true });
+    let hang = true;
+    const never = () => new Promise<void>(() => {});
+    const step = (label: string) => ({
+        label,
+        run: () => (hang ? never() : Promise.resolve()),
+        force: () => (hang ? never() : undefined),
+    });
+    const { u, clock, logs } = make(api, {
+        installSteps: () => Array.from({ length: 10 }, (_, i) => step(`Step ${i + 1}`)),
+    });
+    let done = false;
+    const p = u.install().then((r) => {
+        done = true;
+        return r;
+    });
+    await clock.advance(HANDOFF_DEADLINE_MS - 1);
+    ok('watchdog: still updating before the deadline', !done && u.state().status === 'updating');
+    await clock.advance(1);
+    const r = await p;
+    const perStep = STEP_DEADLINE_MS + FORCE_DEADLINE_MS;
+    const at = `Step ${Math.floor(HANDOFF_DEADLINE_MS / perStep) + 1}`;
+    ok('watchdog: install() answers (the mutation ends, Retry is clickable)', r.accepted && r.job === null);
+    ok(
+        'watchdog: back to the offer, failed, naming the stuck step',
+        u.state().status === 'available' &&
+            u.state().errorContext === 'install' &&
+            u.state().message.includes(`"${at}"`) &&
+            /Nothing was installed/.test(u.state().message),
+        u.state().message
+    );
+    ok(
+        'watchdog: the progress so far stays for the page',
+        u.state().log.some((l) => /no answer after 6 s/.test(l))
+    );
+    ok(
+        'watchdog: logged',
+        logs.some((l) => /got stuck at/.test(l))
+    );
+    await clock.advance(HANDOFF_DEADLINE_MS * 2);
+    ok('watchdog: the called-off attempt never hands off', api.calls.quit === 0);
+    hang = false;
+    const again = await u.install();
+    ok('watchdog: a retry runs again and hands off', !!again.job && api.calls.quit === 1);
+}
+{
+    // The hand-off itself hangs: the watchdog names it.
+    const api = fakeApi({ latest: '0.3.3', newer: true });
+    api.quitAndInstall = () => new Promise(() => {});
+    const { u, clock } = make(api);
+    const p = u.install();
+    await clock.advance(HANDOFF_DEADLINE_MS);
+    const r = await p;
+    ok(
+        'hand-off hangs: called off, naming the hand-off',
+        r.job === null && /"Handing off to the installer"/.test(u.state().message),
+        u.state().message
+    );
 }
 
 /* ---------------- After the relaunch: the helper's outcome ---------------- */

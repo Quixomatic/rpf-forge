@@ -9,6 +9,7 @@ import {
     outcomeToast,
     reconnectStep,
     updatePresentation,
+    updateProgress,
     type UpdateIcon,
 } from '@/lib/update-presentation';
 import { Button } from './ui/button';
@@ -223,6 +224,12 @@ export function UpdateButton() {
             toast.dismiss(UPDATING_TOAST);
         };
     }, [status, target, version]);
+    // The step the update is at, in the same toast ("Stopping preview servers…").
+    const progress = updateProgress(st);
+    React.useEffect(() => {
+        if (status !== 'updating' || !progress) return;
+        toast.loading(`Updating to rpf ${target}…`, { id: UPDATING_TOAST, description: progress, duration: Infinity });
+    }, [status, target, progress]);
 
     // After the relaunch: the helper's outcome, once (then forgotten for every tab).
     const last = st?.lastUpdate ?? null;

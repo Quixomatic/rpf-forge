@@ -29,6 +29,7 @@ import { ProjectPage } from './pages/project';
 import { SettingsModal } from './pages/settings';
 import { UsageModal } from './pages/usage';
 import { useOpenSettings } from './lib/settings-nav';
+import { startDesktopChrome, useDesktopMenuActions, useDesktopShellStyle, isDesktop } from './lib/desktop';
 import { NewProjectDialog } from './components/new-project';
 import { CommandPalette } from './components/command-palette';
 import { WelcomePage } from './pages/welcome';
@@ -135,13 +136,19 @@ function Shell() {
     const onWelcome = useRouterState({ select: (st) => st.location.pathname }) === '/welcome';
     useShortcuts(((settings.data as any)?.keybindings || []) as KeyOverrides);
     useFirstRunGate();
+    useDesktopMenuActions(openSettings);
+    const desktopStyle = useDesktopShellStyle();
     // Settings › Diffs colors: one attribute on <html> switches the diff tokens (styles.css).
     const diffColors = (settings.data as any)?.diffs?.colors || 'red-green';
     React.useEffect(() => {
         document.documentElement.dataset.diffColors = diffColors;
     }, [diffColors]);
     return (
-        <div className="flex h-full overflow-hidden">
+        <div className="flex h-full overflow-hidden" style={desktopStyle}>
+            {/* The welcome page has no top bar: in the desktop app a strip at the top still drags the window. */}
+            {isDesktop && onWelcome && (
+                <div className="drag-region fixed inset-x-0 top-0 z-0 h-[var(--topbar-h)]" aria-hidden />
+            )}
             {ui.sidebarOpen && !onWelcome && <Sidebar />}
             <main className="flex min-w-0 flex-1 bg-background">
                 <Outlet />
@@ -211,6 +218,8 @@ declare module '@tanstack/react-router' {
     }
 }
 
+// The desktop app's window chrome classes (lib/desktop.ts), before the first paint of the shell.
+startDesktopChrome();
 applyTheme((localStorage.getItem('forge.theme') as any) || 'system');
 
 // Before rendering: a lazy chunk from an older build reloads the page once (lib/chunk-reload.ts).

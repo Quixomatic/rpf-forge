@@ -18,6 +18,7 @@ import {
 import { useTRPC, type RouterOutputs } from '@/lib/trpc';
 import { cn, relTime } from '@/lib/utils';
 import { useOpenSettings } from '@/lib/settings-nav';
+import { updateProgress } from '@/lib/update-presentation';
 import { KEY_COMMANDS, conflicts, keyFor, keyFromEvent, keyLabel, keyParts, type KeyCommand } from '@/lib/keybindings';
 import { Button } from '@/components/ui/button';
 import { Input, Switch } from '@/components/ui/form';
@@ -677,7 +678,11 @@ export function AboutSettings() {
     const onboard = useMutation(trpc.settings.setOnboarded.mutationOptions());
     const nav = useNavigate();
     const [copied, setCopied] = React.useState(false);
-    const version = meta.data?.version || '';
+    // In the desktop app the version shown is the app's; the rpf it bundles is named in the description.
+    const host = (meta.data as { host?: { kind: string; appVersion: string | null } } | undefined)?.host;
+    const desktop = host?.kind === 'desktop';
+    const rpfVersion = meta.data?.version || '';
+    const version = (desktop && host?.appVersion) || rpfVersion;
     // The updater's state is pushed live (lib/live.ts), so the query is always current.
     const st = upd.data;
     const description = !st
@@ -687,7 +692,7 @@ export function AboutSettings() {
           : st.status === 'error'
             ? `Couldn't check for updates: ${st.message}`
             : st.status === 'updating'
-              ? `Updating to rpf ${st.latest}…`
+              ? `Updating to rpf ${st.latest}… ${updateProgress(st)}`.trim()
               : st.newer
                 ? `rpf ${st.latest} is available.${st.command ? ` Update with: ${st.command}` : ''}`
                 : st.checkedAt
@@ -719,6 +724,11 @@ export function AboutSettings() {
                     }
                     description={
                         <>
+                            {desktop && (
+                                <span className="block">
+                                    Desktop app{rpfVersion ? ` · bundled rpf ${rpfVersion}` : ''}.
+                                </span>
+                            )}
                             {description}
                             {check.error && (
                                 <span className="block text-destructive-foreground">{check.error.message}</span>
@@ -1188,7 +1198,9 @@ function UpdateRow({ st }: { st: RouterOutputs['about']['update'] & {} }) {
                                 failed ? 'text-destructive-foreground' : 'text-muted-foreground'
                             )}
                         >
-                            {failed ? st.message : 'Forge restarts when the install is done; this page reconnects.'}
+                            {failed
+                                ? st.message
+                                : `${updateProgress(st) || 'Starting…'} Forge restarts when the install is done; this page reconnects.`}
                         </span>
                     )}
                 </>

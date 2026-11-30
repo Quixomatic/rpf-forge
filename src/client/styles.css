@@ -5,6 +5,8 @@
 @import 'tailwindcss';
 
 @custom-variant dark (&:where(.dark, .dark *));
+/* Window Controls Overlay: active when the desktop app's window draws its controls over the page (lib/desktop.ts). */
+@custom-variant wco (&:is(.wco, .wco *));
 
 :root {
     --radius: 0.5rem;
@@ -591,4 +593,60 @@
 :root.dark[data-diff-colors='blue-orange'] {
     --diff-addition: oklch(0.707 0.165 254.624);
     --diff-deletion: oklch(0.75 0.183 55.934);
+}
+
+/*
+ * The desktop app's window chrome (lib/desktop.ts; the reference app's index.css rules): the window has no system
+ * title bar, so the top bars drag the window and keep clear of the window controls. Nothing here applies in a browser.
+ */
+:root {
+    --workspace-controls-top: 0px;
+    --workspace-native-controls-inset: 0px;
+    /* macOS: the traffic lights' space at the top left (set on the shell; 0 elsewhere and in full screen). */
+    --desktop-leading-inset: 0px;
+}
+
+.wco {
+    --native-titlebar-height: env(titlebar-area-height, 0px);
+    --topbar-h: max(40px, env(titlebar-area-height, 52px));
+    --workspace-controls-top: env(titlebar-area-y, 0px);
+    --workspace-native-controls-inset: calc(
+        100vw - env(titlebar-area-width, 100vw) - env(titlebar-area-x, 0px) + 0.75rem
+    );
+}
+
+/* Windows: a few pixels at the right edge stay the window's, so the resize border isn't under the page. */
+.electron-windows {
+    --desktop-window-right-resize-inset: 6px;
+}
+
+#root {
+    padding-right: var(--desktop-window-right-resize-inset, 0px);
+}
+
+/* Window drag region (frameless title bar). */
+.drag-region {
+    -webkit-app-region: drag;
+}
+
+/* Electron 44 inherits app-region. Reset children to the initial value so they don't add drag rectangles over fixed
+   controls. Explicit `none` is treated as `no-drag` and breaks title bar dragging; `initial` emits no rectangle. The
+   base layer lets explicit drag/no-drag utilities take precedence. */
+@layer base {
+    .drag-region > * {
+        -webkit-app-region: initial;
+    }
+}
+
+.drag-region button,
+.drag-region input,
+.drag-region textarea,
+.drag-region select,
+.drag-region a {
+    -webkit-app-region: no-drag;
+}
+
+/* Popups, menus, dialogs and toasts render outside #root (portals) and sit over the top bars: never drag there. */
+.electron body > :not(#root) {
+    -webkit-app-region: no-drag;
 }

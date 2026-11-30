@@ -31,6 +31,7 @@ import { Timeline } from './chat/timeline';
 import { flushFileSave, isFileSavePending, useFileSaves } from '@/lib/file-saves';
 import { FileTypeIcon } from '@/lib/file-icons';
 import { cn } from '@/lib/utils';
+import { isDesktop } from '@/lib/desktop';
 import { Empty } from './empty';
 import { AgentTab } from './agent-tab';
 import { Spinner } from './ui/activity';
@@ -429,7 +430,15 @@ export function RightPanel({ projectId, dev, onRestart }: { projectId: string; d
             )}
             style={sheet ? undefined : { width: ui.panelWidth }}
         >
-            <div className="flex h-[var(--topbar-h)] shrink-0 items-center gap-1 pr-3 pl-2" data-right-panel-tabbar>
+            <div
+                className={cn(
+                    'flex h-[var(--topbar-h)] shrink-0 items-center gap-1 pr-3 pl-2',
+                    // The desktop app: drags the window, and keeps clear of the window controls drawn over its corner.
+                    isDesktop && 'drag-region',
+                    isDesktop && !sheet && 'wco:pr-[var(--workspace-native-controls-inset)]'
+                )}
+                data-right-panel-tabbar
+            >
                 <ScrollArea
                     ref={attachTabList}
                     hideScrollbars

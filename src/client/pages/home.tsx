@@ -4,7 +4,8 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { FolderIcon, FolderOpenIcon, FolderPlusIcon, XIcon } from 'lucide-react';
 import { useTRPC, type ProjectRow } from '@/lib/trpc';
 import { cn, relTime } from '@/lib/utils';
-import { setUi } from '@/lib/ui-state';
+import { setUi, useUi } from '@/lib/ui-state';
+import { isDesktop } from '@/lib/desktop';
 import { devDot } from '@/components/workspace-bar';
 import { useOpenProject } from '@/components/sidebar';
 import { Button } from '@/components/ui/button';
@@ -18,6 +19,7 @@ import { Empty } from '@/components/empty';
 export function HomePage() {
     const trpc = useTRPC();
     const qc = useQueryClient();
+    const ui = useUi();
     const projects = useQuery(trpc.projects.list.queryOptions());
     const open = useOpenProject();
     const remove = useMutation(
@@ -28,7 +30,14 @@ export function HomePage() {
     const [path, setPath] = React.useState('');
     return (
         <div className="flex min-w-0 flex-1 flex-col">
-            <header className="flex h-[var(--topbar-h)] shrink-0 items-center gap-3 px-5">
+            <header
+                className={cn(
+                    'flex h-[var(--topbar-h)] shrink-0 items-center gap-3 px-5',
+                    // The desktop app: the top bar drags the window, clear of the window controls (lib/desktop.ts).
+                    isDesktop && 'drag-region wco:pr-[var(--workspace-native-controls-inset)]',
+                    !ui.sidebarOpen && 'ps-[max(1.25rem,var(--desktop-leading-inset))]'
+                )}
+            >
                 <h1 className="text-sm font-medium">Projects</h1>
             </header>
             <div className="min-h-0 flex-1 overflow-y-auto">

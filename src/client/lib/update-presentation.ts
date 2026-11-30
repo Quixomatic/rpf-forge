@@ -26,6 +26,17 @@ export interface UpdatePresentation {
 }
 
 /**
+ * What the update is doing right now, while it runs: the last progress line ("Stopping preview servers…"), so the
+ * page shows which step it is at instead of a bare "updating".
+ * @param st the updater state (null before it loads)
+ * @returns the line, '' when not updating or nothing reported yet
+ */
+export function updateProgress(st: UpdaterState | null): string {
+    if (st?.status !== 'updating') return '';
+    return st.log[st.log.length - 1] ?? '';
+}
+
+/**
  * The button for an updater state.
  * @param st the updater state (null before it loads)
  * @param showChecking the refresh icon is spinning: a check is running, or the last turn of the spin is finishing
@@ -47,8 +58,10 @@ export function updatePresentation(st: UpdaterState | null, showChecking: boolea
     let title = 'Check for updates';
     let detail = '';
     if (details) {
-        if (status === 'updating') title = `Updating to ${version}…`;
-        else if (st?.errorContext === 'install') {
+        if (status === 'updating') {
+            title = `Updating to ${version}…`;
+            detail = updateProgress(st);
+        } else if (st?.errorContext === 'install') {
             title = `Update to ${version} failed. Click to retry.`;
             detail = st.message;
         } else title = `Update ${version} ready to install`;

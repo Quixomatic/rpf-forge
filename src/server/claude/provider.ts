@@ -254,11 +254,13 @@ export class ClaudeProvider {
     }
 
     /**
-     * The executable a connection runs ('' = the SDK's bundled Claude Code), `~` expanded.
+     * The executable a connection runs, `~` expanded: its own binary path, else the host's default (the desktop app
+     * ships the SDK without its bundled Claude Code and runs the user's `claude`, as the reference app does), else ''
+     * (the SDK's bundled build, npm rpf).
      * @param c the connection
      */
     binary(c?: Connection): string {
-        return expandBinaryPath(c?.binaryPath);
+        return expandBinaryPath(c?.binaryPath) || this.ctx.host?.claudeBinary || '';
     }
 
     /**
@@ -431,7 +433,9 @@ export class ClaudeProvider {
                     ...base,
                     status: 'error',
                     headline: 'Not found',
-                    message: `Claude Code didn't run from ${c.binaryPath}. Fix the binary path, or clear it to use the bundled one.`,
+                    message: c.binaryPath
+                        ? `Claude Code didn't run from ${c.binaryPath}. Fix the binary path${this.ctx.host?.claudeBinary ? '' : ', or clear it to use the bundled one'}.`
+                        : `Claude Code (\`${binary}\`) wasn't found. Install Claude Code, or set the path to it in this connection's settings.`,
                 };
         }
         if (base.version && compareVersions(base.version, CLAUDE_MIN_VERSION) < 0)

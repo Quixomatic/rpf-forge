@@ -1,5 +1,6 @@
 import type { UpdateApi, UpdateOutcome, UpdateState, UpdaterState } from './core.ts';
 import type { ForgeEvent } from './events.ts';
+import { withDeadline } from './shutdown.ts';
 
 /**
  * The in-app updater behind the sidebar's update button and Settings › About (design §29, after the reference app's
@@ -28,6 +29,38 @@ export const POLL_INTERVAL_MS = 4 * 60 * 60 * 1000;
 export const RESULT_RECHECK_MS = 1000;
 const RESULT_RECHECKS = 120;
 
+/**
+ * Each step before the hand-off (stopping preview servers, MCP children, the agent browser, …) gets this long; one
+ * that misses it is forced (its `force`) and the update goes on: the helper waits for Forge's pid to exit anyway and
+ * names any other rpf process if npm then fails. A preview's open connections once held a step forever.
+ */
+export const STEP_DEADLINE_MS = 6000;
+/** A step's `force` gets this long; then the update goes on regardless. */
+export const FORCE_DEADLINE_MS = 2000;
+/**
+ * No hand-off this long after Update was clicked: the update is called off (nothing was installed, Forge keeps
+ * running), the offer comes back with the step it was stuck at, and a click retries.
+ */
+export const HANDOFF_DEADLINE_MS = 60_000;
+/** The progress lines kept in the state (the page shows the last; a failed update shows them all). */
+const PROGRESS_LINES = 40;
+
+/** One thing Forge stops before the hand-off, so the install folder's files are free. */
+export interface InstallStep {
+    /** What it does, as the page shows it while it runs ("Stopping preview servers"). */
+    label: string;
+    /** Stops it; may return notes for the log. */
+    run: () => Promise<string[] | void> | string[] | void;
+    /** Ends it by force after it missed STEP_DEADLINE_MS (kills its processes). Best effort. */
+    force?: () => Promise<void> | void;
+}
+
+/** One update attempt's progress: the step it is at, and whether the watchdog has called it off. */
+interface Attempt {
+    step: string;
+    over: boolean;
+}
+
 /** Why a check ran: the start timer, the poll timer, or the user's click. */
 export type CheckReason = 'startup' | 'poll' | 'manual';
 
@@ -37,11 +70,11 @@ export interface UpdaterOptions {
     /** The server log (check failures go there, not to a toast). */
     log?: (line: string) => void;
     /**
-     * Before handing off: stops what Forge started that runs binaries from the install folder (preview servers, the
-     * projects' `rpf mcp` children, idle Claude sessions), so they are gone by the time the helper installs. Forge's
-     * close() stops the rest. Returns notes for the server log.
+     * Before handing off: what Forge stops that runs binaries from, or holds files in, the install folder (the agent
+     * browser, preview servers, the projects' `rpf mcp` children, idle Claude sessions), as steps run in order, each
+     * under STEP_DEADLINE_MS. rpf's own `prepare` runs after them. Forge's close() stops the rest.
      */
-    beforeInstall?: () => Promise<string[]>;
+    installSteps?: () => InstallStep[];
 }
 
 /** The timer functions the schedule uses (injected in tests). */
@@ -277,10 +310,12 @@ export class Updater {
     }
 
     /**
-     * Updates to the newest known version, out of process: stops what Forge started from the install folder, then
-     * rpf's quitAndInstall writes the job, starts the helper and makes Forge exit. The state goes to `updating` and
-     * stays there until this process is gone; the page waits for the relaunched Forge. When the hand-off can't start
-     * (no helper, an update already running) nothing exits and the offer comes back with the reason.
+     * Updates to the newest known version, out of process: stops what Forge started from the install folder (one step
+     * at a time, each under a deadline, each shown in the state's `log` as it starts and ends), then rpf's
+     * quitAndInstall writes the job, starts the helper and makes Forge exit. The state goes to `updating` and stays
+     * there until this process is gone; the page waits for the relaunched Forge. When the hand-off can't start (no
+     * helper, an update already running) or hasn't happened within HANDOFF_DEADLINE_MS, nothing exits and the offer
+     * comes back with the reason.
      * @returns accepted: false when there is nothing to install, another action runs, or this process can't update
      *   itself (message says what to do instead); else the job, or null with the reason in message and state
      */
@@ -299,23 +334,108 @@ export class Updater {
             return no(`Forge can't update itself here. Update in a terminal: ${fresh.command}`);
         this.busy = 'install';
         this.set({ ...fresh, status: 'updating', message: '', errorContext: null, log: [], lastUpdate: null });
+        const attempt: Attempt = { step: 'Starting the update', over: false };
+        let watchdog: unknown;
+        const stuck = new Promise<'stuck'>((r) => {
+            watchdog = this.timers.setTimeout(() => r('stuck'), HANDOFF_DEADLINE_MS);
+        });
+        const handOff = this.handOff(attempt);
+        // Once the watchdog has answered, a late failure of the abandoned attempt has nobody to tell.
+        handOff.catch(() => {});
         try {
-            // Releasing files is best effort: the helper waits for this process to exit either way.
-            const notes = [
-                ...((await this.opts.beforeInstall?.().catch(() => [])) ?? []),
-                ...((await this.api.prepare?.().catch(() => [])) ?? []),
-            ];
-            for (const n of notes) this.log(`update: ${n}`);
-            const job = await this.api.quitAndInstall();
+            const job = await Promise.race([handOff, stuck]);
+            if (job === 'stuck') {
+                attempt.over = true;
+                this.busy = null;
+                const secs = Math.round(HANDOFF_DEADLINE_MS / 1000);
+                const message = `The update got stuck at "${attempt.step}" (no hand-off after ${secs} s), so it was called off. Nothing was installed and Forge keeps running.`;
+                this.log(`update: ${message}`);
+                this.set({ status: 'available', errorContext: 'install', message });
+                return { accepted: true, job: null, message, state: this.state() };
+            }
             this.log(`update: handed off to the helper (job ${job.id}, rpf ${job.target}); Forge exits now`);
             return { accepted: true, job, message: '', state: this.state() };
         } catch (e) {
+            attempt.over = true;
             this.busy = null;
             const message = (e as Error)?.message || 'The update could not start.';
             this.log(`update failed to start: ${message}`);
             this.set({ status: 'available', errorContext: 'install', message });
             return { accepted: true, job: null, message, state: this.state() };
+        } finally {
+            this.timers.clearTimeout(watchdog);
         }
+    }
+
+    /**
+     * The update's steps up to the hand-off: Forge's install steps, rpf's prepare, then quitAndInstall. Stops before
+     * the hand-off when the watchdog has called the attempt off.
+     * @param attempt this attempt's progress (its step names where it got stuck)
+     * @returns the job quitAndInstall started
+     */
+    private async handOff(attempt: Attempt): Promise<{ id: string; target: string; log: string }> {
+        const api = this.api!;
+        const steps: InstallStep[] = [...(this.opts.installSteps?.() ?? [])];
+        if (api.prepare) steps.push({ label: 'Stopping the compiler', run: () => api.prepare!() });
+        for (const step of steps) {
+            if (attempt.over) throw new Error('The update was called off.');
+            await this.runStep(step, attempt);
+        }
+        if (attempt.over) throw new Error('The update was called off.');
+        attempt.step = 'Handing off to the installer';
+        this.progress(attempt, 'Handing off to the installer…');
+        const job = await api.quitAndInstall!();
+        if (attempt.over) this.log(`update: the hand-off went through after all (job ${job.id}); Forge exits now`);
+        return job;
+    }
+
+    /**
+     * Runs one install step under STEP_DEADLINE_MS. A step that fails or misses its deadline doesn't stop the update:
+     * a late one is forced (under FORCE_DEADLINE_MS) and the next step runs. Each start, end, note and timeout becomes
+     * a progress line.
+     * @param step the step
+     * @param attempt this attempt's progress
+     */
+    private async runStep(step: InstallStep, attempt: Attempt): Promise<void> {
+        attempt.step = step.label;
+        this.progress(attempt, `${step.label}…`);
+        const t0 = Date.now();
+        const r = await withDeadline(
+            Promise.resolve().then(() => step.run()),
+            STEP_DEADLINE_MS,
+            this.timers
+        );
+        if (r.done) {
+            if (r.error) {
+                const why = (r.error as Error)?.message || String(r.error);
+                this.progress(attempt, `${step.label}: failed (${why}); going on.`);
+                return;
+            }
+            for (const n of r.value || []) this.progress(attempt, n);
+            this.progress(attempt, `${step.label}: done (${((Date.now() - t0) / 1000).toFixed(1)} s).`);
+            return;
+        }
+        const secs = Math.round(STEP_DEADLINE_MS / 1000);
+        this.progress(attempt, `${step.label}: no answer after ${secs} s; forcing it and going on.`);
+        if (!step.force) return;
+        const f = await withDeadline(
+            Promise.resolve().then(() => step.force!()),
+            FORCE_DEADLINE_MS,
+            this.timers
+        );
+        if (!f.done) this.progress(attempt, `${step.label}: forcing it didn't finish either; going on.`);
+    }
+
+    /**
+     * One progress line: to the server log and the state's `log` (every tab sees it). Lines of an attempt the
+     * watchdog called off are logged only, so they never mix into a retry's.
+     * @param attempt the attempt the line belongs to
+     * @param line the line
+     */
+    private progress(attempt: Attempt, line: string): void {
+        this.log(`update: ${line}`);
+        if (attempt.over) return;
+        this.set({ log: [...this.st.log, line].slice(-PROGRESS_LINES) });
     }
 
     /**

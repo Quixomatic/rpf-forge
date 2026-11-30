@@ -16,6 +16,14 @@ export type ForgeHostKind = 'browser' | 'desktop';
 /** The host Forge runs in. */
 export interface ForgeHost {
     kind: ForgeHostKind;
+    /** The desktop app's own version (Settings › About shows it next to the bundled rpf's); absent in a browser. */
+    appVersion?: string;
+    /**
+     * The Claude Code executable a connection without its own binary path runs. The desktop app ships the Agent SDK
+     * without the Claude Code builds it bundles (the reference app does the same), so it runs the user's `claude`;
+     * absent in a browser, where npm rpf's SDK brings its own.
+     */
+    claudeBinary?: string;
     /**
      * Brings Forge's UI forward at a path (`/p/<project id>`). The desktop focuses its window and navigates; in a
      * browser there is nothing to focus from the server, so it is absent and the caller opens a tab itself.

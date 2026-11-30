@@ -160,6 +160,8 @@ export const router = t.router({
         devMock: ctx.devMock,
         keyStore: ctx.core.secrets ? ctx.core.secrets.describe() : null,
         projectsHome: projectsHome(ctx),
+        /** Where this Forge runs (Settings › About): a browser tab, or the desktop app with its own version. */
+        host: { kind: ctx.host.kind, appVersion: ctx.host.appVersion ?? null },
     })),
 
     /**

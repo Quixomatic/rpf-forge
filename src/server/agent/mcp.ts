@@ -1,3 +1,4 @@
+import type { ChildProcess } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { isAbsolute, join, relative } from 'node:path';
@@ -10,6 +11,7 @@ import type { ModelSelection } from '../settings.ts';
 import { describeReferenceImage } from '../describe.ts';
 import { attachmentsDir } from '../attachments.ts';
 import { childMcpRefusal } from '../claude/gate.ts';
+import { killTree } from '../shutdown.ts';
 
 /**
  * rpf's MCP tools for the agent (design §5.1): one `rpf mcp --profile <p>` child per open project (stdio, the CLI's
@@ -98,6 +100,8 @@ export function rpfEnv(source: NodeJS.ProcessEnv = process.env): Record<string, 
 
 interface Entry {
     client: Awaited<ReturnType<typeof createMCPClient>>;
+    /** The `rpf mcp` child's pid (for killing it with its children). */
+    pid?: number;
     defs: { name: string; description?: string; inputSchema: any; annotations?: { readOnlyHint?: boolean } }[];
 }
 
@@ -193,6 +197,8 @@ const MAX_TEXT = 24_000;
 
 export class McpManager {
     private entries = new Map<string, Promise<Entry>>();
+    /** Each project's `rpf mcp` child pid, known as soon as it is spawned (before its tools are listed). */
+    private pids = new Map<string, number>();
     constructor(private readonly ctx: ForgeContext) {}
 
     /** Starts (once) the project's MCP child and lists its tools. */
@@ -202,7 +208,10 @@ export class McpManager {
             e = this.start(projectId);
             this.entries.set(projectId, e);
             // A failed start is retried on the next run instead of being cached.
-            e.catch(() => this.entries.delete(projectId));
+            e.catch(() => {
+                this.entries.delete(projectId);
+                this.pids.delete(projectId);
+            });
         }
         return e;
     }
@@ -232,9 +241,27 @@ export class McpManager {
             cwd: project.path,
             stderr: 'pipe',
         });
+        // The transport keeps its child private: its pid, read as soon as start() spawns it (before the handshake,
+        // which may hang), lets an update end the child and its own children.
+        let pid: number | undefined;
+        const start = transport.start.bind(transport);
+        transport.start = () => {
+            const started = start();
+            const child = (transport as unknown as { process?: ChildProcess }).process;
+            pid = child?.pid;
+            if (pid) {
+                const own = pid;
+                this.pids.set(projectId, own);
+                // A pid is forgotten once its process exits: never kill a recycled pid later.
+                child!.once('exit', () => {
+                    if (this.pids.get(projectId) === own) this.pids.delete(projectId);
+                });
+            }
+            return started;
+        };
         const client = await createMCPClient({ transport });
         const listed = await client.listTools();
-        return { client, defs: listed.tools as Entry['defs'] };
+        return { client, pid, defs: listed.tools as Entry['defs'] };
     }
 
     /**
@@ -441,13 +468,37 @@ export class McpManager {
     }
 
     /** Stops the project's MCP child (profile switch, project closed, Forge exiting). */
-    async stop(projectId: string): Promise<void> {
+    /**
+     * Stops the project's MCP child (profile switch, project closed, Forge exiting).
+     * @param projectId the project
+     * @param tree also kill what the child started (an update: its esbuild service runs from the install folder, and
+     *   closing the client ends only the child itself)
+     */
+    async stop(projectId: string, tree = false): Promise<void> {
         const e = this.entries.get(projectId);
+        const pid = this.pids.get(projectId);
         this.entries.delete(projectId);
+        this.pids.delete(projectId);
+        // Before the close: once the child is gone its children can't be found by its pid any more.
+        if (tree) killTree(pid);
         if (e) await e.then((x) => x.client.close()).catch(() => {});
     }
 
-    async closeAll(): Promise<void> {
-        await Promise.all([...this.entries.keys()].map((id) => this.stop(id)));
+    /**
+     * Stops every project's MCP child.
+     * @param tree also kill their children (see stop)
+     */
+    async closeAll(tree = false): Promise<void> {
+        await Promise.all([...this.entries.keys()].map((id) => this.stop(id, tree)));
+    }
+
+    /**
+     * Kills every MCP child with its children at once, without waiting (one still starting included): the update's
+     * fallback when closeAll() didn't finish in time.
+     */
+    killAll(): void {
+        for (const pid of this.pids.values()) killTree(pid);
+        this.pids.clear();
+        this.entries.clear();
     }
 }

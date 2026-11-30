@@ -3,6 +3,7 @@ import { EventEmitter } from 'node:events';
 import { existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import type { ForgeContext } from '../context.ts';
+import { killTree, stopProcess } from '../shutdown.ts';
 
 /**
  * The agent's browser per project (decision 8): the machine's Chrome / Edge, headless by default, with the profile
@@ -282,6 +283,8 @@ class Screencast {
 
 export class BrowserManager {
     private running = new Map<string, Promise<Running>>();
+    /** Every browser process started and not yet exited, launching ones included (killAll reaches them too). */
+    private procs = new Set<ChildProcess>();
     constructor(private readonly ctx: ForgeContext) {}
 
     /** The agent profile folder of a project (the same folder rpf's dev tools use). */
@@ -320,6 +323,8 @@ export class BrowserManager {
         ];
         if (headless) args.unshift('--headless=new', '--hide-scrollbars');
         const proc = spawn(exe, args, { stdio: 'ignore' });
+        this.procs.add(proc);
+        proc.once('exit', () => this.procs.delete(proc));
         const end = Date.now() + 20_000;
         let port = '';
         while (!port && Date.now() < end) {
@@ -328,7 +333,7 @@ export class BrowserManager {
             if (proc.exitCode !== null) break;
         }
         if (!port) {
-            proc.kill();
+            killTree(proc.pid);
             throw new Error('The agent browser did not start (no DevTools port)');
         }
         this.ctx.bus.emit({ type: 'agent', projectId, running: true, headless });
@@ -410,6 +415,11 @@ export class BrowserManager {
         await this.endpoint(projectId, headless);
     }
 
+    /**
+     * Stops the project's browser with its child processes (Chrome's network process keeps connections to the dev
+     * server open, and on Windows a plain kill leaves it running) and waits for it to exit, at most a few seconds.
+     * @param projectId the project
+     */
     async stop(projectId: string): Promise<void> {
         const r = this.running.get(projectId);
         this.running.delete(projectId);
@@ -417,13 +427,23 @@ export class BrowserManager {
         try {
             const x = await r;
             x.cast?.stop();
-            x.proc.kill();
+            await stopProcess(x.proc);
         } catch {
             // never started
         }
     }
 
+    /** Stops every project's browser (Forge exiting, or an update about to hand off). */
     async closeAll(): Promise<void> {
         await Promise.all([...this.running.keys()].map((id) => this.stop(id)));
+    }
+
+    /**
+     * Kills every browser process at once, launching ones included, without waiting: the update's fallback when
+     * closeAll() didn't finish in time.
+     */
+    killAll(): void {
+        this.running.clear();
+        for (const p of this.procs) killTree(p.pid);
     }
 }

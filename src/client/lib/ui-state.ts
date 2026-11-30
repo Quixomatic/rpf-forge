@@ -1,5 +1,6 @@
 import { useSyncExternalStore } from 'react';
 import { isTabPinned } from './panel-tabs';
+import { syncDesktopTheme } from './desktop';
 
 /**
  * Layout state that survives reloads: sidebar open and width, the right panel, its active tab, the terminal drawer,
@@ -182,6 +183,8 @@ export function useUi(): UiState {
 export function applyTheme(t: Theme): void {
     const dark = t === 'dark' || (t === 'system' && matchMedia('(prefers-color-scheme: dark)').matches);
     document.documentElement.classList.toggle('dark', dark);
+    // The desktop app's window controls and background follow the page's theme choice (lib/desktop.ts).
+    syncDesktopTheme(t);
     if (dark !== isDark) {
         isDark = dark;
         for (const l of listeners) l();
