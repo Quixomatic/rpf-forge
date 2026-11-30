@@ -1,22 +1,24 @@
-import { existsSync } from 'node:fs';
+import { existsSync, realpathSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { defineConfig, type Plugin } from 'vite';
 import react from '@vitejs/plugin-react';
 import tailwindcss from '@tailwindcss/vite';
 
 /**
- * The Forge client build: src/client → dist/app (copied into rpf's assets/forge-app/app by the rpf build).
+ * The Forge client build: src/client → dist/app (rpf-forge's dist/app, served by `rpf forge`).
  * Source maps stay off in the shipped build (they'd repeat every library's source).
  */
 
 /**
- * A package's folder, found the way Node looks for it: node_modules here, then in each parent folder (the TurboForge
- * workspace hoists packages to its root). Used for files a package's exports map doesn't expose.
+ * A package's folder, found the way Node looks for it: node_modules in `from`, then in each parent folder. With
+ * pnpm's isolated layout a package's own dependencies sit next to its real folder, so a transitive package is found
+ * from its parent's real path. Used for files a package's exports map doesn't expose.
  * @param name the package name
+ * @param from where the lookup starts (default: this package)
  * @returns its folder
  */
-function packageDir(name: string): string {
-    for (let d = import.meta.dirname; ; d = dirname(d)) {
+function packageDir(name: string, from: string = import.meta.dirname): string {
+    for (let d = from; ; d = dirname(d)) {
         if (existsSync(join(d, 'node_modules', name, 'package.json'))) return join(d, 'node_modules', name);
         if (dirname(d) === d) throw new Error(`vite.config: package ${name} not found`);
     }
@@ -63,7 +65,9 @@ function trimDiffs(): Plugin {
                     '\n};\n'
                 );
             if (id === THEMES) {
-                const mod = join(packageDir('@pierre/theming'), 'dist/modules/createThemeCollection.js')
+                // @pierre/theming is @pierre/diffs's dependency: found from diffs' real folder.
+                const theming = packageDir('@pierre/theming', realpathSync(packageDir('@pierre/diffs')));
+                const mod = join(theming, 'dist/modules/createThemeCollection.js')
                     .split('\\')
                     .join('/');
                 return `import { createThemeCollection } from ${JSON.stringify(mod)};\nexport const shikiThemes = createThemeCollection({ themes: [] });\n`;
