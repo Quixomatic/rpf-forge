@@ -48,7 +48,13 @@ import {
     attachmentLimitError,
     type AttachmentMeta,
 } from '#src/shared/attachments.ts';
-import { PLAN_CAPTURED, PLAN_MODE_INSTRUCTIONS, checkPlanText, notePlanWrite, saveCapturedPlan } from '#src/server/plans.ts';
+import {
+    PLAN_CAPTURED,
+    PLAN_MODE_INSTRUCTIONS,
+    checkPlanText,
+    notePlanWrite,
+    saveCapturedPlan,
+} from '#src/server/plans.ts';
 import { childWriteGuard, delegateTools, subagentLayer, subagentOf } from '#src/server/subagents.ts';
 
 /**

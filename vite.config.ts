@@ -67,9 +67,7 @@ function trimDiffs(): Plugin {
             if (id === THEMES) {
                 // @pierre/theming is @pierre/diffs's dependency: found from diffs' real folder.
                 const theming = packageDir('@pierre/theming', realpathSync(packageDir('@pierre/diffs')));
-                const mod = join(theming, 'dist/modules/createThemeCollection.js')
-                    .split('\\')
-                    .join('/');
+                const mod = join(theming, 'dist/modules/createThemeCollection.js').split('\\').join('/');
                 return `import { createThemeCollection } from ${JSON.stringify(mod)};\nexport const shikiThemes = createThemeCollection({ themes: [] });\n`;
             }
             return null;

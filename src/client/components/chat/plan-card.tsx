@@ -15,7 +15,15 @@ import { openFileTab } from '@/lib/ui-state';
 import { cn } from '@/lib/utils';
 import { canCollapsePlan, collapsedPlanPreview, downloadPlan, stripDisplayedPlanMarkdown } from '@/lib/proposed-plan';
 import { Button } from '#src/client/components/ui/button';
-import { Badge, MenuContent, MenuItem, MenuRoot, MenuSeparator, MenuTrigger, Tip } from '#src/client/components/ui/primitives';
+import {
+    Badge,
+    MenuContent,
+    MenuItem,
+    MenuRoot,
+    MenuSeparator,
+    MenuTrigger,
+    Tip,
+} from '#src/client/components/ui/primitives';
 import { Markdown } from './markdown';
 
 /**

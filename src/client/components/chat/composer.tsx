@@ -59,7 +59,15 @@ import {
 import { AnnotationChip } from '#src/client/components/preview-annotate';
 import { Button } from '#src/client/components/ui/button';
 import { ProviderIcon } from '#src/client/components/provider-icons';
-import { MenuContent, MenuItem, MenuLabel, MenuRoot, MenuSeparator, MenuTrigger, Tip } from '#src/client/components/ui/primitives';
+import {
+    MenuContent,
+    MenuItem,
+    MenuLabel,
+    MenuRoot,
+    MenuSeparator,
+    MenuTrigger,
+    Tip,
+} from '#src/client/components/ui/primitives';
 
 /**
  * The composer (design §3.4): the input, then a footer with attachments, the model picker, the Safety chip, the
