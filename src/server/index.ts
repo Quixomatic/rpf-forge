@@ -25,7 +25,7 @@ import { Store } from './store.ts';
 import { ClaudeProvider } from './claude/provider.ts';
 import { loadApprovalSecret } from './approvals.ts';
 import { Updater } from './updater.ts';
-import { withDeadline } from './shutdown.ts';
+import { reapTree, snapshotTree, withDeadline } from './shutdown.ts';
 import { BROWSER_HOST, type ForgeHost } from './host.ts';
 
 /**
@@ -55,6 +55,9 @@ export interface ForgeOptions {
 /** How long close() waits for each kind of child (MCP, agent browsers, preview servers) before forcing it. */
 const CLOSE_STEP_MS = 5000;
 
+/** After the ordered closes, how long the processes Forge started get to exit by themselves before they are killed. */
+const CLOSE_REAP_GRACE_MS = 2000;
+
 export interface ForgeServer {
     url: string;
     /** The launch link (carries the run key): never log it anywhere but the user's own terminal. */
@@ -65,7 +68,17 @@ export interface ForgeServer {
     projectId?: string;
     /** The server context, for in-process tests and tooling (the context budget replay); never sent anywhere. */
     ctx: ForgeContext;
+    /**
+     * Stops everything: runs, sessions, children, the listener, then every process this one started that still runs
+     * (shutdown.ts snapshotTree / reapTree), so nothing Forge started outlives it.
+     */
     close(): Promise<void>;
+    /**
+     * Leaves a process (and what it starts) running when Forge closes: the detached update helper, which outlives
+     * Forge on purpose to install and relaunch it.
+     * @param pid the process id
+     */
+    spare(pid: number): void;
 }
 
 /**
@@ -201,13 +214,21 @@ export async function startForge(o: ForgeOptions): Promise<ForgeServer> {
     ctx.updater.start();
     const url = `http://127.0.0.1:${bound}`;
     const to = projectId ? `/p/${projectId}` : '/';
+    /** Processes close() leaves running (spare()). */
+    const spared = new Set<number>();
     return {
         url,
         enterUrl: `${url}/__forge/enter?k=${keys.run}&to=${encodeURIComponent(to)}`,
         keys,
         projectId,
         ctx,
+        spare(pid: number) {
+            spared.add(pid);
+        },
         async close() {
+            // The process table first, while every parent is still alive: Claude Code's tool shells, its MCP servers
+            // and anything a terminal detached are found through parents that the closes below end.
+            const tree = await withDeadline(snapshotTree(process.pid, spared), CLOSE_STEP_MS);
             ctx.updater.stop();
             for (const a of ctx.runs.values()) a.abort();
             ctx.claude.closeAll();
@@ -224,6 +245,13 @@ export async function startForge(o: ForgeOptions): Promise<ForgeServer> {
                 // Open event streams (one per tab) would hold close() forever; a restart needs the port back now.
                 (server as { closeAllConnections?: () => void }).closeAllConnections?.();
             });
+            // What the ordered closes didn't end (Claude Code finishing up after its stdin closed, a shell's detached
+            // child): a moment to exit, then killed, so no Forge child keeps a port or the install's files.
+            const killed = tree.done && tree.value ? await reapTree(tree.value, CLOSE_REAP_GRACE_MS) : [];
+            if (killed.length)
+                o.log?.(
+                    `stopped ${killed.length} leftover process${killed.length === 1 ? '' : 'es'}: ${killed.join(', ')}`
+                );
         },
     };
 }

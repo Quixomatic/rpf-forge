@@ -5,6 +5,14 @@ every release round gives all of them the same version.
 
 ## Unreleased
 
+- **Nothing Forge started outlives it.** `close()` now reads the process table first (while every parent is still
+  alive), runs the ordered closes as before, gives what is left 2 s to exit and then kills it: Claude Code finishing a
+  turn after its stdin closed, its tool shells and MCP servers, and anything a terminal or a tool started detached
+  (a background `rpf dev`, for example). Before, those could keep running after Forge exited, holding ports and the
+  install's native modules (the EBUSY updates). New helpers in `server/shutdown.ts`: `listProcesses`,
+  `descendantsOf` (follows recorded parent pids, guards against reused pids, skips spared subtrees), `snapshotTree`,
+  `reapTree`, `killPids`, `pidAlive`. `ForgeServer.spare(pid)` keeps a process out of it (the update helper, which
+  outlives Forge on purpose). Tests: `test/shutdown.ts`.
 - React Portal sign-in on the welcome page and in Settings › Instances: the first, recommended sign-in choice takes
   only the instance (the name fills in from it) and shows the built-in client's facts (client ID, no secret, PKCE, the
   loopback redirect) instead of fields. Before saving, Forge asks the instance (`profiles.checkOAuthClient`); without
