@@ -3,7 +3,7 @@
 All notable changes to @quixomatic/rpf-forge. The public rpf packages are released in lockstep:
 every release round gives all of them the same version.
 
-## 1.0.1 (unreleased)
+## 1.0.1 (2026-12-01)
 
 - **Nothing Forge started outlives it.** `close()` now reads the process table first (while every parent is still
   alive), runs the ordered closes as before, gives what is left 2 s to exit and then kills it: Claude Code finishing a
