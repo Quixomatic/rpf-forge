@@ -395,4 +395,13 @@ export interface ProfilesApi {
     loginWait(id: string): Promise<Record<string, any>>;
     loginPaste(id: string, value: string): void;
     loginCancel(id: string): void;
+    /**
+     * Whether an instance has the browser sign-in's client (React Portal's built-in one unless a client id is
+     * given), asked before saving. Optional: an older rpf without it skips the check.
+     */
+    checkOAuthClient?(o: { instance: string; clientId?: string; redirectUri?: string }): Promise<{
+        state: 'ok' | 'missing_client' | 'bad_redirect' | 'unknown';
+        builtIn: boolean;
+        message: string;
+    }>;
 }

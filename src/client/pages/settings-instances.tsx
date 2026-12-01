@@ -1,6 +1,14 @@
 import * as React from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { CopyIcon, EllipsisIcon, ExternalLinkIcon, PlusIcon, ShieldAlertIcon, StarIcon } from 'lucide-react';
+import {
+    CircleAlertIcon,
+    CopyIcon,
+    EllipsisIcon,
+    ExternalLinkIcon,
+    PlusIcon,
+    ShieldAlertIcon,
+    StarIcon,
+} from 'lucide-react';
 import { useTRPC } from '@/lib/trpc';
 import { cn, relTime } from '@/lib/utils';
 import { Button } from '@/components/ui/button';
@@ -17,9 +25,19 @@ import { SettingsSection } from './settings-providers';
  * for a redirect page that didn't load; and banners for a missing keyring or a store that doesn't decrypt.
  */
 
+/**
+ * The form's first sign-in choice: browser OAuth (oauth-code) through the client React Portal installs, so only the
+ * instance is asked for. Saved as oauth-code with no client id of its own (rpf-core's default client).
+ */
+const REACT_PORTAL = 'react-portal';
+/** The built-in client's fixed facts, shown so nobody has to look them up (rpf-core FORGE_OAUTH_*). */
+const RP_CLIENT_ID = 'react-portal-forge-mcp';
+const RP_REDIRECT = 'http://localhost:8765/callback';
+
 /** Sign-in kinds as the form offers them (the CLI's kinds; `session` stays CLI-only). */
 const KIND_LABEL: Record<string, string> = {
-    'oauth-code': 'Browser (OAuth, SSO and MFA work)',
+    [REACT_PORTAL]: 'React Portal sign-in',
+    'oauth-code': 'Browser OAuth (your client)',
     basic: 'Password',
     apikey: 'API key',
     mtls: 'Certificate',
@@ -27,7 +45,36 @@ const KIND_LABEL: Record<string, string> = {
     'oauth-password': 'OAuth with password',
     bearer: 'Bearer token',
 };
-const KIND_ORDER = ['oauth-code', 'basic', 'apikey', 'mtls', 'oauth-client', 'oauth-password', 'bearer'];
+const KIND_ORDER = [REACT_PORTAL, 'oauth-code', 'basic', 'apikey', 'mtls', 'oauth-client', 'oauth-password', 'bearer'];
+
+/**
+ * The form's choice for a profile: React Portal sign-in is oauth-code with no client of its own.
+ * @param p the profile being edited, if any
+ * @returns the choice to start on
+ */
+function choiceOf(p?: { kind: string; clientId?: string }): string {
+    if (!p) return REACT_PORTAL;
+    return p.kind === 'oauth-code' && !p.clientId ? REACT_PORTAL : p.kind;
+}
+
+/**
+ * A profile name from what was typed as the instance (acme-dev.service-now.com → acme-dev), the way
+ * `rpf auth add <url>` names one.
+ * @param instance the instance field
+ * @returns a valid profile name, or ''
+ */
+export function nameFromInstance(instance: string): string {
+    const host = instance
+        .trim()
+        .replace(/^https?:\/\//i, '')
+        .replace(/[/:].*$/, '');
+    const label = /^[\d.]+$/.test(host) || host === 'localhost' ? host : host.split('.')[0] || '';
+    const name = label
+        .replace(/[^A-Za-z0-9._-]/g, '-')
+        .replace(/^[^A-Za-z0-9]+/, '')
+        .slice(0, 64);
+    return /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(name) ? name : '';
+}
 
 const SECRET_LABEL: Record<string, string> = {
     password: 'Password',
@@ -194,7 +241,7 @@ function ProfileCard({
                     </Badge>
                 )}
                 <span className="ml-auto text-xs text-muted-foreground">
-                    {KIND_LABEL[p.kind]?.split(' (')[0] || p.kind}
+                    {KIND_LABEL[choiceOf(p)]?.split(' (')[0] || p.kind}
                 </span>
             </div>
             <div className="mt-1 truncate font-mono text-xs text-muted-foreground">{host}</div>
@@ -431,10 +478,11 @@ export function ProfileForm({
     const qc = useQueryClient();
     const save = useMutation(trpc.profiles.save.mutationOptions());
     const login = useMutation(trpc.profiles.login.mutationOptions());
+    const check = useMutation(trpc.profiles.checkOAuthClient.mutationOptions());
     const [f, setF] = React.useState({
         name: profile?.name || '',
         instance: profile?.instance.replace(/^https?:\/\//, '').replace(/\.service-now\.com\/?$/, '') || '',
-        kind: profile?.kind || 'oauth-code',
+        kind: choiceOf(profile),
         user: profile?.user || '',
         clientId: profile?.clientId || '',
         scope: profile?.scope || '',
@@ -449,12 +497,25 @@ export function ProfileForm({
     const [makeDefault, setMakeDefault] = React.useState(false);
     const [verifyAfter, setVerifyAfter] = React.useState(true);
     const [advanced, setAdvanced] = React.useState(!!(profile?.scope || profile?.redirectUri || profile?.cert));
-    const set = (k: keyof typeof f) => (e: React.ChangeEvent<HTMLInputElement>) => setF({ ...f, [k]: e.target.value });
-    const ks = kindSecrets[f.kind] || { required: [], optional: [] };
+    // A new profile is named after its instance until the name is typed in.
+    const [nameTouched, setNameTouched] = React.useState(!!profile);
+    // Set when the instance refused React Portal sign-in: the form moved to the custom client and says why.
+    const [refused, setRefused] = React.useState('');
+    const set = (k: keyof typeof f) => (e: React.ChangeEvent<HTMLInputElement>) => {
+        if (k === 'name') setNameTouched(true);
+        const next = { ...f, [k]: e.target.value };
+        if (k === 'instance' && !nameTouched) next.name = nameFromInstance(e.target.value);
+        setF(next);
+    };
+    const rp = f.kind === REACT_PORTAL;
+    // What the profile is saved as: React Portal sign-in is oauth-code.
+    const kind = rp ? 'oauth-code' : f.kind;
+    const ks = kindSecrets[kind] || { required: [], optional: [] };
+    // React Portal's client is public (PKCE, no secret), so its choice never asks for one.
     const secretFields = [...ks.required, ...ks.optional, ...(f.key ? ['keyPassphrase'] : [])].filter(
-        (x, i, a) => a.indexOf(x) === i
+        (x, i, a) => a.indexOf(x) === i && !(rp && x === 'clientSecret')
     );
-    const stored = new Set(profile?.kind === f.kind ? profile?.secrets || [] : []);
+    const stored = new Set(profile?.kind === kind ? profile?.secrets || [] : []);
     const nameProblem = !f.name
         ? ''
         : !/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(f.name)
@@ -464,7 +525,8 @@ export function ProfileForm({
             : '';
     const missing = ks.required.filter((k) => !secrets[k] && !stored.has(k));
     const needsUser = f.kind === 'basic' || f.kind === 'oauth-password';
-    const needsClient = f.kind === 'oauth-password' || f.kind === 'oauth-client';
+    // Every OAuth kind but React Portal sign-in names its Application Registry client.
+    const needsClient = f.kind === 'oauth-password' || f.kind === 'oauth-client' || f.kind === 'oauth-code';
     const can =
         f.name &&
         f.instance &&
@@ -474,15 +536,28 @@ export function ProfileForm({
         (!needsClient || f.clientId) &&
         (f.kind !== 'mtls' || (f.cert && f.key));
     const submit = async () => {
-        const body: any = { ...f, makeDefault, verify: verifyAfter, secrets: {} };
+        if (rp) {
+            // Ask the instance first: without React Portal's client the browser would open on an error page.
+            const c = await check.mutateAsync({ instance: f.instance }).catch(() => null);
+            if (c && (c.state === 'missing_client' || c.state === 'bad_redirect')) {
+                setRefused(c.message);
+                setF({ ...f, kind: 'oauth-code' });
+                return;
+            }
+        }
+        const body: any = { ...f, kind, makeDefault, verify: verifyAfter, secrets: {} };
+        // The built-in client's settings come from rpf-core, never from leftovers of another choice.
+        if (rp) Object.assign(body, { clientId: '', scope: '', redirectUri: '' });
         for (const k of secretFields)
             if (secrets[k] !== undefined && (!stored.has(k) || replace[k])) body.secrets[k] = secrets[k];
+        // A secret kept from a custom client is dropped ('' removes it): the public client never sends one.
+        if (rp && profile?.secrets?.includes('clientSecret')) body.secrets.clientSecret = '';
         if (profile && profile.name !== f.name) body.replaces = profile.name;
         try {
             const r = await save.mutateAsync(body);
             await qc.invalidateQueries({ queryKey: trpc.profiles.list.queryKey() });
             // A new browser profile signs in right away, as `rpf auth add` suggests next.
-            if (f.kind === 'oauth-code' && (!profile || profile.kind !== 'oauth-code'))
+            if (kind === 'oauth-code' && (!profile || profile.kind !== 'oauth-code'))
                 await login.mutateAsync({ name: r.profile, openBrowser: true }).catch(() => null);
             await qc.invalidateQueries({ queryKey: trpc.profiles.list.queryKey() });
             onDone();
@@ -494,13 +569,11 @@ export function ProfileForm({
         <div className="mx-3 mb-3 rounded-xl border border-border/60 bg-card/40 p-4 shadow-xs/5 sm:mx-4">
             <div className="mb-3 text-sm font-semibold">{profile ? `Edit ${profile.name}` : 'Add instance'}</div>
             <div className="grid gap-3 sm:grid-cols-2">
-                <Field label="Name" description={nameProblem || 'How the CLI and Forge refer to it (dev, test…).'}>
-                    <Input autoFocus={!profile} placeholder="dev" value={f.name} onChange={set('name')} />
-                </Field>
                 <Field label="Instance" description="Its name or URL.">
                     <span className="flex items-center gap-1.5">
                         <Input
                             mono
+                            autoFocus={!profile}
                             className="flex-1"
                             placeholder="acme-dev"
                             value={f.instance}
@@ -511,17 +584,26 @@ export function ProfileForm({
                         )}
                     </span>
                 </Field>
+                <Field
+                    label="Name"
+                    description={nameProblem || 'How the CLI and Forge refer to it; taken from the instance.'}
+                >
+                    <Input placeholder="dev" value={f.name} onChange={set('name')} />
+                </Field>
             </div>
             <fieldset className="mt-4">
                 <legend className="mb-1.5 text-xs font-medium">Sign in</legend>
                 <div className="flex flex-wrap gap-1.5" role="radiogroup">
-                    {KIND_ORDER.filter((k) => kinds.includes(k)).map((k) => (
+                    {KIND_ORDER.filter((k) => kinds.includes(k === REACT_PORTAL ? 'oauth-code' : k)).map((k) => (
                         <button
                             key={k}
                             type="button"
                             role="radio"
                             aria-checked={f.kind === k}
-                            onClick={() => setF({ ...f, kind: k })}
+                            onClick={() => {
+                                setF({ ...f, kind: k });
+                                if (k === REACT_PORTAL) setRefused('');
+                            }}
                             className={cn(
                                 'h-7 rounded-md border px-2.5 text-xs outline-none focus-visible:ring-2 focus-visible:ring-ring',
                                 f.kind === k
@@ -530,22 +612,58 @@ export function ProfileForm({
                             )}
                         >
                             {KIND_LABEL[k]}
+                            {k === REACT_PORTAL && !refused && (
+                                <Badge variant="success" className="ml-1.5 h-4 px-1 text-[10px]">
+                                    Recommended
+                                </Badge>
+                            )}
                         </button>
                     ))}
                 </div>
             </fieldset>
+            {refused && (
+                <div
+                    role="alert"
+                    className="mt-3 flex gap-2 rounded-lg border border-warning/30 bg-warning/8 px-3 py-2.5 text-xs dark:bg-warning/16"
+                >
+                    <CircleAlertIcon className="mt-0.5 size-4 shrink-0 text-warning-foreground" />
+                    <div>
+                        <div className="font-medium text-warning-foreground">React Portal sign-in isn't available</div>
+                        <div className="mt-0.5 text-muted-foreground">
+                            {refused} Enter your own client below, or choose Password.
+                        </div>
+                    </div>
+                </div>
+            )}
+            {rp && (
+                <div className="mt-3 rounded-lg border border-border/60 bg-muted/30 px-3 py-2.5 text-xs">
+                    <div className="font-medium">Installed with React Portal: nothing to look up</div>
+                    <p className="mt-0.5 text-muted-foreground">
+                        Signs in through the OAuth client React Portal adds to the instance, in your browser (SSO and
+                        MFA work). The client ID, PKCE and the redirect are filled in for you.
+                    </p>
+                    <dl className="mt-2 grid grid-cols-[auto_1fr] gap-x-3 gap-y-0.5 text-muted-foreground">
+                        <dt>Client ID</dt>
+                        <dd className="font-mono text-foreground">{RP_CLIENT_ID}</dd>
+                        <dt>Client secret</dt>
+                        <dd className="text-foreground">none (public client, PKCE S256)</dd>
+                        <dt>Redirect</dt>
+                        <dd className="font-mono text-foreground">{RP_REDIRECT}</dd>
+                    </dl>
+                </div>
+            )}
             <div className="mt-4 grid gap-3 sm:grid-cols-2">
                 {needsUser && (
                     <Field label="User name">
                         <Input value={f.user} onChange={set('user')} autoComplete="off" />
                     </Field>
                 )}
-                {(needsClient || f.kind === 'oauth-code') && (
+                {needsClient && (
                     <Field
                         label="OAuth client ID"
                         description={
                             f.kind === 'oauth-code'
-                                ? "Empty: React Portal's Forge MCP client."
+                                ? 'From the Application Registry (a client that allows PKCE).'
                                 : 'From the Application Registry.'
                         }
                     >
@@ -604,7 +722,10 @@ export function ProfileForm({
                         <Field label="Scope (optional)">
                             <Input mono value={f.scope} onChange={set('scope')} />
                         </Field>
-                        <Field label="Redirect URI" description="Default http://localhost:8765/callback.">
+                        <Field
+                            label="Redirect URI"
+                            description="The client's Redirect URL; default http://localhost:8765/callback."
+                        >
                             <Input
                                 mono
                                 placeholder="http://localhost:8765/callback"
@@ -621,14 +742,18 @@ export function ProfileForm({
                     onClick={() => setAdvanced(!advanced)}
                     className="mt-3 text-xs text-muted-foreground underline-offset-4 hover:underline"
                 >
-                    {advanced ? 'Fewer options' : 'More options (certificate, scope, redirect)'}
+                    {advanced
+                        ? 'Fewer options'
+                        : rp
+                          ? 'More options (certificate)'
+                          : 'More options (certificate, scope, redirect)'}
                 </button>
             )}
             <div className="mt-4 flex flex-wrap items-center gap-4 border-t border-border/50 pt-3">
                 <label className="flex items-center gap-2 text-xs">
                     <Checkbox checked={makeDefault} onCheckedChange={(v) => setMakeDefault(!!v)} /> Make it the default
                 </label>
-                {f.kind !== 'oauth-code' && (
+                {kind !== 'oauth-code' && (
                     <label className="flex items-center gap-2 text-xs">
                         <Checkbox checked={verifyAfter} onCheckedChange={(v) => setVerifyAfter(!!v)} /> Check the
                         instance after saving
@@ -638,8 +763,14 @@ export function ProfileForm({
                     <Button size="sm" variant="outline" onClick={onDone}>
                         Cancel
                     </Button>
-                    <Button size="sm" disabled={!can || save.isPending} onClick={submit}>
-                        {save.isPending ? 'Saving…' : f.kind === 'oauth-code' && !profile ? 'Save and sign in' : 'Save'}
+                    <Button size="sm" disabled={!can || save.isPending || check.isPending} onClick={submit}>
+                        {check.isPending
+                            ? 'Checking…'
+                            : save.isPending
+                              ? 'Saving…'
+                              : kind === 'oauth-code' && !profile
+                                ? 'Save and sign in'
+                                : 'Save'}
                     </Button>
                 </div>
             </div>

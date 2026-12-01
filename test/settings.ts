@@ -103,6 +103,15 @@ function fakeProfiles(): ProfilesApi & { secrets: Map<string, Record<string, str
             w.resolve({ enabled: true, user: 'dana.reyes' });
         },
         loginCancel: (id) => waits.get(id)?.reject(new Error('cancelled')),
+        // "old-*" instances predate React Portal's sign-in client.
+        checkOAuthClient: async (o) =>
+            /^old-/.test(o.instance)
+                ? {
+                      state: 'missing_client',
+                      builtIn: !o.clientId,
+                      message: "This instance doesn't have React Portal's sign-in client",
+                  }
+                : { state: 'ok', builtIn: !o.clientId, message: '' },
     };
 }
 
@@ -315,6 +324,13 @@ try {
     ok('override: empty entry removed', !s.projects[pid]);
 
     // Instances over the profiles API.
+    let ck = await trpc('profiles.checkOAuthClient', { instance: 'acme-dev' }, true);
+    ok('profiles: React Portal sign-in check passes on an instance with the client', ck.state === 'ok' && ck.builtIn);
+    ck = await trpc('profiles.checkOAuthClient', { instance: 'old-dev' }, true);
+    ok(
+        'profiles: an instance without the client is reported with the message',
+        ck.state === 'missing_client' && /React Portal's sign-in client/.test(ck.message)
+    );
     const missing = await call(
         'profiles.save',
         { name: 'dev', instance: 'acme-dev', kind: 'basic', user: 'dana' },

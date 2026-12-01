@@ -37,6 +37,12 @@ rpf forge --new-key        # rotate the local run key (browsers that entered bef
 
 What Forge does:
 
+- **Instances.** The welcome page and Settings › Instances add the instances you work on, in the same profiles as
+  `rpf auth`. The first choice, **React Portal sign-in** (recommended), takes only the instance: it signs in in your
+  browser through the OAuth client React Portal installs (`react-portal-forge-mcp`, PKCE, redirect
+  `http://localhost:8765/callback`), and the profile is named after the instance. When the instance doesn't have that
+  client (React Portal not installed there, or too old), Forge says so before opening the browser and moves to
+  **Browser OAuth (your client)**; passwords, API keys, certificates and the other OAuth grants are there as before.
 - **Projects.** A wizard creates a new draft portal (or a component-only workspace) on the instance, or pulls an
   existing portal, into a local folder. Projects and chats are kept under the rpf home (`~/.rpforge`); Forge writes
   into a project folder only through its file tools and pushes.

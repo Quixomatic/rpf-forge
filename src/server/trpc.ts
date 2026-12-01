@@ -1392,6 +1392,27 @@ export const router = t.router({
                     throw new TRPCError({ code: 'BAD_REQUEST', message: String((e as Error).message || e) });
                 }
             }),
+        /**
+         * Asks the instance, before saving, whether it has the browser sign-in's client (React Portal sign-in checks
+         * this and falls back to the custom client or a password when it doesn't). "unknown" when this rpf can't ask.
+         */
+        checkOAuthClient: proc
+            .input(
+                z.object({
+                    instance: z.string().min(1).max(300),
+                    clientId: z.string().max(200).optional(),
+                    redirectUri: z.string().max(300).optional(),
+                })
+            )
+            .mutation(async ({ ctx, input }) => {
+                const api = profilesOr412(ctx);
+                if (!api.checkOAuthClient) return { state: 'unknown' as const, builtIn: !input.clientId, message: '' };
+                try {
+                    return await api.checkOAuthClient(input);
+                } catch (e) {
+                    throw new TRPCError({ code: 'BAD_REQUEST', message: String((e as Error).message || e) });
+                }
+            }),
         setDefault: proc.input(z.object({ name: z.string() })).mutation(({ ctx, input }) => {
             profilesOr412(ctx).setDefault(input.name);
             ctx.bus.emit({ type: 'profiles' });
