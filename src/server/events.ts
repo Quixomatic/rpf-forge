@@ -25,6 +25,8 @@ export type ForgeEvent =
     /** The project's references changed (added, captured, described, removed). */
     | { type: 'refs'; projectId: string }
     | { type: 'push'; projectId: string; state: 'planned' | 'pushing' | 'done' }
+    /** The project's behind check or pull changed state (sync.ts). */
+    | { type: 'sync'; projectId: string }
     | { type: 'agent'; projectId: string; running: boolean; headless?: boolean }
     /** A sub-agent's status record changed (the reference app's subagent.updated): `chatId` is the parent. */
     | { type: 'subagent'; projectId: string; chatId: string; subagent: SubagentRecord }

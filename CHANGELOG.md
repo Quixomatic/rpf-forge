@@ -3,6 +3,18 @@
 All notable changes to @quixomatic/rpf-forge. The public rpf packages are released in lockstep:
 every release round gives all of them the same version.
 
+## 1.0.2 (unreleased)
+
+- Behind the instance and behind git (.plans/forge-repull.md in react-portal): the project header shows "Behind the
+  instance: N changes · Pull latest" and "Git behind origin/main: N · Pull" (checked on open, every 5 minutes while
+  visible, on focus; answers under a minute old are reused), the chat shows a banner, and the pull dialog (in the push
+  dialog's style) runs the re-pull's dry run first: what comes in, who changed it and when, the conflicts it keeps, the
+  local changes it keeps; with git behind it offers "Pull git" first. Files a pull changes are `pull` edits in the
+  ledger; "Undo pull" restores them. The push dialog makes "Pull first" the primary action when either upstream is
+  ahead ("Push anyway" stays). The agent is warned before it edits a file that changed on the instance or in an incoming
+  commit (Claude: PreToolUse context; BYOK: the write's `warning`). Command palette: "Pull latest from the instance…";
+  the workspace bar shows `↓behind` for git. tRPC `sync.*`, event `sync`, `server/sync.ts`, test `test/sync.ts`.
+
 ## 1.0.1 (2026-12-01)
 
 - **Nothing Forge started outlives it.** `close()` now reads the process table first (while every parent is still

@@ -9,6 +9,7 @@ import { RightPanel } from '@/components/right-panel';
 import { useDevServer } from '@/components/workspace-bar';
 import { TerminalDrawer } from '@/components/terminal-panel';
 import { PushDialog } from '@/components/push-dialog';
+import { PullDialog, useSyncCheck } from '@/components/sync';
 
 /**
  * A project's workspace screen: the chat (or the new-chat draft hero) and the right panel.
@@ -19,6 +20,8 @@ export function ProjectPage({ projectId, chatId }: { projectId: string; chatId?:
     const project = useQuery(trpc.projects.get.queryOptions({ id: projectId }));
     // Opening a project starts (or attaches to) its dev server; the heartbeat keeps it alive while on screen.
     const dev = useDevServer(projectId);
+    // Behind the instance: checked on open, while on screen, and when the window comes back (sync.tsx).
+    useSyncCheck(projectId);
     React.useEffect(() => {
         if (project.data) document.title = `rpf forge · ${project.data.name}`;
     }, [project.data]);
@@ -34,6 +37,7 @@ export function ProjectPage({ projectId, chatId }: { projectId: string; chatId?:
             </div>
             {ui.panelOpen && <RightPanel projectId={projectId} dev={dev.status} onRestart={dev.restart} />}
             <PushDialog projectId={projectId} />
+            <PullDialog projectId={projectId} />
         </div>
     );
 }

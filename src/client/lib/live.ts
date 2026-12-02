@@ -93,6 +93,9 @@ export function useLiveEvents(): void {
                     case 'push':
                         qc.invalidateQueries({ queryKey: trpc.push.state.queryKey({ projectId: e.projectId }) });
                         break;
+                    case 'sync':
+                        qc.invalidateQueries({ queryKey: trpc.sync.state.queryKey({ projectId: e.projectId }) });
+                        break;
                     case 'agent':
                         qc.invalidateQueries({ queryKey: trpc.agent.info.queryKey({ projectId: e.projectId }) });
                         break;

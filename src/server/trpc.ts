@@ -1708,6 +1708,32 @@ export const router = t.router({
             .mutation(({ ctx, input }) => wrap(() => ctx.push.resolve(input.projectId, input.keys, input.action))),
     }),
 
+    /**
+     * Behind the instance (.plans/forge-repull.md): the last check (no instance call), a check (reused when fresh
+     * unless forced), the pull's dry run, the pull, and the undo of the last pull's file changes.
+     */
+    sync: t.router({
+        state: proc.input(z.object({ projectId: z.string() })).query(({ ctx, input }) => {
+            projectOr404(ctx, input.projectId);
+            return ctx.sync.state(input.projectId);
+        }),
+        check: proc
+            .input(z.object({ projectId: z.string(), force: z.boolean().default(false) }))
+            .mutation(({ ctx, input }) => wrap(() => ctx.sync.check(input.projectId, input.force))),
+        plan: proc
+            .input(z.object({ projectId: z.string() }))
+            .mutation(({ ctx, input }) => wrap(() => ctx.sync.plan(input.projectId))),
+        pull: proc
+            .input(z.object({ projectId: z.string() }))
+            .mutation(({ ctx, input }) => wrap(() => ctx.sync.pull(input.projectId))),
+        gitPull: proc
+            .input(z.object({ projectId: z.string() }))
+            .mutation(({ ctx, input }) => wrap(() => ctx.sync.gitPull(input.projectId))),
+        undoPull: proc
+            .input(z.object({ projectId: z.string(), pullId: z.string() }))
+            .mutation(({ ctx, input }) => wrap(async () => ctx.sync.undoPull(input.projectId, input.pullId))),
+    }),
+
     /** The project tree, one folder level per call, with git badges. */
     files: t.router({
         /** A project file for a file tab (text, its hash for safe saves). */

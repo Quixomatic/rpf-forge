@@ -16,6 +16,7 @@ import {
     StethoscopeIcon,
     SunIcon,
     UploadIcon,
+    ArrowDownToLineIcon,
     type LucideIcon,
 } from 'lucide-react';
 import { useTRPC } from '@/lib/trpc';
@@ -110,6 +111,14 @@ function Palette({ onClose }: { onClose: () => void }) {
                       detail: 'dry run, then review',
                       icon: UploadIcon,
                       run: go(() => setUi({ pushOpen: true })),
+                  },
+                  {
+                      id: 'pull',
+                      group: 'Actions' as const,
+                      title: 'Pull latest from the instance…',
+                      detail: 'see what changed, then pull',
+                      icon: ArrowDownToLineIcon,
+                      run: go(() => setUi({ pullOpen: true })),
                   },
               ]
             : []),

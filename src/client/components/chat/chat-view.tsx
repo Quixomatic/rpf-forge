@@ -19,6 +19,7 @@ import { cn, csrfToken, isMac } from '@/lib/utils';
 import { isDesktop } from '@/lib/desktop';
 import { Button } from '#src/client/components/ui/button';
 import { WorkspaceBar } from '#src/client/components/workspace-bar';
+import { BehindBanner, BehindIndicator } from '#src/client/components/sync';
 import { MenuContent, MenuItem, MenuRoot, MenuSeparator, MenuTrigger, Tip } from '#src/client/components/ui/primitives';
 import { Composer, type InteractionMode, type ModelChoice, type PendingApproval, type SafetyState } from './composer';
 import { Timeline, fmtTokens, fmtUsd, type ForgeMessage } from './timeline';
@@ -620,6 +621,7 @@ function ChatInner({
                 </div>
             </ChatContext.Provider>
             <div className="px-3 pt-1.5 pb-3 sm:px-12 sm:pt-2 sm:pb-4">
+                <BehindBanner projectId={projectId} />
                 <BrowserWrites chatId={chatId} />
                 <ChildApprovals projectId={projectId} chatId={chatId} />
                 <QueuedMessages
@@ -852,6 +854,8 @@ export function ChatHeader({
                 <WorkspaceBar projectId={projectId} />
             </div>
             <div className="flex shrink-0 items-center gap-1">
+                {/* Behind the instance: next to Push, where T3 puts Pull when a branch is behind (sync.tsx). */}
+                <BehindIndicator projectId={projectId} />
                 <Tip label="Check the workspace (Push plan tab)">
                     <Button
                         variant="ghost"

@@ -7,6 +7,7 @@ import type { PtyManager } from './pty.ts';
 import type { Ledger } from './ledger.ts';
 import type { FileWatchers } from './diffs.ts';
 import type { PushManager } from './push.ts';
+import type { SyncManager } from './sync.ts';
 import type { EventBus } from './events.ts';
 import type { SettingsStore } from './settings.ts';
 import type { Store } from './store.ts';
@@ -43,6 +44,8 @@ export interface ForgeContext {
     watch: FileWatchers;
     /** Status, check, plans and pushes. */
     push: PushManager;
+    /** Behind the instance: the check and the re-pull. */
+    sync: SyncManager;
     /** Sign-ins started from Settings › Instances that are still waiting (id → profile and URL). */
     logins: Map<string, { id: string; profile: string; url: string }>;
     /** The Claude provider (Agent SDK): status probe, turns, parked approvals. */

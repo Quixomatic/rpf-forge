@@ -13,6 +13,7 @@ import { PtyManager } from './pty.ts';
 import { Ledger } from './ledger.ts';
 import { FileWatchers } from './diffs.ts';
 import { PushManager } from './push.ts';
+import { SyncManager } from './sync.ts';
 import { mockWorkspaceEngine } from './mock-engine.ts';
 import { mockCreateEngine } from './mock-create.ts';
 import { CreateManager } from './create.ts';
@@ -109,6 +110,7 @@ export async function startForge(o: ForgeOptions): Promise<ForgeServer> {
         ledger: new Ledger(o.core.home),
         watch: null as unknown as FileWatchers,
         push: null as unknown as PushManager,
+        sync: null as unknown as SyncManager,
         logins: new Map(),
         claude: null as unknown as ClaudeProvider,
         origin: () => `http://127.0.0.1:${bound}`,
@@ -124,6 +126,7 @@ export async function startForge(o: ForgeOptions): Promise<ForgeServer> {
     ctx.ptys = new PtyManager(ctx);
     ctx.watch = new FileWatchers(ctx);
     ctx.push = new PushManager(ctx);
+    ctx.sync = new SyncManager(ctx);
     ctx.claude = new ClaudeProvider(ctx);
     ctx.create = new CreateManager(ctx);
     ctx.updater = new Updater(o.core.update, (e) => ctx.bus.emit(e), {

@@ -86,6 +86,7 @@ export function WorkspaceBar({ projectId }: { projectId: string }) {
                             {git.branch}
                             {changes > 0 && <span className="ml-1 text-warning-foreground">✎{changes}</span>}
                             {git.ahead ? <span className="ml-1">↑{git.ahead}</span> : null}
+                            {git.behind ? <span className="ml-1 text-info-foreground">↓{git.behind}</span> : null}
                         </>
                     }
                     tip={`${changes} changed file${changes === 1 ? '' : 's'}`}

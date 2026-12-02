@@ -61,6 +61,8 @@ export interface UiState {
     fileReveal: { path: string; line: number | null; id: number } | null;
     /** The push dialog is open (it re-plans every time it opens). */
     pushOpen: boolean;
+    /** The pull dialog is open (it runs the pull's dry run every time it opens). */
+    pullOpen: boolean;
     /** The new-project wizard: closed (''), or open at its start step with a start preselected. */
     newProject: '' | 'choose' | 'new' | 'pull' | 'copy';
     theme: Theme;
@@ -107,6 +109,7 @@ const DEFAULTS: UiState = {
     openSubagents: [],
     fileReveal: null,
     pushOpen: false,
+    pullOpen: false,
     newProject: '',
     theme: 'system',
     sidebarView: 'projects',
@@ -141,6 +144,7 @@ function load(): UiState {
             ...v,
             fileReveal: null,
             pushOpen: false,
+            pullOpen: false,
             newProject: '',
             theme: (localStorage.getItem('forge.theme') as Theme) || DEFAULTS.theme,
         };

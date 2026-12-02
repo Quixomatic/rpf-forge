@@ -150,13 +150,21 @@ export function grepForModel(o: any): { type: 'text'; value: string } | { type: 
  * @param readRoots folders read_file may also read (absolute paths only): the chat attachment store
  * @param guard a sub-agent's ownership check (.plans/forge-portal-builder.md §8.3): rel → refusal ('' = allowed),
  *   applied to every write, rename and delete after the sandbox's own refusals
+ * @param warn a note for the model with a write's result ('' = none): the file's record changed on the instance since
+ *   the last pull (sync.ts behindWarning), so the edit lands on an old version
  */
 export function fileTools(
     root: string,
     onWrite: WriteHook = () => {},
     readRoots: string[] = [],
-    guard?: (rel: string) => string
+    guard?: (rel: string) => string,
+    warn?: (rel: string) => string
 ): ToolSet {
+    /** The write's note as an optional result field. */
+    const warning = (rel: string) => {
+        const w = warn?.(rel) || '';
+        return w ? { warning: w } : {};
+    };
     /** The sandbox's refusals, then the ownership guard. */
     const refusal = (rel: string) => writeRefusal(rel) || guard?.(rel) || '';
     /** Writes a file inside the root after the refusal checks, creating folders. */
@@ -273,7 +281,13 @@ export function fileTools(
             inputSchema: z.object({ path: z.string(), content: z.string() }),
             execute: async ({ path, content }) => {
                 const { rel, before, editId } = write(path, content);
-                return { path: rel, created: before === null, editId, ...lineStat(before, content) };
+                return {
+                    path: rel,
+                    created: before === null,
+                    editId,
+                    ...lineStat(before, content),
+                    ...warning(rel),
+                };
             },
         }),
         edit_file: tool({
@@ -298,7 +312,7 @@ export function fileTools(
                     next = next.replace(e.oldText, () => e.newText);
                 }
                 const { editId } = write(path, next);
-                return { path: rel, edits: edits.length, editId, ...lineStat(before, next) };
+                return { path: rel, edits: edits.length, editId, ...lineStat(before, next), ...warning(rel) };
             },
         }),
         rename_path: tool({

@@ -42,6 +42,7 @@ import { LiveSave, stampStarted } from './live-save.ts';
 import { expandSkillsForClaude, listSkills } from '#src/server/skills.ts';
 import type { ChatSession } from './provider.ts';
 import { STEER_PART, type SteerData } from '#src/shared/steers.ts';
+import { behindWarning } from '#src/server/sync.ts';
 import {
     addTokens,
     contextTokens,
@@ -645,6 +646,9 @@ export function runClaudeTurn(
                 rel,
                 text: existsSync(abs) ? readFileSync(abs, 'utf8') : null,
             });
+            // Behind the instance: Claude reads the warning before the edit runs (the last check only).
+            const warning = behindWarning(ctx.sync?.last(project.id), rel);
+            if (warning) return { hookSpecificOutput: { hookEventName: 'PreToolUse', additionalContext: warning } };
         } catch {
             // The gate refuses paths outside the project; nothing to record.
         }

@@ -25,7 +25,8 @@ import { projectDir } from './paths.ts';
  *   ~/.rpforge/projects/<id>/blobs/<sha>.txt    file versions
  */
 
-export type EditKind = 'agent' | 'undo' | 'human' | 'accept';
+/** `pull`: a file the re-pull changed (sync.ts; its turnId is the pull's id). */
+export type EditKind = 'agent' | 'undo' | 'human' | 'accept' | 'pull';
 
 export interface EditRecord {
     editId: string;

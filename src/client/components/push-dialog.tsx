@@ -1,6 +1,13 @@
 import * as React from 'react';
 import { useMutation, useQuery } from '@tanstack/react-query';
-import { AlertTriangleIcon, CheckCircle2Icon, CircleXIcon, InfoIcon, UploadIcon } from 'lucide-react';
+import {
+    AlertTriangleIcon,
+    ArrowDownToLineIcon,
+    CheckCircle2Icon,
+    CircleXIcon,
+    InfoIcon,
+    UploadIcon,
+} from 'lucide-react';
 import { useTRPC } from '@/lib/trpc';
 import { setUi, useUi } from '@/lib/ui-state';
 import { ago, cn } from '@/lib/utils';
@@ -298,7 +305,16 @@ export function PushDialog({ projectId }: { projectId: string }) {
         !run.isPending &&
         !done &&
         (!force || slug === facts?.portal);
-    const verb = force ? 'Force push' : 'Push';
+    // A stale base (T3's "Branch is behind upstream. Pull/rebase before pushing."): Pull first becomes the primary
+    // action and the push is still possible as "Push anyway" (it writes only local changes and leaves theirs alone).
+    const behindBy: number = !force && r?.pullFirst ? r.behind || 0 : 0;
+    // Git behind its upstream: the same "pull first", git before the instance.
+    const gitBehind: number = !force && r?.gitFirst ? r.gitBehind || 0 : 0;
+    const pullFirst = () => {
+        close();
+        setUi({ pullOpen: true });
+    };
+    const verb = force ? 'Force push' : behindBy || gitBehind ? 'Push anyway' : 'Push';
     const what = count ? `${count} ${count === 1 ? 'change' : 'changes'}` : r?.pending ? 'and finish' : '';
 
     return (
@@ -356,22 +372,29 @@ export function PushDialog({ projectId }: { projectId: string }) {
                                     Re-run dry run
                                 </Button>
                             ) : (
-                                <Button
-                                    variant={force ? 'destructive' : 'default'}
-                                    disabled={!canPush || (commit && !message.trim())}
-                                    onClick={() =>
-                                        run.mutate({
-                                            projectId,
-                                            planHash: r.planHash,
-                                            force,
-                                            ...(force ? { confirm: slug } : {}),
-                                            ...(commit ? { commit: { message: message.trim() } } : {}),
-                                        })
-                                    }
-                                >
-                                    {run.isPending ? <Spinner size="sm" /> : <UploadIcon />}
-                                    {verb} {what}
-                                </Button>
+                                <>
+                                    {(behindBy > 0 || gitBehind > 0) && (
+                                        <Button onClick={pullFirst} data-testid="push-pull-first">
+                                            <ArrowDownToLineIcon /> Pull first
+                                        </Button>
+                                    )}
+                                    <Button
+                                        variant={force ? 'destructive' : behindBy || gitBehind ? 'outline' : 'default'}
+                                        disabled={!canPush || (commit && !message.trim())}
+                                        onClick={() =>
+                                            run.mutate({
+                                                projectId,
+                                                planHash: r.planHash,
+                                                force,
+                                                ...(force ? { confirm: slug } : {}),
+                                                ...(commit ? { commit: { message: message.trim() } } : {}),
+                                            })
+                                        }
+                                    >
+                                        {run.isPending ? <Spinner size="sm" /> : <UploadIcon />}
+                                        {verb} {what}
+                                    </Button>
+                                </>
                             )}
                         </>
                     )
@@ -414,6 +437,36 @@ export function PushDialog({ projectId }: { projectId: string }) {
                     {plan.error && (
                         <div className="rounded-lg border border-destructive/30 bg-destructive/6 px-3 py-2 text-destructive-foreground">
                             {plan.error.message}
+                        </div>
+                    )}
+                    {gitBehind > 0 && !plan.isPending && (
+                        <div
+                            className="rounded-lg border border-info/30 bg-info/6 px-3 py-2.5"
+                            data-testid="push-git-behind"
+                        >
+                            <div className="flex items-center gap-1.5 font-medium text-info-foreground">
+                                <AlertTriangleIcon className="size-4" /> Git is {gitBehind} commit
+                                {gitBehind === 1 ? '' : 's'} behind its upstream
+                            </div>
+                            <div className="mt-1 text-xs text-muted-foreground">
+                                Pull git first, then the instance, then push: teammates’ commits aren’t in these files
+                                yet, and pushing now could write older versions over their work.
+                            </div>
+                        </div>
+                    )}
+                    {behindBy > 0 && !plan.isPending && (
+                        <div
+                            className="rounded-lg border border-warning/30 bg-warning/6 px-3 py-2.5"
+                            data-testid="push-behind"
+                        >
+                            <div className="flex items-center gap-1.5 font-medium text-warning-foreground">
+                                <AlertTriangleIcon className="size-4" /> Behind the instance: {behindBy} change
+                                {behindBy === 1 ? '' : 's'} since your last pull
+                            </div>
+                            <div className="mt-1 text-xs text-muted-foreground">
+                                Pull first so this push builds on the latest. Pushing now writes only your changes and
+                                leaves theirs alone, but the portal would then mix the two versions.
+                            </div>
                         </div>
                     )}
                     {r?.refused && !plan.isPending && (

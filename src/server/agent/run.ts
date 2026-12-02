@@ -56,6 +56,7 @@ import {
     saveCapturedPlan,
 } from '#src/server/plans.ts';
 import { childWriteGuard, delegateTools, subagentLayer, subagentOf } from '#src/server/subagents.ts';
+import { behindWarning } from '#src/server/sync.ts';
 
 /**
  * One agent run (design §4): the chat's history from disk plus the new message, `streamText` with the project's
@@ -671,7 +672,9 @@ export async function modelRequest(
                     project.path,
                     onWrite,
                     [attachmentsDir(ctx.core.home, project.id)],
-                    sub ? childWriteGuard(sub) : undefined
+                    sub ? childWriteGuard(sub) : undefined,
+                    // Behind the instance: the write's result tells the model (the last check only, no instance call).
+                    (rel) => behindWarning(ctx.sync?.last(project.id), rel)
                 ),
                 ...mcp.tools,
                 ask: askTool,

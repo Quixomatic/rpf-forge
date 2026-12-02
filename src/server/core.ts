@@ -96,6 +96,18 @@ export interface ForgeCore {
             keys: string[],
             action: 'take-instance' | 'take-local' | 'merge'
         ): Promise<Record<string, any>>;
+        /**
+         * `rpf status --quick` (.plans/forge-repull.md): is the workspace behind its instance? One metadata read:
+         * behind / ahead counts, the changed records (who, when, localEdit) and collisions.
+         */
+        behind?(dir: string): Promise<Record<string, any>>;
+        /**
+         * The re-pull of an existing workspace (`rpf pull`); `check: true` is its dry run (`rpf pull --check`), `git: true`
+         * fast-forwards the workspace's git branch from its upstream instead (`rpf pull --git`).
+         */
+        pull?(dir: string, args: { check?: boolean; git?: boolean }): Promise<Record<string, any>>;
+        /** The workspace's git branch against its upstream after a fetch (rpf-core git-sync.ts; no instance call). */
+        git?(dir: string): Promise<Record<string, any>>;
     };
     /** The rpf profile a workspace folder resolves to ('' when none). */
     profileFor?(dir: string): string;
