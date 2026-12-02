@@ -3,7 +3,7 @@
 All notable changes to @quixomatic/rpf-forge. The public rpf packages are released in lockstep:
 every release round gives all of them the same version.
 
-## 1.0.2 (unreleased)
+## 1.0.2 (2026-12-02)
 
 - Settings › General › "Check for upstream changes": how often an open project is checked against its instance and
   git remote (Off, 1, 5, 15 or 30 minutes; default 5; stored in forge.json as `sync.intervalMinutes`). The checks on
