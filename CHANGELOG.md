@@ -5,6 +5,9 @@ every release round gives all of them the same version.
 
 ## 1.0.2 (unreleased)
 
+- Settings › General › "Check for upstream changes": how often an open project is checked against its instance and
+  git remote (Off, 1, 5, 15 or 30 minutes; default 5; stored in forge.json as `sync.intervalMinutes`). The checks on
+  opening a project and when Forge comes back into view stay on. tRPC `settings.setSync`.
 - Behind the instance and behind git (.plans/forge-repull.md in react-portal): the project header shows "Behind the
   instance: N changes · Pull latest" and "Git behind origin/main: N · Pull" (checked on open, every 5 minutes while
   visible, on focus; answers under a minute old are reused), the chat shows a banner, and the pull dialog (in the push

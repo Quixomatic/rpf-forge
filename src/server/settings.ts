@@ -133,6 +133,11 @@ export const ForgeSettings = z.object({
         .array(z.object({ command: z.string().min(1).max(80), key: z.string().max(60) }))
         .max(200)
         .default([]),
+    /**
+     * Settings › General › "Check for upstream changes": minutes between the periodic behind checks of an open project
+     * (0 = off; the checks on open and on focus stay). shared/sync-interval.ts holds the choices.
+     */
+    sync: z.object({ intervalMinutes: z.number().int().min(0).max(30).default(5) }).default({ intervalMinutes: 5 }),
     /** First-run onboarding (design §17): finished or skipped once, it doesn't show again unless reset in About. */
     onboarding: z.object({ completedAt: z.string().optional() }).default({}),
 });

@@ -1,5 +1,6 @@
 import * as React from 'react';
-import { useQuery } from '@tanstack/react-query';
+import { useMutation, useQuery } from '@tanstack/react-query';
+import { DEFAULT_SYNC_INTERVAL, SYNC_INTERVALS } from '#src/shared/sync-interval';
 import {
     SearchIcon,
     XIcon,
@@ -343,6 +344,7 @@ function General() {
                     ))}
                 </div>
             </Row>
+            <SyncIntervalRow />
             <Row
                 title="Auto-show floating preview"
                 description="Show the agent's browser in a floating preview when the agent opens a page and the Agent tab isn't in view. Your right panel stays on the tab you're using."
@@ -354,6 +356,37 @@ function General() {
                 />
             </Row>
         </Section>
+    );
+}
+
+/** "Check for upstream changes": the periodic behind check's interval (forge.json, shared by every tab). */
+function SyncIntervalRow() {
+    const trpc = useTRPC();
+    const s = useQuery(trpc.settings.get.queryOptions());
+    const set = useMutation(trpc.settings.setSync.mutationOptions());
+    const raw = (s.data as any)?.sync?.intervalMinutes;
+    const cur = (SYNC_INTERVALS as readonly number[]).includes(raw) ? raw : DEFAULT_SYNC_INTERVAL;
+    return (
+        <Row
+            title="Check for upstream changes"
+            description="How often an open project is checked against its instance and its git remote. Projects are also checked when they open and when Forge comes back into view."
+        >
+            <div className="inline-flex rounded-[var(--control-radius)] border border-input p-0.5">
+                {SYNC_INTERVALS.map((m) => (
+                    <button
+                        key={m}
+                        onClick={() => set.mutate({ intervalMinutes: m })}
+                        aria-pressed={cur === m}
+                        className={cn(
+                            'h-6 rounded-md px-2.5 text-xs',
+                            cur === m ? 'bg-accent font-medium' : 'text-muted-foreground hover:text-foreground'
+                        )}
+                    >
+                        {m === 0 ? 'Off' : `${m} min`}
+                    </button>
+                ))}
+            </div>
+        </Row>
     );
 }
 

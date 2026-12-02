@@ -12,6 +12,7 @@ import { join } from 'node:path';
 import { startForge, type ForgeCore } from '#src/server/index.ts';
 import { behindWarning, recordOfFile } from '#src/server/sync.ts';
 import { fileTools } from '#src/server/agent/file-tools.ts';
+import { syncIntervalMs } from '#src/shared/sync-interval.ts';
 
 let failed = 0;
 const ok = (name: string, cond: boolean, extra: unknown = '') => {
@@ -129,6 +130,29 @@ async function trpc(path: string, input?: unknown, mutation = false): Promise<an
 try {
     const [project] = await trpc('projects.list');
     const projectId = project.id;
+
+    /* Settings › General › "Check for upstream changes". */
+    ok('interval: 5 minutes by default', syncIntervalMs(undefined) === 300_000);
+    ok('interval: Off is no periodic check', syncIntervalMs(0) === null);
+    ok(
+        'interval: 1, 15, 30 minutes',
+        syncIntervalMs(1) === 60_000 && syncIntervalMs(15) === 900_000 && syncIntervalMs(30) === 1_800_000
+    );
+    ok('interval: an unknown value falls back to 5 minutes', syncIntervalMs(7) === 300_000);
+    const s0 = await trpc('settings.get');
+    ok('settings: sync interval defaults to 5', s0.sync?.intervalMinutes === 5, s0.sync);
+    await trpc('settings.setSync', { intervalMinutes: 15 }, true);
+    ok('settings: setSync saves 15', (await trpc('settings.get')).sync?.intervalMinutes === 15);
+    await trpc('settings.setSync', { intervalMinutes: 0 }, true);
+    ok('settings: setSync saves Off', (await trpc('settings.get')).sync?.intervalMinutes === 0);
+    let badInterval = '';
+    try {
+        await trpc('settings.setSync', { intervalMinutes: 7 }, true);
+    } catch (e) {
+        badInterval = String((e as Error).message);
+    }
+    ok('settings: setSync refuses 7', /One of 0, 1, 5, 15, 30/.test(badInterval), badInterval);
+    await trpc('settings.setSync', { intervalMinutes: 5 }, true);
 
     let st = await trpc('sync.state', { projectId });
     ok('state: nothing checked yet', st.check === null && st.pull === null);

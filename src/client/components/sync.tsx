@@ -11,6 +11,7 @@ import {
     XIcon,
 } from 'lucide-react';
 import { useTRPC } from '@/lib/trpc';
+import { syncIntervalMs } from '#src/shared/sync-interval';
 import { setUi, useUi } from '@/lib/ui-state';
 import { ago, cn } from '@/lib/utils';
 import { Spinner } from './ui/activity';
@@ -24,30 +25,35 @@ import { DialogContent, DialogRoot, Tip } from './ui/primitives';
  * primary action, a push says "pull first", and a background fetch keeps the counts current), written for Forge.
  */
 
-/** How often a project on screen is checked (one metadata read of the instance each time). */
-export const SYNC_INTERVAL_MS = 5 * 60_000;
-
 /**
- * Keeps the project's behind check current while it is on screen: once when it opens, every SYNC_INTERVAL_MS while
- * the window is visible, and when the window comes back into view (the server reuses an answer under a minute old).
+ * Keeps the project's behind check current while it is on screen: once when it opens, when the window comes back into
+ * view, and periodically while it is visible at Settings › General › "Check for upstream changes" (default 5 minutes;
+ * Off stops only the periodic check). The server reuses an answer under a minute old.
  * @param projectId the project on screen
  */
 export function useSyncCheck(projectId: string) {
     const trpc = useTRPC();
+    const settings = useQuery(trpc.settings.get.queryOptions());
+    const every = syncIntervalMs((settings.data as any)?.sync?.intervalMinutes);
     const check = useMutation(trpc.sync.check.mutationOptions());
     React.useEffect(() => {
         const run = () => {
             if (document.visibilityState === 'visible') check.mutate({ projectId, force: false });
         };
         run();
-        const t = setInterval(run, SYNC_INTERVAL_MS);
         document.addEventListener('visibilitychange', run);
-        return () => {
-            clearInterval(t);
-            document.removeEventListener('visibilitychange', run);
-        };
+        return () => document.removeEventListener('visibilitychange', run);
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [projectId]);
+    React.useEffect(() => {
+        if (every === null) return;
+        const run = () => {
+            if (document.visibilityState === 'visible') check.mutate({ projectId, force: false });
+        };
+        const t = setInterval(run, every);
+        return () => clearInterval(t);
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [projectId, every]);
 }
 
 /** The project's last check and pull (updated by `sync` events). */

@@ -6,6 +6,7 @@ import { Connection, ModelSelection } from './settings.ts';
 import { gitInfo, listTree, searchFiles } from './project-info.ts';
 import { resolveInRoot, writeRefusal } from './agent/sandbox.ts';
 import { ofChat, sha, undoEdit } from './ledger.ts';
+import { SYNC_INTERVALS } from '#src/shared/sync-interval.ts';
 import { changedFiles, fileDiff, overlaps } from './diffs.ts';
 import { compactChat } from './agent/compact.ts';
 import { chatUsage, priceFor, readAllUsage, usageReport } from './usage.ts';
@@ -1279,6 +1280,22 @@ export const router = t.router({
                     else delete o[input.which];
                     if (o.chat || o.helper) s.projects[input.projectId] = o;
                     else delete s.projects[input.projectId];
+                });
+                ctx.bus.emit({ type: 'settings' });
+            }),
+        /** Settings › General › "Check for upstream changes": the periodic check's interval (0 = off). */
+        setSync: proc
+            .input(
+                z.object({
+                    intervalMinutes: z
+                        .number()
+                        .int()
+                        .refine((m) => (SYNC_INTERVALS as readonly number[]).includes(m), 'One of 0, 1, 5, 15, 30'),
+                })
+            )
+            .mutation(({ ctx, input }) => {
+                ctx.settings.update((s) => {
+                    s.sync = { ...s.sync, intervalMinutes: input.intervalMinutes };
                 });
                 ctx.bus.emit({ type: 'settings' });
             }),
