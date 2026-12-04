@@ -3,6 +3,10 @@
 All notable changes to @quixomatic/rpf-forge. The public rpf packages are released in lockstep:
 every release round gives all of them the same version.
 
+## 1.0.3 (unreleased)
+
+- Lockstep release with the other rpf packages (rpf-core 1.0.3: the update-set capture check follows React Portal 1.80.0–1.86.0 table merges). No changes in this package.
+
 ## 1.0.2 (2026-12-02)
 
 - Settings › General › "Check for upstream changes": how often an open project is checked against its instance and
