@@ -3,6 +3,11 @@
 All notable changes to @quixomatic/rpf-forge. The public rpf packages are released in lockstep:
 every release round gives all of them the same version.
 
+## 1.0.4 (unreleased)
+
+- The Diff tab's "vs instance" scope treats `tsconfig.json` as local only, like rpf-core (every pull now writes it for
+  the editor types), so it never shows as an added file. Projects get the editor types through rpf's pull.
+
 ## 1.0.3 (2026-12-04)
 
 - Lockstep release with the other rpf packages (rpf-core 1.0.3: the update-set capture check follows React Portal 1.80.0–1.86.0 table merges). No changes in this package.

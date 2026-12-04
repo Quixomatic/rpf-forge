@@ -16,8 +16,12 @@ import { resolveInRoot } from './agent/sandbox.ts';
 
 export type DiffScope = 'turn' | 'session' | 'head' | 'instance';
 
-/** Files the workspace engine keeps local (never pushed), so they never differ from the instance base. */
-const LOCAL_ONLY = new Set(['README.md', 'forge.workspace.json', '.gitignore', '.prettierrc.json']);
+/**
+ * Files the workspace engine keeps local (never pushed), so they never differ from the instance base: a copy of the
+ * root files of rpf-core's LOCAL_ONLY (workspace/layout.ts), kept here so the server bundle doesn't pull in that
+ * module's Prettier. tsconfig.json is the editor types' root config (rpf types).
+ */
+const LOCAL_ONLY = new Set(['README.md', 'forge.workspace.json', '.gitignore', '.prettierrc.json', 'tsconfig.json']);
 
 /** Every file under a folder (relative, forward slashes), skipping .git, .forge, node_modules and .claude. */
 function listTree(dir: string): string[] {
