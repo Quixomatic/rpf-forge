@@ -1144,16 +1144,23 @@ export const router = t.router({
                 })
             )
             .query(({ ctx, input }) => {
-                const since = input.days ? new Date(Date.now() - input.days * 86400_000).toISOString() : '';
+                const now = Date.now();
+                const since = input.days ? new Date(now - input.days * 86400_000).toISOString() : '';
+                // The previous period of equal length (the chart's dashed ring); none for all time.
+                const prevSince = input.days ? new Date(now - 2 * input.days * 86400_000).toISOString() : '';
                 const all = readAllUsage(ctx.core.home);
                 const rows = since ? all.filter((r) => r.at >= since) : all;
+                const prevRows = input.days ? all.filter((r) => r.at >= prevSince && r.at < since) : [];
                 const names: Record<string, string> = {};
                 for (const p of ctx.store.projects()) {
                     names[`project:${p.id}`] = p.name;
                     for (const c of ctx.store.chats(p.id)) names[`chat:${p.id}/${c.id}`] = c.title;
                 }
                 for (const c of ctx.settings.read().connections) names[`connection:${c.id}`] = c.name;
-                return usageSlices(rows, input.grouping, names, rangeDays(input.days, rows));
+                return {
+                    slices: usageSlices(rows, input.grouping, names, rangeDays(input.days, rows), 6, prevRows),
+                    hasPrevious: input.days > 0,
+                };
             }),
     }),
 

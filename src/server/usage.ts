@@ -237,6 +237,8 @@ export interface UsageSlice extends UsageFigures {
     parts: ({ key: string; label: string } & UsageFigures)[];
     /** Per day (YYYY-MM-DD, oldest first) over the range, zero-filled. */
     days: ({ key: string } & UsageFigures)[];
+    /** The same slice in the previous period of equal length (zeros when it had none, or for all time). */
+    prev: UsageFigures;
 }
 
 /**
@@ -263,13 +265,15 @@ function figures(rows: UsageRow[]): UsageFigures {
  * @param names labels: `project:<id>`, `chat:<projectId>/<chatId>`, `connection:<id>` → display name
  * @param dayKeys the range's days, oldest first (the series' x axis)
  * @param partLimit how many parts to list before "Other"
+ * @param prevRows the rows of the previous period of equal length (each slice's `prev`)
  */
 export function usageSlices(
     rows: UsageRow[],
     grouping: UsageGrouping,
     names: Record<string, string>,
     dayKeys: string[],
-    partLimit = 6
+    partLimit = 6,
+    prevRows: UsageRow[] = []
 ): UsageSlice[] {
     const keyOf: Record<UsageGrouping, (r: UsageRow) => string> = {
         connection: (r) => r.connectionId,
@@ -303,6 +307,13 @@ export function usageSlices(
         if (list) list.push(r);
         else by.set(k, [r]);
     }
+    const prevBy = new Map<string, UsageRow[]>();
+    for (const r of prevRows) {
+        const k = keyOf[grouping](r);
+        const list = prevBy.get(k);
+        if (list) list.push(r);
+        else prevBy.set(k, [r]);
+    }
     const slices: UsageSlice[] = [];
     for (const [key, rs] of by) {
         const parts = new Map<string, UsageRow[]>();
@@ -328,6 +339,7 @@ export function usageSlices(
             ...figures(rs),
             parts: shown,
             days: dayKeys.map((d) => ({ key: d, ...figures(days.get(d) || []) })),
+            prev: figures(prevBy.get(key) || []),
         });
     }
     return slices.sort(rank);

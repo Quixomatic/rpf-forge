@@ -1,7 +1,7 @@
 /**
  * The Usage chart's math (components/charts/usage-spend.tsx, ported from React Portal's chart-gallery "Cloud spend"
  * block): the value of a slice for the metric, the slices' wedges (each wedge's width is its share, laid clockwise
- * from 12 o'clock with a small gap), the rotation that turns a picked wedge to face the side panel by the shortest way
+ * from 12 o'clock with a small gap; its length is this period against the previous one, the dashed ring), the rotation that turns a picked wedge to face the side panel by the shortest way
  * round, a slice's trend over the range, and the formatting. Pure, so it is unit-tested.
  */
 
@@ -27,6 +27,8 @@ export interface SpendSliceInput extends SpendFigures {
     label: string;
     parts: ({ key: string; label: string } & SpendFigures)[];
     days: ({ key: string } & SpendFigures)[];
+    /** The same slice in the previous period of equal length (absent or zeros: none). */
+    prev?: SpendFigures;
 }
 
 /** A slice laid out as a wedge. */
@@ -38,6 +40,12 @@ export interface SpendWedge extends SpendSliceInput {
     value: number;
     /** Its share of the total, 0..1. */
     share: number;
+    /** The previous period's value. */
+    prevValue: number;
+    /** This period ÷ the previous one (1 = the dashed ring); null when the slice is new (nothing before). */
+    use: number | null;
+    /** above: past the ring; below: inside it; new: nothing in the previous period. */
+    status: 'above' | 'below' | 'new';
     /** Start, end and middle angle in degrees, clockwise from 12 o'clock. */
     a0: number;
     a1: number;
@@ -120,6 +128,7 @@ export function spendSlices(slices: SpendSliceInput[], metric: SpendMetric): { w
             ...sumFigures(rest),
             parts: rest.map((r) => ({ key: r.key, label: r.label, ...sumFigures([r]) })),
             days,
+            prev: sumFigures(rest.map((r) => r.prev || sumFigures([]))),
         };
         list = [...head, other];
     }
@@ -128,6 +137,8 @@ export function spendSlices(slices: SpendSliceInput[], metric: SpendMetric): { w
     const wedges = list.map((s, i) => {
         const value = spendValue(s, metric);
         const share = shareOf(value, total);
+        const prevValue = s.prev ? spendValue(s.prev, metric) : 0;
+        const use = vsPrevious(value, prevValue);
         const span = share * 360;
         const a0 = angle + WEDGE_PAD;
         const a1 = angle + span - WEDGE_PAD;
@@ -138,12 +149,35 @@ export function spendSlices(slices: SpendSliceInput[], metric: SpendMetric): { w
             color: SPEND_COLORS[i % SPEND_COLORS.length]!,
             value,
             share,
+            prevValue,
+            use,
+            status: use === null ? ('new' as const) : use > 1 ? ('above' as const) : ('below' as const),
             a0,
             a1,
             mid: (a0 + a1) / 2,
         };
     });
     return { wedges, total };
+}
+
+/**
+ * This period against the previous one: the ratio (1 = the same; the chart's dashed ring), or null when the previous
+ * period had nothing (a new slice: never a division by zero).
+ * @param value this period's value
+ * @param prev the previous period's value
+ */
+export function vsPrevious(value: number, prev: number): number | null {
+    return prev > 0 ? value / prev : null;
+}
+
+/**
+ * The change against the previous period in words: "+32%", "−8%", "new".
+ * @param use the ratio (vsPrevious)
+ */
+export function changeText(use: number | null): string {
+    if (use === null) return 'new';
+    const pct = Math.round((use - 1) * 100);
+    return `${pct > 0 ? '+' : pct < 0 ? '−' : '±'}${Math.abs(pct)}%`;
 }
 
 /**

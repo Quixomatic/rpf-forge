@@ -7,6 +7,8 @@
  *   bun run test/usage-spend.ts
  */
 import {
+    changeText,
+    vsPrevious,
     faceRotation,
     formatSpend,
     sliceTrend,
@@ -78,6 +80,43 @@ const slice = (key: string, cost: number, extra: Partial<SpendSliceInput> = {}):
     ok('Other lists its slices and sums their days', other.parts.length === 4 && other.days[0]!.cost === 10);
     const one = spendSlices([slice('only', 5)], 'cost');
     ok('a single slice spans the circle', close(one.wedges[0]!.a1 - one.wedges[0]!.a0, 360 - 2 * WEDGE_PAD));
+}
+
+/* ---------- against the previous period (the dashed ring) ---------- */
+ok('ratio: this period over the previous one', vsPrevious(3, 2) === 1.5 && vsPrevious(1, 4) === 0.25);
+ok('ratio: nothing before is new, never a division by zero', vsPrevious(5, 0) === null && vsPrevious(0, 0) === null);
+ok(
+    'change in words',
+    changeText(1.32) === '+32%' &&
+        changeText(0.92) === '\u22128%' &&
+        changeText(1) === '±0%' &&
+        changeText(null) === 'new'
+);
+{
+    const { wedges } = spendSlices(
+        [
+            slice('up', 3, { prev: fig(2) }),
+            slice('down', 1, { prev: fig(4) }),
+            slice('fresh', 2),
+            slice('zeroed', 1, { prev: fig(0) }),
+        ],
+        'cost'
+    );
+    const by = (k: string) => wedges.find((w) => w.key === k)!;
+    ok(
+        'a slice above its previous period',
+        by('up').status === 'above' && by('up').use === 1.5 && by('up').prevValue === 2
+    );
+    ok('a slice below it', by('down').status === 'below' && by('down').use === 0.25);
+    ok('no previous figures: new', by('fresh').status === 'new' && by('fresh').use === null);
+    ok('a previous value of zero: new', by('zeroed').status === 'new' && by('zeroed').use === null);
+    const tokens = spendSlices([slice('t', 1, { prev: { ...fig(0), input: 500, output: 50 } })], 'tokens');
+    ok('tokens compare tokens', close(tokens.wedges[0]!.use!, 1100 / 550));
+    const many = spendSlices(
+        Array.from({ length: 10 }, (_, i) => slice(`k${i}`, 10 - i, { prev: fig(1) })),
+        'cost'
+    );
+    ok("Other sums its slices' previous period", many.wedges.at(-1)!.prevValue === 3);
 }
 
 /* ---------- rotation ---------- */
@@ -168,8 +207,7 @@ ok(
     const byChat = usageSlices(rows, 'chat', names, days);
     ok(
         'by chat: a sub-agent row joins its parent chat, counted once',
-        byChat.find((s) => s.key === 'p1/c1')!.cost === 1 &&
-            byChat.some((s) => s.label === 'Build the home page'),
+        byChat.find((s) => s.key === 'p1/c1')!.cost === 1 && byChat.some((s) => s.label === 'Build the home page'),
         byChat.map((s) => [s.key, s.cost])
     );
     ok('a chat splits into models', byChat.find((s) => s.key === 'p1/c1')!.parts[0]!.key === 'model:opus');
@@ -192,6 +230,15 @@ ok(
         'parts past the limit are summed as Other',
         parts.length === 7 && parts[6]!.label === 'Other (3)' && parts[6]!.cost === 3 + 2 + 1
     );
+    const prev = [row({ cost: 2 }), row({ connectionId: 'gone', cost: 7 })];
+    const withPrev = usageSlices(rows, 'connection', names, days, 6, prev);
+    ok(
+        'each slice carries its previous period (the same key); a slice with none gets zeros',
+        withPrev.find((s) => s.key === 'anthropic')!.prev.cost === 2 &&
+            withPrev.find((s) => s.key === 'claude')!.prev.cost === 0,
+        withPrev.map((s) => [s.key, s.prev.cost])
+    );
+    ok('a slice only in the previous period is not drawn', !withPrev.some((s) => s.key === 'gone'));
     const rd = rangeDays(3, [], new Date('2026-12-05T12:00:00Z'));
     ok('range days: the last n days up to today', rd.join() === '2026-12-03,2026-12-04,2026-12-05', rd);
     ok(

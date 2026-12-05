@@ -2,6 +2,7 @@ import { useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Menu as M } from '@base-ui/react/menu';
 import {
     ChartPieIcon,
+    HistoryIcon,
     ChevronLeftIcon,
     ChevronRightIcon,
     CoinsIcon,
@@ -28,6 +29,7 @@ import { Button } from '../ui/button';
 import { MenuContent, MenuGroup, MenuLabel, MenuRoot, MenuTrigger } from '../ui/primitives';
 import { series, SeriesScope, useMotion, EASE_OUT } from './chart-kit';
 import {
+    changeText,
     faceRotation,
     formatSpend,
     shareOf,
@@ -45,9 +47,11 @@ import {
  * the side panel, the panel's slide, the frame, toolbar, footer and the data-table view. What changed for Forge:
  * - the data: Forge's usage (cost or tokens by provider, model, project or chat, from usage.slices) instead of the
  *   sample categories, and the period select became the grouping select (the Usage view picks the range);
- * - no budgets (Forge's design, decision 10): a wedge's width is its share and it runs full length, so the rose reads
- *   as a donut; the budget ring, the overspend band and the at-risk arc are gone; the wedge labels and the centre show
- *   shares; the sort menu sorts by share, tokens or name;
+ * - no budgets (Forge's design, decision 10): the dashed ring is the previous period of equal length instead. A
+ *   wedge's width is its share of this period; its length is this period ÷ the same slice's previous period, so inside
+ *   the ring means less than last time and past it more, with the gallery's overspend band past the ring. A slice new
+ *   this period runs full length with a "New" label. The at-risk arc is gone (a rolling range has no time left to
+ *   warn about). For all time there is no previous period: wedges run full length and show their shares;
  * - the side panel shows the slice's tokens in and out, its cost or API-equivalent estimate, its trend over the range
  *   and what it splits into (the chats of a project, the projects of a model or provider, the models of a chat);
  * - imports: Forge's copies of the kit pieces (./chart, ./chart-frame, ./chart-kit), lucide icons for the kit's
@@ -61,13 +65,15 @@ export type UsageSpendProps = {
     metric: SpendMetric;
     grouping: SpendGrouping;
     onGrouping: (g: SpendGrouping) => void;
+    /** The previous period exists (a range of n days; not for all time). */
+    hasPrevious: boolean;
     /** The range in words ("Last 30 days") and its dates (the footer). */
     rangeLabel: string;
     rangeDates: string;
     className?: string;
 };
 
-type Sort = 'value' | 'tokens' | 'name';
+type Sort = 'value' | 'previous' | 'tokens' | 'name';
 
 /** The grouping select's options. */
 const GROUPINGS: { value: SpendGrouping; label: string }[] = [
@@ -80,9 +86,14 @@ const GROUPINGS: { value: SpendGrouping; label: string }[] = [
 const C = 200;
 const R_IN = 80;
 const R_BUDGET = 150;
+const BAND_IN = 153;
 const BAND_MAX = 164;
 const CORNER = 5;
 const TEXT_TRIM = '[text-box:trim-both_cap_alphabetic]';
+const TINY_BADGE =
+    'relative inline-flex h-4.5 min-w-4.5 w-fit shrink-0 items-center justify-center gap-1 rounded-sm border px-1 py-0.25 text-[0.625rem] leading-none font-medium whitespace-nowrap';
+const NEW_BADGE =
+    'border-primary/15 bg-primary/10 text-primary dark:border-primary/25 dark:bg-primary/15 dark:text-primary';
 const SERVICE_SHADES = [86, 70, 56, 44, 34, 26];
 
 const r2 = (v: number) => Math.round(v * 100) / 100;
@@ -132,6 +143,7 @@ export function UsageSpend({
     metric,
     grouping,
     onGrouping,
+    hasPrevious,
     rangeLabel,
     rangeDates,
     className,
@@ -146,7 +158,22 @@ export function UsageSpend({
     const lastDrill = useRef<string | null>(null);
     const Motion = useMotion();
 
-    const { wedges: cats, total } = useMemo(() => spendSlices(input, metric), [input, metric]);
+    const { wedges, total } = useMemo(() => spendSlices(input, metric), [input, metric]);
+    // The gallery's radial math, unchanged: the fill out to rUse (the ring at R_BUDGET is 100%, here the previous
+    // period), the band past the ring out to bandOut, and the label just outside. A new slice (or all time) runs full.
+    const cats = useMemo(
+        () =>
+            wedges.map((c) => {
+                const use = hasPrevious && c.use !== null ? c.use : 1;
+                const rUse = R_IN + (R_BUDGET - R_IN) * Math.min(use, 1);
+                const bandOut = Math.min(BAND_MAX, R_BUDGET + (use - 1) * (R_BUDGET - R_IN));
+                const labelR = 176 + Math.max(0, bandOut - BAND_IN);
+                return { ...c, rUse, bandOut, labelR };
+            }),
+        [wedges, hasPrevious]
+    );
+    const prevTotal = cats.reduce((a, c) => a + c.prevValue, 0);
+    const totalUse = hasPrevious && prevTotal > 0 ? total / prevTotal : null;
     // A drilled slice that left the data (another grouping, another range) is no longer open.
     const drillKey = drill && cats.some((c) => c.id === drill) ? drill : null;
 
@@ -167,9 +194,11 @@ export function UsageSpend({
         .sort((a, b) =>
             sort === 'value'
                 ? b.value - a.value
-                : sort === 'tokens'
-                  ? b.input + b.output - (a.input + a.output)
-                  : a.label.localeCompare(b.label)
+                : sort === 'previous'
+                  ? (b.use ?? Infinity) - (a.use ?? Infinity)
+                  : sort === 'tokens'
+                    ? b.input + b.output - (a.input + a.output)
+                    : a.label.localeCompare(b.label)
         );
     const drilled = drillKey ? cats.find((c) => c.id === drillKey) || null : null;
     const services = drilled
@@ -218,7 +247,10 @@ export function UsageSpend({
     const groupWord = (GROUPINGS.find((g) => g.value === grouping)?.label || '').replace(/^By /, '');
     const GroupWord = groupWord.replace(/^./, (x) => x.toUpperCase());
     const aria = `${what} by ${groupWord}, ${rangeLabel.toLowerCase()}: ${cats
-        .map((c) => `${c.label} ${Math.round(c.share * 100)}% (${fmt(c.value)})`)
+        .map(
+            (c) =>
+                `${c.label} ${Math.round(c.share * 100)}% (${fmt(c.value)}${hasPrevious ? `, ${changeText(c.use)} vs the previous period` : ''})`
+        )
         .join('; ')}`;
     const summary = `${title}, ${rangeLabel.toLowerCase()}: ${fmt(total)} in total, ${formatSpend(tokensIn, 'tokens')} tokens in and ${formatSpend(tokensOut, 'tokens')} out. ${aria}.`;
     const tableRows = cats.map((c) => ({
@@ -227,6 +259,8 @@ export function UsageSpend({
         input: c.input,
         output: c.output,
         share: Math.round(c.share * 1000) / 10,
+        previous: metric === 'cost' ? Math.round(c.prevValue * 100) / 100 : c.prevValue,
+        change: c.use === null ? ('new' as unknown as number) : Math.round((c.use - 1) * 1000) / 10,
     }));
     const csv = {
         filename: `usage-${grouping}-${metric}.csv`,
@@ -237,6 +271,12 @@ export function UsageSpend({
             { key: 'input', label: 'Tokens in' },
             { key: 'output', label: 'Tokens out' },
             { key: 'share', label: 'Share (%)' },
+            ...(hasPrevious
+                ? [
+                      { key: 'previous', label: metric === 'cost' ? 'Previous period (USD)' : 'Previous period' },
+                      { key: 'change', label: 'Vs previous (%)' },
+                  ]
+                : []),
         ],
     };
 
@@ -252,12 +292,29 @@ export function UsageSpend({
         };
     } else {
         const c = hovered || drilled;
-        if (c)
+        if (c && hasPrevious)
+            centre =
+                c.use === null
+                    ? { label: c.label, big: 'New', unit: '', note: `${fmt(c.value)} this period` }
+                    : {
+                          label: c.label,
+                          big: String(Math.round(c.use * 100)),
+                          unit: '%',
+                          note: `of ${fmt(c.prevValue)} before`,
+                      };
+        else if (c)
             centre = {
                 label: c.label,
                 big: String(Math.round(c.share * 100)),
                 unit: '%',
                 note: fmt(c.value),
+            };
+        else if (totalUse !== null)
+            centre = {
+                label: 'Vs Previous',
+                big: String(Math.round(totalUse * 100)),
+                unit: '%',
+                note: `of ${fmt(prevTotal)} before`,
             };
         else
             centre = {
@@ -273,7 +330,10 @@ export function UsageSpend({
     const headIn = head ? head.input : tokensIn;
     const headOut = head ? head.output : tokensOut;
     const headTrend = sliceTrend(head ? head.days : sumDays(cats), metric);
-    const headChange = headTrend.change;
+    const headPrev = head ? head.prevValue : prevTotal;
+    // This period against the previous one (the dashed ring); null when there is none to compare with.
+    const headUse = hasPrevious ? (head ? head.use : totalUse) : null;
+    const headChange = headUse !== null ? (headUse - 1) * 100 : null;
     const headCost = head ? head.cost : cats.reduce((a, c) => a + c.cost, 0);
     const headEstimate = head ? head.apiEquivalent : cats.reduce((a, c) => a + c.apiEquivalent, 0);
 
@@ -288,7 +348,9 @@ export function UsageSpend({
                         <FrameDescription className="truncate">
                             {drilled
                                 ? `${drilled.label}: ${grouping === 'chat' ? 'by model' : grouping === 'project' ? 'by chat' : 'by project'}`
-                                : `${what} share ${(GROUPINGS.find((g) => g.value === grouping)?.label || '').toLowerCase()}`}
+                                : hasPrevious
+                                  ? `${what} ${(GROUPINGS.find((g) => g.value === grouping)?.label || '').toLowerCase()}: width is the share, length vs the previous period`
+                                  : `${what} share ${(GROUPINGS.find((g) => g.value === grouping)?.label || '').toLowerCase()}`}
                         </FrameDescription>
                     </div>
                     <div className="flex flex-wrap items-center gap-2">
@@ -326,6 +388,7 @@ export function UsageSpend({
                                             {(
                                                 [
                                                     ['value', <ChartPieIcon key="i" />, 'Share'],
+                                                    ['previous', <HistoryIcon key="i" />, 'Vs Previous'],
                                                     ['tokens', <CoinsIcon key="i" />, 'Tokens'],
                                                     ['name', <TextIcon key="i" />, 'Name'],
                                                 ] as const
@@ -385,13 +448,25 @@ export function UsageSpend({
                                 { key: 'input', label: 'Tokens in' },
                                 { key: 'output', label: 'Tokens out' },
                                 { key: 'share', label: 'Share' },
+                                ...(hasPrevious
+                                    ? [
+                                          { key: 'previous', label: 'Previous period' },
+                                          { key: 'change', label: 'Vs previous' },
+                                      ]
+                                    : []),
                             ]}
                             valueFormatter={(v: number, ctx: any) =>
-                                ctx && ctx.dataKey === 'share'
-                                    ? `${v}%`
-                                    : ctx && ctx.dataKey === 'value'
-                                      ? fmt(v)
-                                      : formatSpend(v, 'tokens')
+                                typeof v === 'string'
+                                    ? v
+                                    : ctx && ctx.dataKey === 'share'
+                                      ? `${v}%`
+                                      : ctx && ctx.dataKey === 'change'
+                                        ? `${v > 0 ? '+' : v < 0 ? '−' : '±'}${Math.abs(v)}%`
+                                        : ctx && ctx.dataKey === 'previous'
+                                          ? fmt(v)
+                                          : ctx && ctx.dataKey === 'value'
+                                            ? fmt(v)
+                                            : formatSpend(v, 'tokens')
                             }
                             caption={aria}
                         />
@@ -438,6 +513,16 @@ export function UsageSpend({
                                                         />
                                                     </radialGradient>
                                                 ))}
+                                                <pattern
+                                                    id={`${uid}-over`}
+                                                    width="6"
+                                                    height="6"
+                                                    patternUnits="userSpaceOnUse"
+                                                    patternTransform="rotate(45)"
+                                                >
+                                                    <rect width="6" height="6" fill="var(--destructive)" />
+                                                    <rect width="2.5" height="6" fill="var(--card)" fillOpacity="0.3" />
+                                                </pattern>
                                             </defs>
                                             <circle
                                                 cx={C}
@@ -477,27 +562,60 @@ export function UsageSpend({
                                                         />
                                                         <path
                                                             fill={`url(#${uid}-tone-${c.id})`}
-                                                            d={sector(R_IN, R_BUDGET, c.a0, c.a1)}
+                                                            d={sector(R_IN, c.rUse, c.a0, c.a1)}
+                                                        />
+                                                        <path
+                                                            fill={`url(#${uid}-over)`}
+                                                            d={
+                                                                c.bandOut > BAND_IN
+                                                                    ? sector(BAND_IN, c.bandOut, c.a0, c.a1)
+                                                                    : ''
+                                                            }
                                                         />
                                                     </g>
                                                 );
                                             })}
+                                            {hasPrevious ? (
+                                                <circle
+                                                    cx={C}
+                                                    cy={C}
+                                                    r={R_BUDGET}
+                                                    fill="none"
+                                                    stroke="var(--foreground)"
+                                                    strokeOpacity={0.18}
+                                                    strokeWidth={1}
+                                                    strokeDasharray="2.5 3.5"
+                                                    className="pointer-events-none"
+                                                    data-forge-spend-ring=""
+                                                />
+                                            ) : null}
                                         </svg>
                                         {cats.map((c) => {
-                                            const [x, y] = pt(176, c.mid);
+                                            const [x, y] = pt(c.labelR, c.mid);
                                             const dim = !!focusKey && focusKey !== c.id;
+                                            const tone = dim
+                                                ? 'text-muted-foreground opacity-35'
+                                                : hasPrevious && c.status === 'above'
+                                                  ? 'text-destructive'
+                                                  : hasPrevious && c.status === 'new'
+                                                    ? 'text-primary'
+                                                    : 'text-muted-foreground';
                                             // Slivers under 3% keep their wedge but not a label (they would collide).
                                             if (c.share < 0.03) return null;
                                             return (
                                                 <span
                                                     key={c.id}
                                                     aria-hidden="true"
-                                                    className={`absolute top-1/2 left-1/2 text-xs font-medium tabular-nums transition-[opacity,transform] duration-500 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none ${dim ? 'text-muted-foreground opacity-35' : 'text-muted-foreground'}`}
+                                                    className={`absolute top-1/2 left-1/2 text-xs font-medium tabular-nums transition-[opacity,transform] duration-500 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none ${tone}`}
                                                     style={{
                                                         transform: `translate(${r2((x - C) / 4)}cqw, ${r2((y - C) / 4)}cqw) translate(-50%, -50%) rotate(${-rotation}deg)`,
                                                     }}
                                                 >
-                                                    {Math.round(c.share * 100)}%
+                                                    {!hasPrevious
+                                                        ? `${Math.round(c.share * 100)}%`
+                                                        : c.use === null
+                                                          ? 'New'
+                                                          : `${Math.round(c.use * 100)}%`}
                                                 </span>
                                             );
                                         })}
@@ -561,13 +679,14 @@ export function UsageSpend({
                                             {headChange !== null ? (
                                                 <span
                                                     className="inline-flex h-5 shrink-0 items-center justify-end gap-1 text-foreground tabular-nums [&_svg]:size-3.5"
-                                                    title="Second half of the range against the first"
+                                                    title="Against the previous period of the same length"
+                                                    data-forge-spend-vs=""
                                                 >
                                                     {headChange < 0 ? <TrendingDownIcon /> : <TrendingUpIcon />}
                                                     <span className="sr-only">{headChange < 0 ? 'Down' : 'Up'}</span>
                                                     <span className={TEXT_TRIM}>
-                                                        {headChange >= 0 ? '+' : ''}
-                                                        {headChange.toFixed(1)}%
+                                                        vs previous period: {headChange >= 0 ? '+' : '−'}
+                                                        {Math.abs(headChange).toFixed(1)}%
                                                     </span>
                                                 </span>
                                             ) : null}
@@ -582,6 +701,52 @@ export function UsageSpend({
                                                     : rangeLabel.toLowerCase()}
                                             </span>
                                         </div>
+                                        {hasPrevious && headUse !== null ? (
+                                            <>
+                                                <div
+                                                    role="img"
+                                                    aria-label={`${fmt(headValue)} against ${fmt(headPrev)} in the previous period`}
+                                                    className="relative flex h-4 items-center"
+                                                >
+                                                    <span
+                                                        aria-hidden="true"
+                                                        className="absolute inset-x-0 h-1.5 rounded-full bg-border"
+                                                    />
+                                                    <span
+                                                        aria-hidden="true"
+                                                        className={`absolute start-0 h-1.5 rounded-s-full ${headUse > 1 ? 'bg-destructive/70' : 'bg-muted-foreground/40'}`}
+                                                        style={{ width: `${Math.min(100, headUse * 100)}%` }}
+                                                    />
+                                                    <span
+                                                        aria-hidden="true"
+                                                        className="absolute h-3.5 w-0.5 -translate-x-1/2 rounded-full bg-foreground/70"
+                                                        style={{ left: '100%' }}
+                                                    />
+                                                </div>
+                                                <div className="flex h-4 items-center justify-between gap-3 text-xs text-muted-foreground">
+                                                    <span className={`tabular-nums ${TEXT_TRIM}`}>
+                                                        <span className="font-medium text-foreground">
+                                                            {Math.round(headUse * 100)}%
+                                                        </span>{' '}
+                                                        of the previous period
+                                                    </span>
+                                                    <span className={`text-muted-foreground tabular-nums ${TEXT_TRIM}`}>
+                                                        {headValue - headPrev > 0
+                                                            ? `${fmt(headValue - headPrev)} more`
+                                                            : `${fmt(headPrev - headValue)} less`}
+                                                    </span>
+                                                </div>
+                                            </>
+                                        ) : hasPrevious && head ? (
+                                            <div className="flex h-4 items-center text-xs text-muted-foreground">
+                                                <span className={`${TINY_BADGE} ${NEW_BADGE}`}>
+                                                    <span className={TEXT_TRIM}>New</span>
+                                                </span>
+                                                <span className={`ms-2 ${TEXT_TRIM}`}>
+                                                    nothing in the previous period
+                                                </span>
+                                            </div>
+                                        ) : null}
                                         <div
                                             role="img"
                                             aria-label={`${what} per day, ${rangeLabel.toLowerCase()}`}
@@ -641,7 +806,7 @@ export function UsageSpend({
                                             <span
                                                 className={`w-16 shrink-0 text-end tabular-nums @max-md/c54:hidden ${TEXT_TRIM}`}
                                             >
-                                                Share
+                                                {hasPrevious && !drilled ? 'Vs Prev' : 'Share'}
                                             </span>
                                             <span aria-hidden="true" className="w-4 shrink-0" />
                                         </div>
@@ -704,6 +869,14 @@ export function UsageSpend({
                                                                   <span className="sr-only">Open </span>
                                                                   {c.label}
                                                               </span>
+                                                              {hasPrevious && c.status === 'new' ? (
+                                                                  <span
+                                                                      data-slot="badge"
+                                                                      className={`${TINY_BADGE} ${NEW_BADGE}`}
+                                                                  >
+                                                                      <span className={TEXT_TRIM}>New</span>
+                                                                  </span>
+                                                              ) : null}
                                                           </span>
                                                           <span
                                                               className={`w-16 shrink-0 text-end text-sm font-medium tabular-nums ${TEXT_TRIM}`}
@@ -711,9 +884,11 @@ export function UsageSpend({
                                                               {fmt(c.value)}
                                                           </span>
                                                           <span
-                                                              className={`w-16 shrink-0 text-end text-sm text-muted-foreground tabular-nums @max-md/c54:hidden ${TEXT_TRIM}`}
+                                                              className={`w-16 shrink-0 text-end text-sm tabular-nums @max-md/c54:hidden ${hasPrevious && c.status === 'above' ? 'text-destructive' : 'text-muted-foreground'} ${TEXT_TRIM}`}
                                                           >
-                                                              {(c.share * 100).toFixed(1)}%
+                                                              {hasPrevious
+                                                                  ? changeText(c.use)
+                                                                  : `${(c.share * 100).toFixed(1)}%`}
                                                           </span>
                                                           <span
                                                               aria-hidden="true"
@@ -735,9 +910,37 @@ export function UsageSpend({
                         <span className={TEXT_TRIM}>{rangeDates}</span>
                     </span>
                     <span className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1">
-                        <span className="flex h-4 items-center">
-                            <span className={TEXT_TRIM}>Wedge width is the share</span>
-                        </span>
+                        {hasPrevious ? (
+                            <>
+                                <svg aria-hidden="true" viewBox="0 0 12 4" className="h-1 w-3 shrink-0">
+                                    <path d="M0 2h12" stroke="currentColor" strokeWidth="1.5" strokeDasharray="2.5 2" />
+                                </svg>
+                                <span className="flex h-4 items-center">
+                                    <span className={TEXT_TRIM}>Previous period</span>
+                                </span>
+                                <span
+                                    aria-hidden="true"
+                                    className="size-1 shrink-0 rounded-full bg-muted-foreground/40"
+                                />
+                                <span aria-hidden="true" className="h-1.5 w-3 shrink-0 rounded-full bg-destructive" />
+                                <span className="flex h-4 items-center">
+                                    <span className={TEXT_TRIM}>Above Previous</span>
+                                </span>
+                                <span
+                                    aria-hidden="true"
+                                    className="size-1 shrink-0 rounded-full bg-muted-foreground/40"
+                                />
+                                <span className="flex h-4 items-center text-primary">
+                                    <span className={TEXT_TRIM}>New</span>
+                                </span>
+                            </>
+                        ) : (
+                            <span className="flex h-4 items-center">
+                                <span className={TEXT_TRIM}>
+                                    Wedge width is the share (all time: no previous period)
+                                </span>
+                            </span>
+                        )}
                         {estimated ? (
                             <>
                                 <span

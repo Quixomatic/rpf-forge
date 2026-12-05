@@ -348,14 +348,15 @@ export function UsagePage({ parent }: { parent?: UsageParent } = {}) {
                         </div>
                     ) : (
                         <>
-                            {slices.data && slices.data.length > 0 && (
+                            {slices.data && slices.data.slices.length > 0 && (
                                 <UsageSpend
-                                    slices={slices.data}
+                                    slices={slices.data.slices}
+                                    hasPrevious={slices.data.hasPrevious}
                                     metric={metric}
                                     grouping={grouping}
                                     onGrouping={setGrouping}
                                     rangeLabel={range ? `Last ${range} days` : 'All time'}
-                                    rangeDates={rangeDatesText(slices.data[0]!.days)}
+                                    rangeDates={rangeDatesText(slices.data.slices[0]!.days)}
                                 />
                             )}
                             <section className="grid gap-6 lg:grid-cols-[minmax(0,18rem)_minmax(0,1fr)]">

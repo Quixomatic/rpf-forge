@@ -3,24 +3,6 @@
 All notable changes to @quixomatic/rpf-forge. The public rpf packages are released in lockstep:
 every release round gives all of them the same version.
 
-## 1.0.8 (unreleased)
-
-- The Usage view's centerpiece is React Portal's chart-gallery "Cloud spend" chart, copied into Forge: a rose of
-  wedges in plain SVG; click a wedge (or its row) and the rose turns it to face the side panel, which slides in with
-  its details; hover reads it in the centre; the frame, toolbar, "..." menu (CSV, copy summary, view as table, reset)
-  and footer as in the gallery; reduced motion drops the turn and the slide. Forge's data drives it: cost (with the
-  API-equivalent estimate) or tokens, grouped by provider, model, project or chat (the toolbar select), over the
-  Usage view's range. Usage has no budgets, so each wedge's width is its share and it runs full length (a donut);
-  the panel shows the slice's tokens in and out, its cost and estimate, its trend over the range, and what it
-  splits into (a project's chats, a model's or provider's projects, a chat's models). New `usage.slices` query
-  (server/usage.ts `usageSlices`, `rangeDays`).
-  Files copied from react-portal, changed only for Forge (imports, Forge's menu and select, raw tokens instead of
-  `--color-*`, the data): `components/charts/usage-spend.tsx` from
-  `scripts/seed/components/@charts/cloud-spend/main.tsx`; `charts/chart-kit.tsx` and `charts/palette.ts` from
-  `scripts/seed/components/@charts/chart-kit/`; `charts/chart.tsx` from `packages/portal-host/src/components/ui/chart.jsx`;
-  `charts/chart-frame.tsx` from `.../ui/chart-frame.jsx`; `charts/frame.tsx` from `.../ui/frame.jsx` (ReUI's Frame,
-  MIT, its notice kept). The wedge math is in `client/lib/usage-spend.ts`. Test: `test/usage-spend.ts`.
-
 ## 1.0.7 (unreleased)
 
 - The Build plan tab reads at a glance. A sticky head holds the plan, a stepped bar with one segment per phase
@@ -49,6 +31,27 @@ every release round gives all of them the same version.
   stay in Settings with its navigation; links that open Settings over a page (the Preview's "Add a profile", the
   wizard's "Add an instance") close back to that page; Settings › About › "Open" (onboarding) is a page navigation
   that Back returns from to Settings; Push's "Pull first" hands over to the Pull dialog on purpose.
+- The Usage view's centerpiece is React Portal's chart-gallery "Cloud spend" chart, copied into Forge: a rose of
+  wedges in plain SVG; click a wedge (or its row) and the rose turns it to face the side panel, which slides in with
+  its details; hover reads it in the centre; the frame, toolbar, "..." menu (CSV, copy summary, view as table, reset)
+  and footer as in the gallery; reduced motion drops the turn and the slide. Forge's data drives it: cost (with the
+  API-equivalent estimate) or tokens, grouped by provider, model, project or chat (the toolbar select), over the
+  Usage view's range. Usage has no budgets, so the gallery's dashed ring is the previous period of the same length:
+  a wedge's width is its share of this period and its length is this period ÷ the same slice's previous period,
+  inside the ring for less, past it (the gallery's hatched band) for more; a slice new this period runs full length
+  marked "New" (never a division by zero). The gallery's at-risk arc is gone: a rolling range has no time left to
+  warn about. For all time there is no previous period, so wedges run full length and show their shares. The
+  labels, the centre, the panel ("vs previous period: +N%", the bar to the previous period), the rows ("Vs Prev"),
+  the legend, the summary, the CSV and table columns (Previous period, Vs previous) and the sort menu (Vs Previous)
+  say so. The panel also shows the slice's tokens in and out, its cost and estimate, its trend over the range, and
+  what it splits into (a project's chats, a model's or provider's projects, a chat's models). New `usage.slices`
+  query (server/usage.ts `usageSlices` with each slice's `prev`, `rangeDays`).
+  Files copied from react-portal, changed only for Forge (imports, Forge's menu and select, raw tokens instead of
+  `--color-*`, the data): `components/charts/usage-spend.tsx` from
+  `scripts/seed/components/@charts/cloud-spend/main.tsx`; `charts/chart-kit.tsx` and `charts/palette.ts` from
+  `scripts/seed/components/@charts/chart-kit/`; `charts/chart.tsx` from `packages/portal-host/src/components/ui/chart.jsx`;
+  `charts/chart-frame.tsx` from `.../ui/chart-frame.jsx`; `charts/frame.tsx` from `.../ui/frame.jsx` (ReUI's Frame,
+  MIT, its notice kept). The wedge math is in `client/lib/usage-spend.ts`. Test: `test/usage-spend.ts`.
 
 ## 1.0.6 (2026-12-05)
 
