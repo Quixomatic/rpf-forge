@@ -215,3 +215,141 @@ export function chatUsage(home: string, projectId: string, chatId: string) {
         ),
     };
 }
+
+/** How the Usage chart groups the rows. */
+export type UsageGrouping = 'connection' | 'model' | 'project' | 'chat';
+
+/** The value figures of a set of rows (what the chart reads for cost or tokens). */
+export interface UsageFigures {
+    cost: number;
+    apiEquivalent: number;
+    input: number;
+    cachedInput: number;
+    output: number;
+    calls: number;
+}
+
+/** One slice of the Usage chart: its totals, what it splits into (the side panel's list) and its days. */
+export interface UsageSlice extends UsageFigures {
+    key: string;
+    label: string;
+    /** What the slice splits into: chats of a project, projects of a model or connection, models of a chat. */
+    parts: ({ key: string; label: string } & UsageFigures)[];
+    /** Per day (YYYY-MM-DD, oldest first) over the range, zero-filled. */
+    days: ({ key: string } & UsageFigures)[];
+}
+
+/**
+ * The figures of rows (sub-agent rows counted in their parent are skipped, as in totals()).
+ * @param rows the rows
+ */
+function figures(rows: UsageRow[]): UsageFigures {
+    const t = totals(rows);
+    return {
+        cost: t.cost,
+        apiEquivalent: t.apiEquivalent,
+        input: t.input,
+        cachedInput: t.cachedInput,
+        output: t.output,
+        calls: t.calls,
+    };
+}
+
+/**
+ * The Usage chart's slices for one grouping: the groups ranked by cost plus API estimate (then tokens), each with
+ * its parts (up to `partLimit`, the rest summed as "Other") and its zero-filled day series.
+ * @param rows the rows in range
+ * @param grouping connection, model, project or chat
+ * @param names labels: `project:<id>`, `chat:<projectId>/<chatId>`, `connection:<id>` → display name
+ * @param dayKeys the range's days, oldest first (the series' x axis)
+ * @param partLimit how many parts to list before "Other"
+ */
+export function usageSlices(
+    rows: UsageRow[],
+    grouping: UsageGrouping,
+    names: Record<string, string>,
+    dayKeys: string[],
+    partLimit = 6
+): UsageSlice[] {
+    const keyOf: Record<UsageGrouping, (r: UsageRow) => string> = {
+        connection: (r) => r.connectionId,
+        model: (r) => `${r.connectionId}:${r.model}`,
+        project: (r) => r.projectId,
+        chat: (r) => `${r.projectId}/${r.parentChatId || r.chatId}`,
+    };
+    // What a slice splits into: a project into its chats, a chat into its models, a connection or model into projects.
+    const partOf: Record<UsageGrouping, (r: UsageRow) => string> = {
+        connection: (r) => `project:${r.projectId}`,
+        model: (r) => `project:${r.projectId}`,
+        project: (r) => `chat:${r.projectId}/${r.parentChatId || r.chatId}`,
+        chat: (r) => `model:${r.model}`,
+    };
+    const labelOf = (grouping: UsageGrouping, key: string, sample: UsageRow): string => {
+        if (grouping === 'connection') return names[`connection:${key}`] || key;
+        if (grouping === 'model') return sample.model;
+        if (grouping === 'project') return names[`project:${key}`] || key;
+        return names[`chat:${key}`] || 'Untitled chat';
+    };
+    const partLabel = (key: string): string => {
+        if (key.startsWith('model:')) return key.slice(6);
+        return names[key] || (key.startsWith('chat:') ? 'Untitled chat' : key.replace(/^project:/, ''));
+    };
+    const rank = (a: UsageFigures, b: UsageFigures) =>
+        b.cost + b.apiEquivalent - (a.cost + a.apiEquivalent) || b.input + b.output - (a.input + a.output);
+    const by = new Map<string, UsageRow[]>();
+    for (const r of rows) {
+        const k = keyOf[grouping](r);
+        const list = by.get(k);
+        if (list) list.push(r);
+        else by.set(k, [r]);
+    }
+    const slices: UsageSlice[] = [];
+    for (const [key, rs] of by) {
+        const parts = new Map<string, UsageRow[]>();
+        const days = new Map<string, UsageRow[]>();
+        for (const r of rs) {
+            const p = partOf[grouping](r);
+            (parts.get(p) || parts.set(p, []).get(p)!).push(r);
+            const d = r.at.slice(0, 10);
+            (days.get(d) || days.set(d, []).get(d)!).push(r);
+        }
+        const ranked = [...parts.entries()]
+            .map(([k, prs]) => ({ key: k, label: partLabel(k), ...figures(prs) }))
+            .sort(rank);
+        const shown = ranked.slice(0, partLimit);
+        const rest = ranked.slice(partLimit);
+        if (rest.length) {
+            const other = figures(rest.flatMap((x) => parts.get(x.key)!));
+            shown.push({ key: 'other', label: `Other (${rest.length})`, ...other });
+        }
+        slices.push({
+            key,
+            label: labelOf(grouping, key, rs[0]!),
+            ...figures(rs),
+            parts: shown,
+            days: dayKeys.map((d) => ({ key: d, ...figures(days.get(d) || []) })),
+        });
+    }
+    return slices.sort(rank);
+}
+
+/**
+ * The days of a range, oldest first: the last `days` days up to `now`, or (for all time, days = 0) from the first
+ * row's day.
+ * @param days the range in days (0: all)
+ * @param rows the rows (their first day starts an all-time range)
+ * @param now today
+ */
+export function rangeDays(days: number, rows: UsageRow[], now: Date = new Date()): string[] {
+    const end = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()));
+    let start: Date;
+    if (days > 0) start = new Date(end.getTime() - (days - 1) * 86400_000);
+    else {
+        const first = rows.reduce((m, r) => (r.at < m ? r.at : m), end.toISOString());
+        start = new Date(first.slice(0, 10) + 'T00:00:00Z');
+    }
+    const out: string[] = [];
+    for (let t = start.getTime(); t <= end.getTime() && out.length < 3660; t += 86400_000)
+        out.push(new Date(t).toISOString().slice(0, 10));
+    return out;
+}

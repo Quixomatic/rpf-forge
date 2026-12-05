@@ -9,7 +9,7 @@ import { ofChat, sha, undoEdit } from './ledger.ts';
 import { SYNC_INTERVALS } from '#src/shared/sync-interval.ts';
 import { changedFiles, fileDiff, overlaps } from './diffs.ts';
 import { compactChat } from './agent/compact.ts';
-import { chatUsage, priceFor, readAllUsage, usageReport } from './usage.ts';
+import { chatUsage, priceFor, rangeDays, readAllUsage, usageReport, usageSlices } from './usage.ts';
 import { fetchModels, testConnection } from './connections.ts';
 import type { ProfilesApi } from './core.ts';
 import { CLAUDE_EFFORTS, CLAUDE_MODELS } from './claude/model-catalog.ts';
@@ -1131,6 +1131,29 @@ export const router = t.router({
                 const s = ctx.settings.read();
                 const conns = Object.fromEntries(s.connections.map((c) => [c.id, c.name]));
                 return { ...usageReport(readAllUsage(ctx.core.home), since, names), connectionNames: conns };
+            }),
+        /**
+         * The Usage chart's slices (ported cloud-spend chart): rows in range grouped by connection, model, project or
+         * chat, each with its parts and day series.
+         */
+        slices: proc
+            .input(
+                z.object({
+                    days: z.number().int().min(0).max(3650).default(30),
+                    grouping: z.enum(['connection', 'model', 'project', 'chat']).default('connection'),
+                })
+            )
+            .query(({ ctx, input }) => {
+                const since = input.days ? new Date(Date.now() - input.days * 86400_000).toISOString() : '';
+                const all = readAllUsage(ctx.core.home);
+                const rows = since ? all.filter((r) => r.at >= since) : all;
+                const names: Record<string, string> = {};
+                for (const p of ctx.store.projects()) {
+                    names[`project:${p.id}`] = p.name;
+                    for (const c of ctx.store.chats(p.id)) names[`chat:${p.id}/${c.id}`] = c.title;
+                }
+                for (const c of ctx.settings.read().connections) names[`connection:${c.id}`] = c.name;
+                return usageSlices(rows, input.grouping, names, rangeDays(input.days, rows));
             }),
     }),
 

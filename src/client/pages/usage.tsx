@@ -7,6 +7,8 @@ import { AppModal, AppModalClose } from '@/components/app-modal';
 import { Bone, LoadError, Loading, SkeletonTable } from '@/components/ui/loading';
 import { Tip } from '@/components/ui/primitives';
 import { fmtTokens, fmtUsd } from '@/components/chat/timeline';
+import { UsageSpend } from '@/components/charts/usage-spend';
+import type { SpendGrouping } from '@/lib/usage-spend';
 
 /**
  * The Usage view (design §3.7, decision 10: no budgets), laid out like the reference app's usage page: a route modal
@@ -239,6 +241,13 @@ export function UsagePage({ parent }: { parent?: UsageParent } = {}) {
     const [metric, setMetric] = React.useState<Metric>('cost');
     const [range, setRange] = React.useState(30);
     const q = useQuery(trpc.usage.report.queryOptions({ days: range }));
+    // The spend chart's slices (the centerpiece): the same range, grouped as its toolbar picks. The previous grouping's
+    // slices stay on screen while the next ones load (no placeholder for a regrouping).
+    const [grouping, setGrouping] = React.useState<SpendGrouping>('connection');
+    const slices = useQuery({
+        ...trpc.usage.slices.queryOptions({ days: range, grouping }),
+        placeholderData: (prev) => prev,
+    });
     const r = q.data;
     const t = r?.totals;
     // Cost is money where a price is known plus the API-equivalent estimate of subscription turns (Claude's list-price
@@ -339,6 +348,16 @@ export function UsagePage({ parent }: { parent?: UsageParent } = {}) {
                         </div>
                     ) : (
                         <>
+                            {slices.data && slices.data.length > 0 && (
+                                <UsageSpend
+                                    slices={slices.data}
+                                    metric={metric}
+                                    grouping={grouping}
+                                    onGrouping={setGrouping}
+                                    rangeLabel={range ? `Last ${range} days` : 'All time'}
+                                    rangeDates={rangeDatesText(slices.data[0]!.days)}
+                                />
+                            )}
                             <section className="grid gap-6 lg:grid-cols-[minmax(0,18rem)_minmax(0,1fr)]">
                                 <div className="flex min-w-0 flex-col gap-5">
                                     <div className="flex flex-col gap-1">
@@ -552,6 +571,17 @@ function RankTable({
 }
 
 /** The Usage route modal (`?settings=usage`, also from the sidebar's chart button). */
+/**
+ * The range's dates for the chart's footer ("Nov 6 to Dec 5").
+ * @param days the day series (YYYY-MM-DD, oldest first)
+ */
+function rangeDatesText(days: { key: string }[]): string {
+    if (!days.length) return '';
+    const f = (k: string) =>
+        new Date(k + 'T00:00:00Z').toLocaleDateString(undefined, { month: 'short', day: 'numeric', timeZone: 'UTC' });
+    return days.length === 1 ? f(days[0]!.key) : `${f(days[0]!.key)} to ${f(days[days.length - 1]!.key)}`;
+}
+
 /**
  * Usage as its own view over the app.
  * @param props.onClose closes it
