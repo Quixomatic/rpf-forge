@@ -3,6 +3,21 @@
 All notable changes to @quixomatic/rpf-forge. The public rpf packages are released in lockstep:
 every release round gives all of them the same version.
 
+## 1.0.7 (unreleased)
+
+- The Build plan tab reads at a glance. A sticky head holds the plan, a stepped bar with one segment per phase
+  (sized by its items, filled by the ticked ones, colored done / in progress / failing / blocked / not started,
+  with a legend), and summary chips for items, parity (passed, failing, to check) and reuse. Hovering a segment
+  shows the phase, its state, its items and its parity results; a click scrolls to the phase. The parity and reuse
+  chips scroll to their sections, so those numbers no longer sit at the bottom of a long plan. Following T3 Code's
+  share bar (`usage/UsageShareBar.tsx`) for the bar and legend, its review guide (`pullRequest/guide/GuideTour.tsx`)
+  and workflow feed (`workflows/WorkflowRunFeed.tsx`) for the layout: at 56rem and wider the parity checklist and
+  the reuse report become a sticky side column next to the phases; narrower, they follow the phases. Phase cards
+  take their state's tone and a Failing or Blocked tag. The state rules are in `client/lib/plan-progress.ts`.
+  Test: `test/plan-progress.ts`.
+- A phase item's owner badge finds its sub-agent by the item id again: the id pattern was built in a template
+  literal, where `` became a backspace, so only a title match ever worked.
+
 ## 1.0.6 (2026-12-05)
 
 - Preview annotation is safe against forged messages (security audit 2026-12-04, T1): each "Point at it" starts

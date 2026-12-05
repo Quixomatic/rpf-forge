@@ -1,3 +1,4 @@
+import * as React from 'react';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { useParams } from '@tanstack/react-router';
 import {
@@ -18,6 +19,8 @@ import { Button } from './ui/button';
 import { Badge, Tip } from './ui/primitives';
 import { Empty } from './empty';
 import { LoadError, SkeletonLines, SkeletonRows } from './ui/loading';
+import { PlanProgressBar, PlanSummaryChips } from './build-plan-progress';
+import { PHASE_STATE_LABEL, planSegments, planSummary, type PhaseSegment } from '@/lib/plan-progress';
 
 /**
  * The Build plan tab (.plans/forge-portal-builder.md §6.4, "Progress across turns"): one place to see where a
@@ -25,7 +28,7 @@ import { LoadError, SkeletonLines, SkeletonRows } from './ui/loading';
  * phases and items as the file ticks them, the parity checklist, the checks' problems and "Pause after each phase";
  * older and superseded plans below. The reference app has only its historical todo rows; this tab is Forge's addition
  * for builds that span many turns. The parity checklist shows each item's status (plan_check's `> check:` lines),
- * its evidence thumbnail and a Compare action (§9.4); the reuse report (§3.7) sits at the end. B7 adds owners.
+ * its evidence thumbnail and a Compare action (§9.4); the reuse report (§3.7) follows it. B7 adds owners.
  */
 
 /** The plans the tab shows: the open chat's, else the project's. */
@@ -51,10 +54,36 @@ const STATUS: Record<PlanRow['status'], string> = {
     superseded: 'Superseded',
 };
 
+/**
+ * The Build plan tab: a sticky head (the plan, the stepped phase bar and the summary chips) over the plan's body. The
+ * body is one column in a narrow panel and two at 56rem and wider, where the parity checklist and the reuse report
+ * become a sticky side column next to the phases. That is T3 Code's review-guide layout
+ * (`apps/web/src/components/pullRequest/guide/GuideTour.tsx`: an `@container`, a grid that gains a `sticky top-4
+ * self-start` rail at `@min-[56rem]`) and its workflow feed (`workflows/WorkflowRunFeed.tsx`: the detail column stacks
+ * under the list when narrow and turns sticky beside it when wide); the sticky head follows the summary tab's pinned
+ * section headers (`pullRequest/PullRequestSummaryTab.tsx`, `sticky top-0 z-10 bg-background`).
+ */
 export function BuildPlanTab({ projectId }: { projectId: string }) {
     const trpc = useTRPC();
     const q = usePanelPlans(projectId);
     const pause = useMutation(trpc.plans.setPause.mutationOptions());
+    // The same query as the reuse section (shared cache): the head's chip shows its percentage.
+    const reuse = useQuery(trpc.compare.reuse.queryOptions({ projectId }));
+    const scrollRef = React.useRef<HTMLDivElement>(null);
+    const headRef = React.useRef<HTMLElement>(null);
+    // The sticky side column starts under the sticky head and fits what is left of the panel's height.
+    const [box, setBox] = React.useState({ head: 0, height: 0 });
+    React.useEffect(() => {
+        const scroller = scrollRef.current;
+        const head = headRef.current;
+        if (!scroller || !head) return;
+        const measure = () => setBox({ head: head.offsetHeight, height: scroller.clientHeight });
+        measure();
+        const ro = new ResizeObserver(measure);
+        ro.observe(scroller);
+        ro.observe(head);
+        return () => ro.disconnect();
+    });
     const plans = q.data || [];
     const plan = activePlan(plans);
     if (q.isLoading)
@@ -72,204 +101,279 @@ export function BuildPlanTab({ projectId }: { projectId: string }) {
                 Bigger requests start with a plan file in .plans/: its phases and checklist show here while it is built.
             </Empty>
         );
-    const items = plan.phases.flatMap((p) => p.items);
-    const done = items.filter((i) => i.done).length;
     const errors = plan.problems.filter((p) => p.severity === 'error');
     const others = plans.filter((p) => p !== plan);
-    return (
-        <div className="flex h-full min-h-0 flex-col overflow-y-auto px-4 py-3 text-sm">
-            <div className="flex min-w-0 items-center gap-2">
-                <Badge>Plan</Badge>
-                <h3 className="min-w-0 truncate font-medium">{plan.title}</h3>
-                <span className="ms-auto shrink-0 text-xs text-muted-foreground">{STATUS[plan.status]}</span>
-            </div>
-            <div className="mt-1 flex min-w-0 items-center gap-2 text-xs text-muted-foreground">
-                <button
-                    type="button"
-                    className="min-w-0 truncate font-mono hover:text-foreground hover:underline"
-                    onClick={() => openFileTab(plan.path)}
-                >
-                    {plan.path}
-                </button>
-                {items.length > 0 && (
-                    <span className="shrink-0 tabular-nums">
-                        · {done}/{items.length} items
-                        {plan.phase && plan.status === 'implementing' ? ` · phase ${plan.phase}` : ''}
-                    </span>
-                )}
-            </div>
-            {items.length > 0 && (
-                <div className="mt-2 h-1 w-full overflow-hidden rounded-full bg-foreground/8" aria-hidden>
-                    <div
-                        className="h-full rounded-full bg-primary transition-[width]"
-                        style={{ width: `${Math.round((done / items.length) * 100)}%` }}
-                    />
-                </div>
-            )}
-            {plan.changedSinceApproval && (
-                <div className="mt-2 flex items-center gap-1.5 text-xs font-medium text-warning-foreground">
-                    <TriangleAlertIcon className="size-3.5" /> Changed since approval: approve it again from the card
-                </div>
-            )}
-            {plan.stopped && plan.status === 'implementing' && (
-                <div className="mt-2 text-xs text-warning-foreground">{plan.stopped}</div>
-            )}
-            <div className="mt-3 flex flex-wrap items-center gap-2">
-                <Button size="xs" variant="outline" onClick={() => openFileTab(plan.path)}>
-                    <MessageSquareTextIcon /> Review
-                </Button>
-                <Button size="xs" variant="ghost" onClick={() => openFileTab(plan.path)}>
-                    <PencilIcon /> Edit
-                </Button>
-                {plan.phases.length > 1 && plan.status !== 'completed' && plan.status !== 'superseded' && (
-                    <Tip label="Stop at every phase boundary instead of going on by itself">
-                        <label className="ms-auto flex cursor-pointer items-center gap-1.5 text-xs text-muted-foreground select-none">
-                            <input
-                                type="checkbox"
-                                className="accent-[var(--primary)]"
-                                checked={!!plan.pauseAfterPhase}
-                                onChange={(e) =>
-                                    pause.mutate({
-                                        projectId,
-                                        chatId: plan.chatId,
-                                        planId: plan.id,
-                                        pause: e.target.checked,
-                                    })
-                                }
-                            />
-                            Pause after each phase
-                        </label>
-                    </Tip>
-                )}
-            </div>
-
-            {plan.phases.length > 0 && (
-                <section className="mt-4">
-                    <h4 className="mb-1.5 text-xs font-medium text-muted-foreground">Phases</h4>
-                    <ol className="flex flex-col gap-3">
-                        {plan.phases.map((ph) => {
-                            const current = plan.status === 'implementing' && plan.phase === ph.id;
-                            const n = ph.items.filter((i) => i.done).length;
-                            return (
-                                <li
-                                    key={`${ph.id}-${ph.title}`}
-                                    className={cn(
-                                        'rounded-lg border px-3 py-2',
-                                        current ? 'border-primary/40 bg-primary/4' : 'border-border/70'
-                                    )}
-                                >
-                                    <div className="flex min-w-0 items-center gap-2">
-                                        <PhaseMark done={ph.done && ph.items.length > 0} current={current} />
-                                        <span className="min-w-0 truncate font-medium">
-                                            Phase {ph.id}
-                                            {ph.title ? `: ${ph.title}` : ''}
-                                        </span>
-                                        <span className="ms-auto shrink-0 text-xs text-muted-foreground tabular-nums">
-                                            {n}/{ph.items.length}
-                                        </span>
-                                    </div>
-                                    {ph.items.length > 0 && (
-                                        <ul className="mt-1.5 flex flex-col gap-0.5 ps-6">
-                                            {ph.items.map((it) => (
-                                                <li
-                                                    key={it.id}
-                                                    className="flex min-w-0 items-baseline gap-2 text-[13px]"
-                                                >
-                                                    <span
-                                                        aria-hidden
-                                                        className={cn(
-                                                            'w-3 shrink-0 text-center font-mono text-xs',
-                                                            it.done ? 'text-success-foreground' : 'text-icon-muted'
-                                                        )}
-                                                    >
-                                                        {it.done ? '✓' : '○'}
-                                                    </span>
-                                                    <span className="shrink-0 font-mono text-xs text-muted-foreground">
-                                                        {it.id}
-                                                    </span>
-                                                    <span
-                                                        className={cn(
-                                                            'min-w-0',
-                                                            it.done ? 'text-muted-foreground' : 'text-secondary-label'
-                                                        )}
-                                                    >
-                                                        {it.text.replace(/\s*\(owner:[^)]*\)\s*$/i, '')}
-                                                    </span>
-                                                    {it.owner && (
-                                                        <OwnerBadge
-                                                            projectId={projectId}
-                                                            chatId={plan.chatId}
-                                                            owner={it.owner}
-                                                            itemId={it.id}
-                                                        />
-                                                    )}
-                                                </li>
-                                            ))}
-                                        </ul>
-                                    )}
-                                </li>
-                            );
-                        })}
-                    </ol>
-                </section>
-            )}
-
+    const segments = planSegments(plan);
+    const summary = planSummary(plan);
+    const r: any = reuse.data;
+    const hasReuse = !!r && (r.pages.length > 0 || r.components.created.length > 0 || r.lines.written > 0);
+    /** Scrolls the tab to an element of the body, just under the sticky head. */
+    const scrollTo = (id: string) => {
+        const scroller = scrollRef.current;
+        const el = scroller?.querySelector<HTMLElement>(`[data-plan-anchor="${id}"]`);
+        if (!scroller || !el) return;
+        const top = el.getBoundingClientRect().top - scroller.getBoundingClientRect().top + scroller.scrollTop;
+        scroller.scrollTo({ top: Math.max(0, top - box.head - 8), behavior: 'smooth' });
+        el.focus({ preventScroll: true });
+    };
+    const side = (
+        <>
             {plan.parity.length > 0 && <ParitySection projectId={projectId} plan={plan} />}
+            {hasReuse && <ReuseSection data={r} />}
+        </>
+    );
+    return (
+        <div ref={scrollRef} className="@container/plan h-full min-h-0 overflow-y-auto text-sm">
+            <header
+                ref={headRef}
+                className="sticky top-0 z-10 flex flex-col gap-2 border-b border-border/70 bg-background px-4 pt-3 pb-2.5"
+            >
+                <div className="flex min-w-0 items-center gap-2">
+                    <Badge>Plan</Badge>
+                    <h3 className="min-w-0 truncate font-medium">{plan.title}</h3>
+                    <span className="ms-auto shrink-0 text-xs text-muted-foreground">{STATUS[plan.status]}</span>
+                </div>
+                <div className="-mt-1 flex min-w-0 items-center gap-2 text-xs text-muted-foreground">
+                    <button
+                        type="button"
+                        className="min-w-0 truncate font-mono hover:text-foreground hover:underline"
+                        onClick={() => openFileTab(plan.path)}
+                    >
+                        {plan.path}
+                    </button>
+                    {plan.phase && plan.status === 'implementing' && (
+                        <span className="shrink-0">· building phase {plan.phase}</span>
+                    )}
+                </div>
+                <PlanProgressBar segments={segments} onSelect={(id) => scrollTo(`phase-${id}`)} />
+                <PlanSummaryChips
+                    summary={summary}
+                    reusePercent={hasReuse ? r.placements.reusePercent : null}
+                    onParity={() => scrollTo('parity')}
+                    onReuse={() => scrollTo('reuse')}
+                />
+            </header>
+            <div className="grid gap-x-6 px-4 pt-3 pb-6 @min-[56rem]/plan:grid-cols-[minmax(0,1fr)_minmax(0,22rem)]">
+                <main className="flex min-w-0 flex-col">
+                    {plan.changedSinceApproval && (
+                        <div className="mb-2 flex items-center gap-1.5 text-xs font-medium text-warning-foreground">
+                            <TriangleAlertIcon className="size-3.5" /> Changed since approval: approve it again from the
+                            card
+                        </div>
+                    )}
+                    {plan.stopped && plan.status === 'implementing' && (
+                        <div className="mb-2 text-xs text-warning-foreground">{plan.stopped}</div>
+                    )}
+                    <div className="flex flex-wrap items-center gap-2">
+                        <Button size="xs" variant="outline" onClick={() => openFileTab(plan.path)}>
+                            <MessageSquareTextIcon /> Review
+                        </Button>
+                        <Button size="xs" variant="ghost" onClick={() => openFileTab(plan.path)}>
+                            <PencilIcon /> Edit
+                        </Button>
+                        {plan.phases.length > 1 && plan.status !== 'completed' && plan.status !== 'superseded' && (
+                            <Tip label="Stop at every phase boundary instead of going on by itself">
+                                <label className="ms-auto flex cursor-pointer items-center gap-1.5 text-xs text-muted-foreground select-none">
+                                    <input
+                                        type="checkbox"
+                                        className="accent-[var(--primary)]"
+                                        checked={!!plan.pauseAfterPhase}
+                                        onChange={(e) =>
+                                            pause.mutate({
+                                                projectId,
+                                                chatId: plan.chatId,
+                                                planId: plan.id,
+                                                pause: e.target.checked,
+                                            })
+                                        }
+                                    />
+                                    Pause after each phase
+                                </label>
+                            </Tip>
+                        )}
+                    </div>
+                    {plan.phases.length > 0 && <PhasesSection projectId={projectId} plan={plan} segments={segments} />}
+                    {plan.problems.length > 0 && plan.status !== 'superseded' && (
+                        <ProblemsSection plan={plan} errors={errors.length} />
+                    )}
+                    {/* Narrow: the checklist and the reuse report follow the phases. */}
+                    <div className="@min-[56rem]/plan:hidden">{side}</div>
+                    {others.length > 0 && <OtherPlans plans={others} />}
+                </main>
+                {/* Wide: they stay beside the phases, pinned under the head. */}
+                <aside
+                    aria-label="Parity and reuse"
+                    className="hidden self-start overflow-y-auto @min-[56rem]/plan:sticky @min-[56rem]/plan:block"
+                    style={{
+                        top: box.head + 12,
+                        maxHeight: box.height ? Math.max(160, box.height - box.head - 24) : undefined,
+                    }}
+                >
+                    {side}
+                </aside>
+            </div>
+        </div>
+    );
+}
 
-            <ReuseSection projectId={projectId} />
-
-            {plan.problems.length > 0 && plan.status !== 'superseded' && (
-                <section className="mt-4">
-                    <h4 className="mb-1.5 text-xs font-medium text-muted-foreground">
-                        {errors.length ? `Problems (${errors.length} block Approve)` : 'Warnings'}
-                    </h4>
-                    <ul className="flex flex-col gap-0.5 text-xs">
-                        {plan.problems.map((p, i) => (
-                            <li key={i} className="flex min-w-0 items-start gap-1.5 text-muted-foreground">
-                                <span
-                                    className={cn(
-                                        'mt-1 size-1.5 shrink-0 rounded-full',
-                                        p.severity === 'error' ? 'bg-destructive' : 'bg-warning'
-                                    )}
-                                />
-                                <span className="min-w-0">
-                                    {p.line ? (
-                                        <button
-                                            type="button"
-                                            className="me-1 font-mono text-foreground/80 hover:underline"
-                                            onClick={() => openFileTab(plan.path, p.line)}
-                                        >
-                                            L{p.line}
-                                        </button>
-                                    ) : null}
-                                    {p.message}
+/**
+ * The phases and their items (each phase is a scroll target of the bar). The card's tone follows the phase's state.
+ * @param props.projectId the project
+ * @param props.plan the plan
+ * @param props.segments the phases' states (planSegments)
+ */
+function PhasesSection({ projectId, plan, segments }: { projectId: string; plan: PlanRow; segments: PhaseSegment[] }) {
+    return (
+        <section className="mt-4">
+            <h4 className="mb-1.5 text-xs font-medium text-muted-foreground">Phases</h4>
+            <ol className="flex flex-col gap-3">
+                {plan.phases.map((ph, idx) => {
+                    const seg = segments[idx]!;
+                    const n = seg.done;
+                    return (
+                        <li
+                            key={`${ph.id}-${ph.title}`}
+                            data-plan-anchor={`phase-${ph.id}`}
+                            tabIndex={-1}
+                            className={cn(
+                                'scroll-mt-2 rounded-lg border px-3 py-2 outline-none focus-visible:ring-2 focus-visible:ring-ring',
+                                seg.current
+                                    ? 'border-primary/40 bg-primary/4'
+                                    : seg.state === 'failing'
+                                      ? 'border-destructive/40 bg-destructive/4'
+                                      : seg.state === 'blocked'
+                                        ? 'border-warning/40 bg-warning/4'
+                                        : 'border-border/70'
+                            )}
+                        >
+                            <div className="flex min-w-0 items-center gap-2">
+                                <PhaseMark done={seg.state === 'done'} current={seg.current} />
+                                <span className="min-w-0 truncate font-medium">
+                                    Phase {ph.id}
+                                    {ph.title ? `: ${ph.title}` : ''}
                                 </span>
-                            </li>
-                        ))}
-                    </ul>
-                </section>
-            )}
+                                {(seg.state === 'failing' || seg.state === 'blocked') && (
+                                    <span
+                                        className={cn(
+                                            'shrink-0 rounded-sm px-1 text-2xs',
+                                            seg.state === 'failing'
+                                                ? 'bg-destructive/12 text-destructive-foreground'
+                                                : 'bg-warning/16 text-warning-foreground'
+                                        )}
+                                    >
+                                        {PHASE_STATE_LABEL[seg.state]}
+                                    </span>
+                                )}
+                                <span className="ms-auto shrink-0 text-xs text-muted-foreground tabular-nums">
+                                    {n}/{ph.items.length}
+                                </span>
+                            </div>
+                            {ph.items.length > 0 && (
+                                <ul className="mt-1.5 flex flex-col gap-0.5 ps-6">
+                                    {ph.items.map((it) => (
+                                        <li key={it.id} className="flex min-w-0 items-baseline gap-2 text-[13px]">
+                                            <span
+                                                aria-hidden
+                                                className={cn(
+                                                    'w-3 shrink-0 text-center font-mono text-xs',
+                                                    it.done ? 'text-success-foreground' : 'text-icon-muted'
+                                                )}
+                                            >
+                                                {it.done ? '✓' : '○'}
+                                            </span>
+                                            <span className="shrink-0 font-mono text-xs text-muted-foreground">
+                                                {it.id}
+                                            </span>
+                                            <span
+                                                className={cn(
+                                                    'min-w-0',
+                                                    it.done ? 'text-muted-foreground' : 'text-secondary-label'
+                                                )}
+                                            >
+                                                {it.text.replace(/\s*\(owner:[^)]*\)\s*$/i, '')}
+                                            </span>
+                                            {it.owner && (
+                                                <OwnerBadge
+                                                    projectId={projectId}
+                                                    chatId={plan.chatId}
+                                                    owner={it.owner}
+                                                    itemId={it.id}
+                                                />
+                                            )}
+                                        </li>
+                                    ))}
+                                </ul>
+                            )}
+                        </li>
+                    );
+                })}
+            </ol>
+        </section>
+    );
+}
 
-            {others.length > 0 && (
-                <section className="mt-5 border-t pt-3">
-                    <h4 className="mb-1.5 text-xs font-medium text-muted-foreground">Other plans</h4>
-                    <ul className="flex flex-col gap-1">
-                        {others.map((p) => (
-                            <li key={p.id} className="flex min-w-0 items-center gap-2 text-xs">
+/**
+ * The plan checks' problems (errors block Approve), each with its line.
+ * @param props.plan the plan
+ * @param props.errors how many are errors
+ */
+function ProblemsSection({ plan, errors }: { plan: PlanRow; errors: number }) {
+    return (
+        <section className="mt-4">
+            <h4 className="mb-1.5 text-xs font-medium text-muted-foreground">
+                {errors ? `Problems (${errors} block Approve)` : 'Warnings'}
+            </h4>
+            <ul className="flex flex-col gap-0.5 text-xs">
+                {plan.problems.map((p, i) => (
+                    <li key={i} className="flex min-w-0 items-start gap-1.5 text-muted-foreground">
+                        <span
+                            className={cn(
+                                'mt-1 size-1.5 shrink-0 rounded-full',
+                                p.severity === 'error' ? 'bg-destructive' : 'bg-warning'
+                            )}
+                        />
+                        <span className="min-w-0">
+                            {p.line ? (
                                 <button
                                     type="button"
-                                    className="min-w-0 truncate text-secondary-label hover:text-foreground hover:underline"
-                                    onClick={() => openFileTab(p.path)}
+                                    className="me-1 font-mono text-foreground/80 hover:underline"
+                                    onClick={() => openFileTab(plan.path, p.line)}
                                 >
-                                    {p.title}
+                                    L{p.line}
                                 </button>
-                                <span className="ms-auto shrink-0 text-muted-foreground">{STATUS[p.status]}</span>
-                            </li>
-                        ))}
-                    </ul>
-                </section>
-            )}
-        </div>
+                            ) : null}
+                            {p.message}
+                        </span>
+                    </li>
+                ))}
+            </ul>
+        </section>
+    );
+}
+
+/**
+ * The chat's other plans (older and superseded), each opening its file.
+ * @param props.plans the plans
+ */
+function OtherPlans({ plans }: { plans: PlanRow[] }) {
+    return (
+        <section className="mt-5 border-t pt-3">
+            <h4 className="mb-1.5 text-xs font-medium text-muted-foreground">Other plans</h4>
+            <ul className="flex flex-col gap-1">
+                {plans.map((p) => (
+                    <li key={p.id} className="flex min-w-0 items-center gap-2 text-xs">
+                        <button
+                            type="button"
+                            className="min-w-0 truncate text-secondary-label hover:text-foreground hover:underline"
+                            onClick={() => openFileTab(p.path)}
+                        >
+                            {p.title}
+                        </button>
+                        <span className="ms-auto shrink-0 text-muted-foreground">{STATUS[p.status]}</span>
+                    </li>
+                ))}
+            </ul>
+        </section>
     );
 }
 
@@ -317,7 +421,7 @@ function evidenceThumb(projectId: string, evidence?: string): string {
 function ParitySection({ projectId, plan }: { projectId: string; plan: PlanRow }) {
     const passed = plan.parity.filter((p) => p.status === 'pass' || p.status === 'n/a').length;
     return (
-        <section className="mt-4">
+        <section className="mt-4 scroll-mt-2 outline-none" data-plan-anchor="parity" tabIndex={-1}>
             <h4 className="mb-1.5 flex items-center gap-2 text-xs font-medium text-muted-foreground">
                 Parity checklist
                 <span className="font-normal tabular-nums">
@@ -426,13 +530,9 @@ function ParitySection({ projectId, plan }: { projectId: string; plan: PlanRow }
  * The reuse report (§3.7): placements on new and changed pages split into existing components and components made
  * here, new components and lines, host-kit imports and hand-rolled equivalents (each opens its file at the line).
  */
-function ReuseSection({ projectId }: { projectId: string }) {
-    const trpc = useTRPC();
-    const q = useQuery(trpc.compare.reuse.queryOptions({ projectId }));
-    const r: any = q.data;
-    if (!r || (!r.pages.length && !r.components.created.length && !r.lines.written)) return null;
+function ReuseSection({ data: r }: { data: any }) {
     return (
-        <section className="mt-4">
+        <section className="mt-4 scroll-mt-2 outline-none" data-plan-anchor="reuse" tabIndex={-1}>
             <h4 className="mb-1.5 flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
                 <RecycleIcon className="size-3.5" /> Reuse
                 <span className="font-normal tabular-nums">
@@ -516,7 +616,7 @@ function OwnerBadge({
             (a) =>
                 a.title.toLowerCase() === o ||
                 a.title.toLowerCase().includes(o) ||
-                new RegExp(`\b${itemId.replace(/\./g, '\.')}\b`).test(a.prompt)
+                new RegExp(`\\b${itemId.replace(/\./g, '\\.')}\\b`).test(a.prompt)
         );
     const badge = (
         <span className="ms-auto inline-flex shrink-0 items-center gap-1 rounded-sm bg-foreground/6 px-1 text-2xs text-muted-foreground">
