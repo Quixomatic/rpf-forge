@@ -3,6 +3,14 @@
 All notable changes to @quixomatic/rpf-forge. The public rpf packages are released in lockstep:
 every release round gives all of them the same version.
 
+## 1.0.5 (unreleased)
+
+- The agent browser launch retries when Chrome exits at once (its profile still locked by the browser before it)
+  until the 20 s deadline, and reads DevToolsActivePort safely while Chrome writes it.
+- Tests: "agent browser running, headless" asks `agent.info` until the browser runs (30 s) instead of once (it failed
+  with `{"running":false}` in Publish run 47411536278); `test/server.ts` (the saved turn, the dev server state) and
+  `test/sync.ts` (the check after a pull) poll for their state instead of fixed 30–50 ms waits.
+
 ## 1.0.4 (2026-12-04)
 
 - The Diff tab's "vs instance" scope treats `tsconfig.json` as local only, like rpf-core (every pull now writes it for

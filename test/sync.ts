@@ -210,8 +210,12 @@ try {
     );
     const diff = await trpc('edits.diff', { projectId, editId: pr.files.find((f: any) => f.path === CARD).editId });
     ok('ledger: the pull edit has before and after', diff.old.includes('v1') && diff.new.includes('v2'), diff);
-    await new Promise((r) => setTimeout(r, 50));
+    // The check after a pull runs in the background: ask until it has answered (5 s).
     st = await trpc('sync.state', { projectId });
+    for (const end = Date.now() + 5000; !(st.check?.result?.behind === 1 && behindCalls === 3) && Date.now() < end; ) {
+        await new Promise((r) => setTimeout(r, 25));
+        st = await trpc('sync.state', { projectId });
+    }
     ok('pull: the check runs again (now behind 1)', st.check?.result?.behind === 1 && behindCalls === 3, {
         st,
         behindCalls,

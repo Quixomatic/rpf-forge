@@ -311,7 +311,6 @@ export class BrowserManager {
         const dir = this.profileDir(projectId);
         mkdirSync(dir, { recursive: true });
         const portFile = join(dir, 'DevToolsActivePort');
-        rmSync(portFile, { force: true });
         const args = [
             '--remote-debugging-port=0',
             `--user-data-dir=${dir}`,
@@ -322,15 +321,27 @@ export class BrowserManager {
             'about:blank',
         ];
         if (headless) args.unshift('--headless=new', '--hide-scrollbars');
-        const proc = spawn(exe, args, { stdio: 'ignore' });
-        this.procs.add(proc);
-        proc.once('exit', () => this.procs.delete(proc));
+        // A Chrome that exits at once usually found the profile still locked by the previous one (closing, or killed
+        // a moment ago): it hands over and quits. Wait and launch again until the deadline instead of failing.
         const end = Date.now() + 20_000;
         let port = '';
+        let proc!: ChildProcess;
         while (!port && Date.now() < end) {
-            await new Promise((r) => setTimeout(r, 100));
-            if (existsSync(portFile)) port = readFileSync(portFile, 'utf8').split(/\r?\n/)[0]!.trim();
-            if (proc.exitCode !== null) break;
+            rmSync(portFile, { force: true });
+            const p = spawn(exe, args, { stdio: 'ignore' });
+            proc = p;
+            this.procs.add(p);
+            p.once('exit', () => this.procs.delete(p));
+            while (!port && Date.now() < end) {
+                await new Promise((r) => setTimeout(r, 100));
+                try {
+                    if (existsSync(portFile)) port = readFileSync(portFile, 'utf8').split(/\r?\n/)[0]!.trim();
+                } catch {
+                    // Windows: Chrome still holds the file it is writing (EBUSY); read it on the next round.
+                }
+                if (p.exitCode !== null) break;
+            }
+            if (!port && p.exitCode !== null) await new Promise((r) => setTimeout(r, 500));
         }
         if (!port) {
             killTree(proc.pid);

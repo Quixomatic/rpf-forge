@@ -139,8 +139,13 @@ try {
     );
     ok('switch_app still never offered', !wide.includes('switch_app'));
 
-    // The agent browser started with the MCP child (FORGE_DEV_ATTACH): live frames over SSE.
-    const info = await trpc('agent.info', { projectId: pid });
+    // The agent browser started with the MCP child (FORGE_DEV_ATTACH): live frames over SSE. It starts in the
+    // background, so ask until it runs (a slow CI runner needs seconds) instead of once.
+    let info: any = await trpc('agent.info', { projectId: pid });
+    for (const end = Date.now() + 30000; !info.running && Date.now() < end; ) {
+        await new Promise((r) => setTimeout(r, 250));
+        info = await trpc('agent.info', { projectId: pid });
+    }
     ok('agent browser running, headless', info.running === true && info.headless === true, JSON.stringify(info));
     if (info.running) {
         const port = readFileSync(join(PROJ, '.forge', 'dev', 'agent-browser', 'DevToolsActivePort'), 'utf8').split(

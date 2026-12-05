@@ -141,8 +141,12 @@ try {
         'finish metadata carries usage',
         chunks.some((x) => x.type === 'finish' && x.messageMetadata?.usage)
     );
-    await new Promise((r) => setTimeout(r, 50));
-    const saved = await trpc('chats.get', { projectId: pid, chatId: c.id });
+    // The turn is saved after the stream ends: ask until it is there (5 s) instead of waiting a fixed time.
+    let saved = await trpc('chats.get', { projectId: pid, chatId: c.id });
+    for (const end = Date.now() + 5000; saved.messages.length < 2 && Date.now() < end; ) {
+        await new Promise((r) => setTimeout(r, 25));
+        saved = await trpc('chats.get', { projectId: pid, chatId: c.id });
+    }
     const tools = saved.messages[1].parts.filter((p: any) => p.type.startsWith('tool-')).map((p: any) => p.type);
     ok('persisted turn', saved.messages.length === 2 && tools.join() === 'tool-list_dir,tool-read_file', tools.join());
     ok('title from first message', saved.title === 'What is in this project?');
@@ -503,8 +507,11 @@ try {
             };
         };
         await trpc('dev.restart', { projectId: pid }, true);
-        await new Promise((r) => setTimeout(r, 30));
-        const run = await trpc('dev.status', { projectId: pid });
+        let run = await trpc('dev.status', { projectId: pid });
+        for (const end = Date.now() + 5000; run.state !== 'running' && Date.now() < end; ) {
+            await new Promise((r) => setTimeout(r, 25));
+            run = await trpc('dev.status', { projectId: pid });
+        }
         ok(
             'dev: started in process',
             run.state === 'running' && run.enterUrl.endsWith('k=x') && run.log.includes('compiling')
