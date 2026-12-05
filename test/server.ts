@@ -383,6 +383,35 @@ try {
         );
         const ro = await trpc('files.read', { projectId: pid, path: 'README.md' });
         ok('file tab: reads text with a hash', ro.hash.length === 64 && !ro.binary);
+        // Ctrl/Cmd+click on an import: the workspace component, its .forge/deps copy, the kit's declare module line, a
+        // relative file; nothing for an import the workspace has no file for.
+        const put = (rel: string, text: string) => {
+            mkdirSync(join(PROJ, rel, '..'), { recursive: true });
+            writeFileSync(join(PROJ, rel), text);
+        };
+        put('components/@acme/card/main.tsx', 'export const card = 1;\n');
+        put('components/@acme/card/row.tsx', 'export const row = 1;\n');
+        put('.forge/deps/@app/field/main.tsx', 'export const field = 1;\n');
+        put('.forge/types/host-kit.d.ts', "// kit\n\ndeclare module 'components:button' {\n}\n");
+        const at = (specifier: string) =>
+            trpc('files.resolveImport', { projectId: pid, from: 'components/@acme/card/main.tsx', specifier });
+        const [own, dep, kit, rel, none] = await Promise.all([
+            at('components:acme/card'),
+            at('utilities:app/field'),
+            at('components:button'),
+            at('./row'),
+            at('components:app/missing'),
+        ]);
+        ok(
+            'resolveImport: workspace, .forge/deps, the kit line, relative, none',
+            own?.path === 'components/@acme/card/main.tsx' &&
+                dep?.path === '.forge/deps/@app/field/main.tsx' &&
+                kit?.path === '.forge/types/host-kit.d.ts' &&
+                kit.line === 3 &&
+                rel?.path === 'components/@acme/card/row.tsx' &&
+                none === null,
+            { own, dep, kit, rel, none }
+        );
         // Rewind: a fresh edit chat, rewound to before its first message.
         writeFileSync(mainFile, 'export const a = 1;\n');
         const cr = await trpc('chats.create', { projectId: pid }, true);

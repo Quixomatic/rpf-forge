@@ -6,6 +6,7 @@ import { ofChat, sha, type EditRecord } from './ledger.ts';
 import { lineStat } from './agent/file-tools.ts';
 import { gitInfo } from './project-info.ts';
 import { resolveInRoot } from './agent/sandbox.ts';
+import { LOCAL_ONLY } from '@quixomatic/rpf-core/workspace/layout.ts';
 
 /**
  * The Diff tab's scopes (design §6): what changed in a chat's latest turn, in the chat's session (since its first edit,
@@ -16,12 +17,8 @@ import { resolveInRoot } from './agent/sandbox.ts';
 
 export type DiffScope = 'turn' | 'session' | 'head' | 'instance';
 
-/**
- * Files the workspace engine keeps local (never pushed), so they never differ from the instance base: a copy of the
- * root files of rpf-core's LOCAL_ONLY (workspace/layout.ts), kept here so the server bundle doesn't pull in that
- * module's Prettier. tsconfig.json is the editor types' root config (rpf types).
- */
-const LOCAL_ONLY = new Set(['README.md', 'forge.workspace.json', '.gitignore', '.prettierrc.json', 'tsconfig.json']);
+// LOCAL_ONLY (rpf-core workspace/layout.ts): files the workspace engine keeps local (never pushed), so they never
+// differ from the instance base (README.md, forge.workspace.json, the dotfiles, stage.json, tsconfig.json).
 
 /** Every file under a folder (relative, forward slashes), skipping .git, .forge, node_modules and .claude. */
 function listTree(dir: string): string[] {

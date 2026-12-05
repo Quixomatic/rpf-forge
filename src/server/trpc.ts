@@ -39,6 +39,7 @@ import { listEvidence, readEvidence } from '@quixomatic/rpf-core/compare/evidenc
 import { checkPlanItem } from '@quixomatic/rpf-core/plans-parity.ts';
 import { ParityError } from '@quixomatic/rpf-core/plans.ts';
 import { importPortal } from '@quixomatic/rpf-core/workspace/layout.ts';
+import { declareModuleLine, importTargets } from '@quixomatic/rpf-core/workspace/import-targets.ts';
 import { readAttachment, saveAttachment } from './attachments.ts';
 import { listAnnotations, saveAnnotation } from '@quixomatic/rpf-core/annotations/store.ts';
 import { describeReferenceImage, visionHelper } from './describe.ts';
@@ -1781,6 +1782,29 @@ export const router = t.router({
                 tooLarge: false,
             };
         }),
+        /**
+         * Where an import in a project file points (Ctrl/Cmd+click in the file view): the first existing target of
+         * rpf-core's import rules (a relative file, the workspace component, its .forge/deps copy, or the host's
+         * `declare module` in .forge/types), with the line to reveal. null when the workspace has no file for it.
+         */
+        resolveImport: proc
+            .input(z.object({ projectId: z.string(), from: z.string().max(500), specifier: z.string().max(300) }))
+            .query(({ ctx, input }) => {
+                const p = projectOr404(ctx, input.projectId);
+                const t = importTargets(input.from, input.specifier);
+                for (const c of t.candidates) {
+                    let r: { abs: string; rel: string };
+                    try {
+                        r = resolveInRoot(p.path, c);
+                    } catch {
+                        continue;
+                    }
+                    if (!existsSync(r.abs) || !statSync(r.abs).isFile()) continue;
+                    const line = t.declares ? declareModuleLine(readFileSync(r.abs, 'utf8'), t.declares) || null : null;
+                    return { path: r.rel, line };
+                }
+                return null;
+            }),
         /** Saves a human edit from a file tab; refused if the file changed since it was opened (baseHash). */
         write: proc
             .input(

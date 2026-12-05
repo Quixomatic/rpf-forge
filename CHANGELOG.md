@@ -11,6 +11,17 @@ every release round gives all of them the same version.
   with `{"running":false}` in Publish run 47411536278); `test/server.ts` (the saved turn, the dev server state) and
   `test/sync.ts` (the check after a pull) poll for their state instead of fixed 30–50 ms waits.
 
+- Ctrl/Cmd+click on an import in the file view opens its target in a file tab: the workspace file (relative paths,
+  `components:` / `utilities:<ns>/<key>` records), the read-only `.forge/deps` copy of a record outside the project,
+  or the `declare module` line of the host kit or `@portal/runtime` in `.forge/types` (rpf-core
+  `workspace/import-targets.ts`, resolved by the new `files.resolveImport` query). Holding the modifier underlines the
+  specifier under the pointer; the click never reaches the editor. An import with no file says so (refresh
+  `.forge/deps` with `rpf types`). Test: `test/server.ts`.
+- Opening a file at a line scrolls to the line's own row when it is rendered, and otherwise estimates from the rows
+  rendered so far and tries again: with wrapped lines the old fixed-height estimate stopped hundreds of lines short
+  (a declaration on line 1387 of `host-kit.d.ts` opened near line 7).
+- `diffs.ts` uses rpf-core's `LOCAL_ONLY` instead of its own copy (now also `stage.json`).
+
 ## 1.0.4 (2026-12-04)
 
 - The Diff tab's "vs instance" scope treats `tsconfig.json` as local only, like rpf-core (every pull now writes it for

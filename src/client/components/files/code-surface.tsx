@@ -26,6 +26,7 @@ import {
     useReviewComments,
 } from '@/lib/review-comments';
 import { CommentAnnotation } from './comment-annotation';
+import { specifierAt } from '@quixomatic/rpf-core/workspace/import-targets.ts';
 
 /**
  * The code view of the File tab, `@pierre/diffs`' file view and editor, as the reference app uses them: highlighted
@@ -36,6 +37,9 @@ import { CommentAnnotation } from './comment-annotation';
  * line numbers, opens a comment draft under the last line. A sent comment goes to the composer as a chip and stays
  * annotated here while it waits there; edits that move its lines move it (and update the chip). Loaded lazily with the
  * File tab, so the editor code downloads only when a file opens.
+ *
+ * Ctrl/Cmd+click on an import specifier (`components:*`, `utilities:*`, `@portal/runtime`, a relative path) opens
+ * its target (onOpenImport); the line underlines while the modifier is held over it.
  */
 
 interface CommentEntry {
@@ -56,6 +60,9 @@ const createEditor: EditorFactory<CommentGroup, undefined> = (type, options, key
 /** The attribute marking a revealed line (a file opened at a line). */
 const REVEAL_ATTR = 'data-file-line-reveal';
 
+/** The attribute marking the import specifier under the pointer while Ctrl/Cmd is held. */
+const LINK_ATTR = 'data-import-link';
+
 /**
  * Styles inside the code view's shadow root: the code surface color (a touch off the panel in light, the panel in
  * dark), and the revealed line tinted through `--diffs-line-bg` (the editor paints selections above that layer, so
@@ -73,6 +80,10 @@ const SURFACE_CSS = `
   [data-file] { transition: none; }
   [${REVEAL_ATTR}][data-line] {
     --diffs-line-bg: color-mix(in lab, var(--diffs-computed-diff-line-bg) 78%, var(--diffs-bg-selection-override, var(--diffs-selection-base))) !important;
+  }
+  [${LINK_ATTR}] {
+    text-decoration: underline !important;
+    cursor: pointer !important;
   }
   [${REVEAL_ATTR}][data-column-number] {
     background-color: color-mix(in lab, var(--diffs-computed-diff-line-bg) 68%, var(--diffs-bg-selection-number-override, var(--diffs-selection-base))) !important;
@@ -134,6 +145,50 @@ function editsBetween(from: string, to: string): TextEdit[] {
     }));
 }
 
+/**
+ * The import specifier under a pointer event in the code view, read from the rendered line: the line row
+ * (`data-line`) in the event's composed path, and the column under the pointer. The column comes from the caret
+ * position at the point (exact, also between the line boxes of a wrapped line); browsers without
+ * caretPositionFromPoint use the hit token (the text before it in the row, plus one).
+ * @param e the pointer event
+ * @returns the specifier and the token element under it, or null when the pointer isn't on one
+ */
+function importAt(e: MouseEvent): { specifier: string; token: HTMLElement } | null {
+    const path = e.composedPath();
+    const row = path.find((n): n is HTMLElement => n instanceof HTMLElement && n.hasAttribute('data-line'));
+    if (!row) return null;
+    const shadow = row.getRootNode();
+    const caret = (
+        document as Document & {
+            caretPositionFromPoint?: (
+                x: number,
+                y: number,
+                o?: { shadowRoots?: ShadowRoot[] }
+            ) => { offsetNode: Node; offset: number } | null;
+        }
+    ).caretPositionFromPoint?.(e.clientX, e.clientY, {
+        shadowRoots: shadow instanceof ShadowRoot ? [shadow] : [],
+    });
+    const hit = caret && row.contains(caret.offsetNode) ? caret.offsetNode : path[0];
+    if (!(hit instanceof Node) || !row.contains(hit)) return null;
+    let column = 0;
+    const walker = document.createTreeWalker(row, NodeFilter.SHOW_TEXT);
+    for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+        if (n === hit) {
+            column += caret && caret.offsetNode === hit ? caret.offset : 1;
+            break;
+        }
+        if (hit.contains(n)) {
+            column += 1;
+            break;
+        }
+        column += (n.textContent || '').length;
+    }
+    const specifier = specifierAt(row.textContent || '', column);
+    const el = hit instanceof HTMLElement ? hit : hit.parentElement;
+    return specifier && el ? { specifier, token: el } : null;
+}
+
 /** The text of lines start..end (1-based, inclusive). */
 const linesOf = (text: string, start: number, end: number) =>
     text
@@ -153,6 +208,7 @@ const linesOf = (text: string, start: number, end: number) =>
  * @param wrap wrap long lines instead of scrolling
  * @param revealLine a line to scroll to and mark
  * @param revealId changes when the same line is asked for again
+ * @param onOpenImport Ctrl/Cmd+click on an import specifier (the file view opens its target)
  */
 export default function CodeSurface({
     projectId,
@@ -164,6 +220,7 @@ export default function CodeSurface({
     wrap,
     revealLine,
     revealId,
+    onOpenImport,
 }: {
     projectId: string;
     path: string;
@@ -174,6 +231,7 @@ export default function CodeSurface({
     wrap: boolean;
     revealLine: number | null;
     revealId: number;
+    onOpenImport?: (specifier: string) => void;
 }) {
     const waiting = useReviewComments(projectId);
     const waitingIds = React.useMemo(() => new Set(waiting.map((c) => c.id)), [waiting]);
@@ -347,8 +405,66 @@ export default function CodeSurface({
         };
     }, [drafting]);
 
+    // Ctrl/Cmd+click on an import opens its target. The listeners sit on the view's light-DOM root in the capture
+    // phase, so the editor inside the shadow root never sees the click (no caret move, no extra cursor). While the
+    // modifier is held, the specifier under the pointer is underlined.
+    const openImportRef = React.useRef(onOpenImport);
+    openImportRef.current = onOpenImport;
+    React.useEffect(() => {
+        const root = rootRef.current;
+        if (!root) return;
+        let marked: HTMLElement | null = null;
+        const unmark = () => {
+            marked?.removeAttribute(LINK_ATTR);
+            marked = null;
+        };
+        const hit = (e: MouseEvent) => (openImportRef.current && (e.ctrlKey || e.metaKey) ? importAt(e) : null);
+        const onMove = (e: MouseEvent) => {
+            const h = hit(e);
+            if (h?.token === marked) return;
+            unmark();
+            if (h) {
+                marked = h.token;
+                marked.setAttribute(LINK_ATTR, '');
+            }
+        };
+        const onDown = (e: MouseEvent) => {
+            if (e.button !== 0 || !hit(e)) return;
+            e.preventDefault();
+            e.stopImmediatePropagation();
+        };
+        const onClick = (e: MouseEvent) => {
+            if (e.button !== 0) return;
+            const h = hit(e);
+            if (!h) return;
+            e.preventDefault();
+            e.stopImmediatePropagation();
+            unmark();
+            openImportRef.current?.(h.specifier);
+        };
+        const onKeyUp = (e: KeyboardEvent) => {
+            if (e.key === 'Control' || e.key === 'Meta') unmark();
+        };
+        root.addEventListener('mousemove', onMove, true);
+        root.addEventListener('pointerdown', onDown, true);
+        root.addEventListener('mousedown', onDown, true);
+        root.addEventListener('click', onClick, true);
+        root.addEventListener('mouseleave', unmark);
+        window.addEventListener('keyup', onKeyUp);
+        return () => {
+            unmark();
+            root.removeEventListener('mousemove', onMove, true);
+            root.removeEventListener('pointerdown', onDown, true);
+            root.removeEventListener('mousedown', onDown, true);
+            root.removeEventListener('click', onClick, true);
+            root.removeEventListener('mouseleave', unmark);
+            window.removeEventListener('keyup', onKeyUp);
+        };
+    }, []);
+
     // Revealing a line: scroll it to the middle once its row renders, and mark it.
     const revealed = React.useRef<number>(-1);
+    const revealTries = React.useRef<{ id: number; n: number }>({ id: -1, n: 0 });
     const onPostRender = (
         node: HTMLElement,
         instance: FileInstance<CommentGroup, undefined>,
@@ -365,12 +481,31 @@ export default function CodeSurface({
         if (revealed.current === revealId) return;
         const scroller = node.closest<HTMLElement>('.file-preview-virtualizer');
         if (!scroller) return;
-        revealed.current = revealId;
-        // Rows are uniform; one rendered row gives the height, so a line far off screen can be reached directly.
+        // The line's own row when it is rendered: exact, also with wrapped lines above it, and the reveal is done.
+        // Otherwise scroll to an estimate (the height per line of the rows rendered so far); the rows rendered there
+        // call this again, which finds the row (at most 8 tries per reveal).
+        const target = root.querySelector<HTMLElement>(`[data-line="${line}"]`);
+        const tries = revealTries.current.id === revealId ? revealTries.current.n + 1 : 1;
+        revealTries.current = { id: revealId, n: tries };
+        if (target || tries >= 8) revealed.current = revealId;
         const row = root.querySelector<HTMLElement>('[data-line]');
         const height = row?.getBoundingClientRect().height || 20;
         requestAnimationFrame(() => {
-            scroller.scrollTop = Math.max(0, (line - 1) * height - scroller.clientHeight / 2 + height / 2);
+            if (target) {
+                const top = target.getBoundingClientRect().top - scroller.getBoundingClientRect().top;
+                scroller.scrollTop = Math.max(0, scroller.scrollTop + top - scroller.clientHeight / 2 + height / 2);
+            } else {
+                // The height per line so far, from the furthest rendered row (wrapped lines make it more than one
+                // row's height), extrapolated to the line.
+                const rows = root.querySelectorAll<HTMLElement>('[data-line]');
+                const last = rows[rows.length - 1];
+                const n = Number(last?.getAttribute('data-line')) || 1;
+                const lastTop = last
+                    ? scroller.scrollTop + last.getBoundingClientRect().top - scroller.getBoundingClientRect().top
+                    : 0;
+                const perLine = n > 1 ? Math.max(height, lastTop / (n - 1)) : height;
+                scroller.scrollTop = Math.max(0, (line - 1) * perLine - scroller.clientHeight / 2 + height / 2);
+            }
         });
         // Sync the line selection the view shows (it doesn't notify back).
         requestAnimationFrame(() => instance.setSelectedLines(selected, { notify: false }));

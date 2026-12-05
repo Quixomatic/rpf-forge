@@ -103,6 +103,26 @@ export function FilePanel({ projectId, path }: { projectId: string; path: string
     const notice = useFileSaveNotice(projectId, path || '');
     const reveal = ui.fileReveal && ui.fileReveal.path === path ? ui.fileReveal : null;
 
+    /**
+     * Ctrl/Cmd+click on an import in the code view: its target (rpf-core's import rules, resolved by the server) opens
+     * in a file tab, at the `declare module` line for the host kit and runtime.
+     * @param specifier the import specifier
+     */
+    const openImport = (specifier: string) => {
+        if (!path) return;
+        qc.fetchQuery(trpc.files.resolveImport.queryOptions({ projectId, from: path, specifier }))
+            .then((t) => {
+                if (t) openFileTab(t.path, t.line);
+                else
+                    toast.info(`No file for ${specifier} in this project`, {
+                        description: specifier.includes(':')
+                            ? 'Records outside the project come from .forge/deps: refresh them with rpf types (or a pull).'
+                            : undefined,
+                    });
+            })
+            .catch((e) => toast.error(`Could not open ${specifier}`, { description: (e as Error).message }));
+    };
+
     // The cache as it is now, not the observer's copy: a confirmed write updates the cache and clears the pending text
     // in one step, and the observer would hand the older read to the editor for a render in between.
     const d = (path && !image ? (qc.getQueryData(fileKey) as typeof file.data) : undefined) ?? file.data;
@@ -315,6 +335,7 @@ export function FilePanel({ projectId, path }: { projectId: string; path: string
                             wrap={wrap}
                             revealLine={reveal?.line ?? null}
                             revealId={reveal?.id ?? 0}
+                            onOpenImport={openImport}
                         />
                     ) : null}
                 </div>
