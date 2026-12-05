@@ -3,7 +3,7 @@
 All notable changes to @quixomatic/rpf-forge. The public rpf packages are released in lockstep:
 every release round gives all of them the same version.
 
-## 1.0.5 (unreleased)
+## 1.0.5 (2026-12-05)
 
 - The agent browser launch retries when Chrome exits at once (its profile still locked by the browser before it)
   until the 20 s deadline, and reads DevToolsActivePort safely while Chrome writes it.
