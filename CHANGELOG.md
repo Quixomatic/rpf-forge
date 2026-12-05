@@ -16,7 +16,7 @@ every release round gives all of them the same version.
   take their state's tone and a Failing or Blocked tag. The state rules are in `client/lib/plan-progress.ts`.
   Test: `test/plan-progress.ts`.
 - A phase item's owner badge finds its sub-agent by the item id again: the id pattern was built in a template
-  literal, where `` became a backspace, so only a title match ever worked.
+  literal, where `\b` became a backspace, so only a title match ever worked.
 
 ## 1.0.6 (2026-12-05)
 
