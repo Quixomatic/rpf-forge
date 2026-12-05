@@ -3,7 +3,7 @@
 All notable changes to @quixomatic/rpf-forge. The public rpf packages are released in lockstep:
 every release round gives all of them the same version.
 
-## 1.0.7 (unreleased)
+## 1.0.7 (2026-12-05)
 
 - The Build plan tab reads at a glance. A sticky head holds the plan, a stepped bar with one segment per phase
   (sized by its items, filled by the ticked ones, colored done / in progress / failing / blocked / not started,
