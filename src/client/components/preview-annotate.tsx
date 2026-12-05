@@ -11,6 +11,7 @@ import {
     type PendingAnnotation,
 } from '@/lib/preview-annotations';
 import { annotationLabel, normalizeAnnotation } from '@quixomatic/rpf-core/annotations/annotation.ts';
+import { ANNOTATE_MESSAGE, acceptAnnotateMessage, annotateNonce } from '@quixomatic/rpf-core/annotations/channel.ts';
 import { Tip } from './ui/primitives';
 
 /**
@@ -18,11 +19,13 @@ import { Tip } from './ui/primitives';
  * tab's "Point at it" button starts the dev page's annotation mode (dev-host runtime/annotate.ts) by message; the
  * page sends back what the user picked and wrote. The annotation goes into the composer at once as a chip while the
  * server saves it and crops its screenshot; Send (Ctrl/Cmd+Enter in the page's editor) sends the composer's message
- * once the screenshot is in. The iframe is another origin, so messages are the only way in or out, and only the
- * frame's own window at the dev server's origin is listened to.
+ * once the screenshot is in. The iframe is another origin, so messages are the only way in or out.
+ *
+ * Each "Point at it" is a session with its own nonce (rpf-core annotations/channel.ts): a message counts only while
+ * the session is on, from the frame's own window, at the dev server's origin, with that nonce; the session ends with
+ * the first submit, cancel or "mode off". In a component workspace the frame is the component stage, which relays
+ * the session to its own iframe of the dev host (rpf-dev-host stage/relay.ts); nothing here differs.
  */
-
-const MESSAGE = 'rpf-annotate';
 
 /**
  * Annotation mode for the Preview's frame.
@@ -43,23 +46,35 @@ export function usePreviewAnnotate(
     const [active, setActive] = React.useState(false);
     const addRef = React.useRef(add.mutateAsync);
     addRef.current = add.mutateAsync;
+    // The running session's nonce (null: no session, nothing from the page is taken).
+    const session = React.useRef<string | null>(null);
 
     React.useEffect(() => {
         if (!origin) return;
+        /** Ends the session: later messages of it are ignored. */
+        const end = () => {
+            session.current = null;
+            setActive(false);
+        };
         const onMessage = (e: MessageEvent) => {
-            if (e.origin !== origin || !frame.current || e.source !== frame.current.contentWindow) return;
-            const d = e.data;
-            if (!d || typeof d !== 'object' || d.type !== MESSAGE) return;
-            if (d.op === 'state') setActive(!!d.active);
-            else if (d.op === 'cancel') setActive(false);
-            else if (d.op === 'submit') {
-                setActive(false);
+            const m = acceptAnnotateMessage(e, {
+                origin,
+                source: frame.current?.contentWindow || null,
+                nonce: session.current,
+            });
+            if (!m) return;
+            if (m.op === 'state') {
+                if (m.active) setActive(true);
+                else end();
+            } else if (m.op === 'cancel') end();
+            else if (m.op === 'submit') {
+                end();
                 // The page is untrusted: the annotation is checked and clamped before it goes anywhere.
-                const annotation = normalizeAnnotation(d.annotation);
+                const annotation = normalizeAnnotation(m.annotation);
                 if (!annotation) return;
                 const pending: PendingAnnotation = { annotation, status: 'capturing' };
                 putAnnotation(projectId, pending);
-                const sendNow = d.submission === 'send';
+                const sendNow = m.submission === 'send';
                 addRef
                     .current({ projectId, annotation: annotation as unknown as Record<string, unknown> })
                     .then((r) => {
@@ -88,15 +103,26 @@ export function usePreviewAnnotate(
         return () => window.removeEventListener('message', onMessage);
     }, [origin, projectId, frame]);
 
-    // A reloaded or replaced frame starts without the mode.
-    React.useEffect(() => setActive(false), [origin, generation]);
+    // A reloaded or replaced frame starts without the mode (and its session is over).
+    React.useEffect(() => {
+        session.current = null;
+        setActive(false);
+    }, [origin, generation]);
 
     const toggle = React.useCallback(() => {
         const win = frame.current?.contentWindow;
         if (!win || !origin) return;
-        win.postMessage({ type: MESSAGE, op: active ? 'cancel' : 'start', send: canSendAnnotations() }, origin);
-        if (!active) frame.current?.focus();
-        setActive(!active);
+        if (active && session.current) {
+            win.postMessage({ type: ANNOTATE_MESSAGE, op: 'cancel', nonce: session.current }, origin);
+            session.current = null;
+            setActive(false);
+            return;
+        }
+        const nonce = annotateNonce();
+        session.current = nonce;
+        win.postMessage({ type: ANNOTATE_MESSAGE, op: 'start', nonce, send: canSendAnnotations() }, origin);
+        frame.current?.focus();
+        setActive(true);
     }, [active, frame, origin]);
 
     return { active, toggle };

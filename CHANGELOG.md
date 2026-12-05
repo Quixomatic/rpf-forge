@@ -3,6 +3,16 @@
 All notable changes to @quixomatic/rpf-forge. The public rpf packages are released in lockstep:
 every release round gives all of them the same version.
 
+## 1.0.6 (unreleased)
+
+- Preview annotation is safe against forged messages (security audit 2026-12-04, T1): each "Point at it" starts
+  a session with its own nonce, and Forge takes a page message only while that session is on, from the preview
+  frame's window, at the dev server's origin, with the nonce (rpf-core `annotations/channel.ts`). The session ends
+  with the first submit, cancel or "mode off", so a script on the dev origin can no longer post a `submit` that
+  sends a chat turn as you.
+- In a component workspace "Point at it" now works: the component stage relays the session to its component
+  frame (rpf-dev-host 1.0.6).
+
 ## 1.0.5 (2026-12-05)
 
 - The agent browser launch retries when Chrome exits at once (its profile still locked by the browser before it)
