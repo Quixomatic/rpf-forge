@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { startDrag } from '@/lib/drag';
 
 /**
  * The file tree column to the right of an open file (the reference app's explorer pane): 256px by default, resizable
@@ -43,19 +44,11 @@ export function ExplorerPane({ resizable, children }: { resizable: boolean; chil
         localStorage.setItem(KEY, String(next));
     };
     const onDown = (e: React.PointerEvent) => {
-        e.preventDefault();
+        if (e.button !== 0) return;
         const startX = e.clientX;
         const start = Math.min(width, max);
         // Dragging left widens the pane (it hangs off the right edge).
-        const move = (ev: PointerEvent) => set(start + (startX - ev.clientX));
-        const up = () => {
-            window.removeEventListener('pointermove', move);
-            window.removeEventListener('pointerup', up);
-            document.body.style.cursor = '';
-        };
-        document.body.style.cursor = 'col-resize';
-        window.addEventListener('pointermove', move);
-        window.addEventListener('pointerup', up);
+        startDrag(e, 'col-resize', { onMove: (ev) => set(start + (startX - ev.clientX)) });
     };
     const shown = Math.min(width, max);
     return (

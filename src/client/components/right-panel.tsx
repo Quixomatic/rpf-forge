@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { startDrag } from '@/lib/drag';
 import { Dialog as SheetDialog } from '@base-ui/react/dialog';
 import { useQueries } from '@tanstack/react-query';
 import { closestCenter, DndContext, PointerSensor, useSensor, useSensors, type DragEndEvent } from '@dnd-kit/core';
@@ -861,19 +862,13 @@ function RightPanelSheet({ children }: { children: React.ReactNode }) {
 /** Drag the panel's left edge to resize (min 360, max 70% of the window). */
 function PanelResize() {
     const onDown = (e: React.PointerEvent) => {
-        e.preventDefault();
-        const move = (ev: PointerEvent) => {
-            const w = window.innerWidth - ev.clientX;
-            setUi({ panelWidth: Math.min(window.innerWidth * 0.7, Math.max(360, w)) });
-        };
-        const up = () => {
-            window.removeEventListener('pointermove', move);
-            window.removeEventListener('pointerup', up);
-            document.body.style.cursor = '';
-        };
-        document.body.style.cursor = 'col-resize';
-        window.addEventListener('pointermove', move);
-        window.addEventListener('pointerup', up);
+        if (e.button !== 0) return;
+        startDrag(e, 'col-resize', {
+            onMove: (ev) => {
+                const w = window.innerWidth - ev.clientX;
+                setUi({ panelWidth: Math.min(window.innerWidth * 0.7, Math.max(360, w)) });
+            },
+        });
     };
     return (
         <div

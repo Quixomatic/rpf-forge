@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { startDrag } from '@/lib/drag';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { EyeIcon, PlusIcon, SquareTerminalIcon, XIcon } from 'lucide-react';
 import { useTRPC } from '@/lib/trpc';
@@ -128,19 +129,13 @@ export function TerminalDrawer({ projectId }: { projectId: string }) {
     const ui = useUi();
     if (!ui.drawerOpen) return null;
     const onDown = (e: React.PointerEvent) => {
-        e.preventDefault();
-        const move = (ev: PointerEvent) => {
-            const h = window.innerHeight - ev.clientY;
-            setUi({ drawerHeight: Math.min(window.innerHeight * 0.75, Math.max(180, h)) });
-        };
-        const up = () => {
-            window.removeEventListener('pointermove', move);
-            window.removeEventListener('pointerup', up);
-            document.body.style.cursor = '';
-        };
-        document.body.style.cursor = 'row-resize';
-        window.addEventListener('pointermove', move);
-        window.addEventListener('pointerup', up);
+        if (e.button !== 0) return;
+        startDrag(e, 'row-resize', {
+            onMove: (ev) => {
+                const h = window.innerHeight - ev.clientY;
+                setUi({ drawerHeight: Math.min(window.innerHeight * 0.75, Math.max(180, h)) });
+            },
+        });
     };
     return (
         <div className="relative shrink-0 border-t border-border/80 bg-background" style={{ height: ui.drawerHeight }}>

@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { startDrag } from '@/lib/drag';
 import { Link, useNavigate, useParams } from '@tanstack/react-router';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
@@ -341,20 +342,14 @@ function SidebarSkeleton({ label }: { label: string }) {
 function ResizeRail() {
     const MIN = 208;
     const onDown = (e: React.PointerEvent) => {
-        e.preventDefault();
-        const move = (ev: PointerEvent) => {
-            const max = Math.max(MIN, window.innerWidth - 640);
-            if (ev.clientX < MIN * 0.75) setUi({ sidebarOpen: false });
-            else setUi({ sidebarOpen: true, sidebarWidth: Math.min(max, Math.max(MIN, ev.clientX)) });
-        };
-        const up = () => {
-            window.removeEventListener('pointermove', move);
-            window.removeEventListener('pointerup', up);
-            document.body.style.cursor = '';
-        };
-        document.body.style.cursor = 'col-resize';
-        window.addEventListener('pointermove', move);
-        window.addEventListener('pointerup', up);
+        if (e.button !== 0) return;
+        startDrag(e, 'col-resize', {
+            onMove: (ev) => {
+                const max = Math.max(MIN, window.innerWidth - 640);
+                if (ev.clientX < MIN * 0.75) setUi({ sidebarOpen: false });
+                else setUi({ sidebarOpen: true, sidebarWidth: Math.min(max, Math.max(MIN, ev.clientX)) });
+            },
+        });
     };
     return (
         <div

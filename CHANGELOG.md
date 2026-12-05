@@ -17,6 +17,12 @@ every release round gives all of them the same version.
   Test: `test/plan-progress.ts`.
 - A phase item's owner badge finds its sub-agent by the item id again: the id pattern was built in a template
   literal, where `\b` became a backspace, so only a title match ever worked.
+- Resize drags no longer get stuck over the Preview. Dragging the right panel's divider, the sidebar's edge, the
+  terminal drawer's top or the file explorer's edge across an iframe (the Preview, Compare, the component stage)
+  used to lose the pointerup inside the iframe, so the drag went on until the next click. Every resizer now uses
+  one drag (`client/lib/drag.ts`, after T3 Code's `browser/useBrowserViewportResize.ts`): the handle captures the
+  pointer, only that pointer moves it, and it ends on pointerup, pointercancel, a lost capture, a lost window or
+  Escape. While it runs, iframes take no pointer events and the resize cursor shows everywhere. Test: `test/drag.ts`.
 
 ## 1.0.6 (2026-12-05)
 

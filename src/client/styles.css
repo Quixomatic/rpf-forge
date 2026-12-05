@@ -693,3 +693,22 @@
 .electron body > :not(#root) {
     -webkit-app-region: no-drag;
 }
+
+/* A resize drag in progress (lib/drag.ts sets the attribute on <html>): iframes (the Preview, Compare, the stage)
+   stop taking the pointer, so the drag keeps its events over them; the drag's cursor shows everywhere and no text
+   gets selected on the way. */
+html[data-forge-dragging] iframe {
+    pointer-events: none !important;
+}
+html[data-forge-dragging],
+html[data-forge-dragging] * {
+    user-select: none !important;
+}
+html[data-forge-dragging='col-resize'],
+html[data-forge-dragging='col-resize'] * {
+    cursor: col-resize !important;
+}
+html[data-forge-dragging='row-resize'],
+html[data-forge-dragging='row-resize'] * {
+    cursor: row-resize !important;
+}
