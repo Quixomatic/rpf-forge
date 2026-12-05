@@ -3,7 +3,7 @@
 All notable changes to @quixomatic/rpf-forge. The public rpf packages are released in lockstep:
 every release round gives all of them the same version.
 
-## 1.0.6 (unreleased)
+## 1.0.6 (2026-12-05)
 
 - Preview annotation is safe against forged messages (security audit 2026-12-04, T1): each "Point at it" starts
   a session with its own nonce, and Forge takes a page message only while that session is on, from the preview
