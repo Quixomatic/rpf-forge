@@ -24,6 +24,7 @@ import { Button } from '@/components/ui/button';
 import { Input, Switch } from '@/components/ui/form';
 import { Badge, Kbd, MenuContent, MenuItem, MenuRoot, MenuTrigger, Tip } from '@/components/ui/primitives';
 import { Spinner } from '@/components/ui/activity';
+import { LoadError } from '@/components/ui/loading';
 import { SettingsRow, SettingsSection } from './settings-providers';
 import {
     DesktopUpdateConfirmDialog,
@@ -127,7 +128,14 @@ function ProjectList({ onPick }: { onPick: (id: string) => void }) {
     return (
         <>
             <SettingsSection title="Projects">
-                {list.length === 0 && !projects.isLoading && (
+                {projects.error && !projects.data && (
+                    <LoadError
+                        title="Couldn't load the projects"
+                        error={projects.error}
+                        onRetry={() => void projects.refetch()}
+                    />
+                )}
+                {list.length === 0 && !projects.isLoading && !projects.error && (
                     <p className="px-4 py-8 text-center text-sm text-muted-foreground">
                         No projects yet. Create or open one from the sidebar.
                     </p>
@@ -224,9 +232,12 @@ function ProjectPanel({ id, onBack }: { id: string; onBack: () => void }) {
     if (!p)
         return (
             <SettingsSection title="Projects" action={<BackButton onClick={onBack} />}>
-                <p className="px-4 py-8 text-center text-sm text-muted-foreground">
-                    {projects.isLoading ? 'Loading…' : 'This project is no longer in Forge.'}
-                </p>
+                {/* The project list is in the server's memory (instant): nothing while it arrives. */}
+                {!projects.isLoading && (
+                    <p className="px-4 py-8 text-center text-sm text-muted-foreground">
+                        This project is no longer in Forge.
+                    </p>
+                )}
             </SettingsSection>
         );
     const facts = info.data?.facts;

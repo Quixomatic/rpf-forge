@@ -46,6 +46,36 @@ import {
 } from '@/lib/follow-ups';
 import { QueuedMessages } from './queued-messages';
 import { AgentMiniPlayer } from '#src/client/components/agent-tab';
+import { Bone, boneWidth, LoadError, Loading } from '#src/client/components/ui/loading';
+
+/**
+ * The chat timeline while a session opens: a user bubble at the right and the agent's lines at the left, twice,
+ * in the timeline's column width, with the composer's card at the bottom.
+ */
+function TimelineSkeleton() {
+    return (
+        <Loading label="Opening the chat…" className="flex min-h-0 flex-1 flex-col">
+            <div className="mx-auto flex w-full max-w-(--chat-max) flex-1 flex-col gap-8 px-6 pt-16">
+                {[0, 1].map((t) => (
+                    <div key={t} className="flex flex-col gap-4">
+                        <div className="ml-auto flex w-2/5 flex-col gap-2 rounded-2xl bg-foreground/4 p-3">
+                            <Bone style={{ width: boneWidth(t + 2, 1.1) }} />
+                            <Bone style={{ width: boneWidth(t + 5, 0.7) }} />
+                        </div>
+                        <div className="flex flex-col gap-2.5">
+                            {[0, 1, 2, 3].map((i) => (
+                                <Bone key={i} style={{ width: boneWidth(t * 4 + i, 1.15) }} />
+                            ))}
+                        </div>
+                    </div>
+                ))}
+            </div>
+            <div className="mx-auto mb-4 h-24 w-full max-w-(--chat-max) px-6">
+                <Bone className="h-full w-full rounded-2xl" />
+            </div>
+        </Loading>
+    );
+}
 
 /**
  * A chat: header with the workspace bar, the timeline, and the composer. Messages come from disk (tRPC) and runs
@@ -94,8 +124,13 @@ export function ChatView({ projectId, chatId }: { projectId: string; chatId: str
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [projectId, chatId]);
     React.useEffect(() => visit(), [visit]);
-    if (chat.isLoading) return <div className="flex-1" />;
-    if (chat.error) return <div className="p-6 text-sm text-muted-foreground">{chat.error.message}</div>;
+    if (chat.isLoading) return <TimelineSkeleton />;
+    if (chat.error)
+        return (
+            <div className="flex-1">
+                <LoadError title="Couldn't open this chat" error={chat.error} onRetry={() => void chat.refetch()} />
+            </div>
+        );
     return (
         <ChatInner
             key={chatId}

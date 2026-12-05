@@ -23,6 +23,7 @@ import { Button } from './ui/button';
 import { Checkbox, Field, Input, RADIO, Select, Textarea } from './ui/form';
 import { Badge, DialogRoot } from './ui/primitives';
 import { Spinner } from './ui/activity';
+import { LoadError, SkeletonRows } from './ui/loading';
 import { Dialog as D } from '@base-ui/react/dialog';
 
 /**
@@ -412,6 +413,7 @@ function Wizard({ preset, guard }: { preset?: Start; guard: React.MutableRefObje
         data?: { uniqueId: string; name: string; kind: string }[];
         isLoading: boolean;
         error: { message: string } | null;
+        refetch: () => Promise<unknown>;
     };
 
     // The slug follows the name until the user edits it; the folder follows the slug until edited.
@@ -686,6 +688,7 @@ function Wizard({ preset, guard }: { preset?: Start; guard: React.MutableRefObje
                                 rows={componentsQ.data || []}
                                 loading={componentsQ.isLoading}
                                 error={componentsQ.error?.message}
+                                onRetry={() => void componentsQ.refetch()}
                             />
                         ) : at === 'look' ? (
                             <LookStep d={d} set={set} profile={d.profile} />
@@ -1154,7 +1157,10 @@ function PortalStep({
                 />
             </div>
             <div className="max-h-72 overflow-y-auto rounded-xl border border-border/60 bg-card/40 shadow-xs/5">
-                {loading && <p className="px-4 py-3 text-sm text-muted-foreground">Reading portals…</p>}
+                {loading && (
+                    // The portal rows: a radio, a name and a slug.
+                    <SkeletonRows count={5} detail rowClassName="h-9 px-4" label="Reading portals…" />
+                )}
                 {pickable.map((p) => (
                     <label
                         key={p.slug}
@@ -1442,6 +1448,7 @@ function ComponentsStep({
     rows,
     loading,
     error,
+    onRetry,
 }: {
     d: Draft;
     set: (p: Partial<Draft>) => void;
@@ -1449,6 +1456,8 @@ function ComponentsStep({
     rows: { uniqueId: string; name: string; kind: string }[];
     loading: boolean;
     error?: string;
+    /** Reads the components again after a failure. */
+    onRetry?: () => void;
 }) {
     if (!available)
         return (
@@ -1467,9 +1476,11 @@ function ComponentsStep({
             <div className="grid gap-1.5">
                 <span className="text-xs font-medium">Existing components</span>
                 {loading ? (
-                    <span className="text-xs text-muted-foreground">Reading the application's components…</span>
+                    <div className="rounded-lg border bg-card/40 p-2">
+                        <SkeletonRows count={4} rowClassName="h-6 px-0" label="Reading the application's components…" />
+                    </div>
                 ) : error ? (
-                    <span className="text-xs text-destructive-foreground">{error}</span>
+                    <LoadError compact title={error} error={error} onRetry={onRetry} className="px-0" />
                 ) : !rows.length ? (
                     <span className="text-xs text-muted-foreground">This application has no components yet.</span>
                 ) : (

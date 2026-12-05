@@ -17,6 +17,7 @@ import { ago, cn } from '@/lib/utils';
 import { Spinner } from './ui/activity';
 import { Button } from './ui/button';
 import { DialogContent, DialogRoot, Tip } from './ui/primitives';
+import { SkeletonRows } from './ui/loading';
 
 /**
  * Behind the instance (.plans/forge-repull.md): the check's schedule, the workspace bar's "Behind the instance · Pull
@@ -144,6 +145,21 @@ function InstancePill({ projectId }: { projectId: string }) {
             </Tip>
         );
     }
+    // The first check of the session (the project just opened): a quiet spinner, shown only past 150 ms. Later
+    // periodic checks keep the last answer on screen instead.
+    if (st?.checking && !st.check)
+        return (
+            <Tip label="Checking the instance and git for upstream changes…">
+                <span
+                    className="loading-wait inline-flex h-6 items-center px-1.5"
+                    data-testid="behind-checking"
+                    role="status"
+                    aria-label="Checking for upstream changes"
+                >
+                    <Spinner size="xs" muted />
+                </span>
+            </Tip>
+        );
     if (err && err.code !== 'not_workspace')
         return (
             <Tip label={`Couldn't check the instance: ${err.message}`}>
@@ -416,13 +432,19 @@ export function PullDialog({ projectId }: { projectId: string }) {
                         </div>
                     )}
                     {plan.isPending && (
-                        <div className="flex items-center gap-2 py-6 text-muted-foreground">
-                            <Spinner size="sm" /> Reading the portal on the instance…
+                        <div className="flex flex-col gap-2 py-2">
+                            <div className="flex items-center gap-2 text-muted-foreground">
+                                <Spinner size="sm" /> Reading the portal on the instance…
+                            </div>
+                            <SkeletonRows count={4} detail rowClassName="h-7 px-0" label="Checking what changed…" />
                         </div>
                     )}
                     {plan.error && (
-                        <div className="rounded-lg border border-destructive/30 bg-destructive/6 px-3 py-2 text-destructive-foreground">
-                            {plan.error.message}
+                        <div className="flex items-start gap-2 rounded-lg border border-destructive/30 bg-destructive/6 px-3 py-2 text-destructive-foreground">
+                            <span className="min-w-0 flex-1">{plan.error.message}</span>
+                            <Button size="xs" variant="outline" onClick={() => plan.mutate({ projectId })}>
+                                Retry
+                            </Button>
                         </div>
                     )}
                     {p?.upToDate && !plan.isPending && !done && (

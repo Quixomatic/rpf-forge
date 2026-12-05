@@ -12,6 +12,8 @@ import {
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { Empty } from './empty';
+import { CenteredLoader } from './ui/loading';
+import { DEV_READY_MESSAGE, devPhaseLabel, devPhaseProgress, type DevPhase } from '@quixomatic/rpf-core/dev/phase.ts';
 import { Button } from './ui/button';
 import { Tip } from './ui/primitives';
 import { AnnotateButton, usePreviewAnnotate } from './preview-annotate';
@@ -23,6 +25,24 @@ export interface DevInfo {
     error?: string;
     code?: string;
     log: string[];
+    /** While starting: what the boot is doing (rpf-core dev/phase.ts). */
+    phase?: DevPhase;
+}
+
+/**
+ * The last useful log line of a booting dev server (the loader's detail), without rpf's `[rpf dev]` prefix.
+ * @param log the dev server's log lines
+ * @returns the line, or ''
+ */
+export function lastLogLine(log: string[] | undefined): string {
+    const lines = log || [];
+    for (let i = lines.length - 1; i >= 0; i--) {
+        const l = String(lines[i])
+            .replace(/^\[rpf dev\]\s*/, '')
+            .trim();
+        if (l) return l;
+    }
+    return '';
 }
 
 /**
@@ -77,6 +97,26 @@ export function Preview({ projectId, dev, onRestart }: { projectId: string; dev?
     const frameRef = React.useRef<HTMLIFrameElement>(null);
     const origin = live ? originOf(dev!.enterUrl!) : '';
     const annotate = usePreviewAnnotate(projectId, frameRef, origin, nonce);
+    // The frame's page is loading (a new src or a reload): the loader covers it until the page's load event.
+    const [loadingPage, setLoadingPage] = React.useState(true);
+    React.useEffect(() => setLoadingPage(true), [src, nonce]);
+    // The loader goes at whichever comes first: the page's ready message (the dev host or the stage has drawn) or
+    // the frame's load event. No timer ever holds it over content (and, past the 150 ms reveal delay, a fast local
+    // load shows nothing at all).
+    React.useEffect(() => {
+        if (!origin) return;
+        const onReady = (e: MessageEvent) => {
+            if (
+                e.origin === origin &&
+                e.source === frameRef.current?.contentWindow &&
+                e.data &&
+                e.data.type === DEV_READY_MESSAGE
+            )
+                setLoadingPage(false);
+        };
+        window.addEventListener('message', onReady);
+        return () => window.removeEventListener('message', onReady);
+    }, [origin]);
     // The agent works in its own browser; when that is another page of this portal, offer to follow it (as the
     // reference app reveals an agent's browser rather than moving the user's). Dismissed per agent page.
     const agent = useQuery(trpc.agent.info.queryOptions({ projectId }));
@@ -163,21 +203,29 @@ export function Preview({ projectId, dev, onRestart }: { projectId: string; dev?
                     </div>
                 )}
                 {live ? (
-                    <iframe
-                        key={nonce}
-                        ref={frameRef}
-                        src={src}
-                        title="Preview"
-                        className="mx-auto h-full border-0 bg-white"
-                        style={{ width: width ? `${width}px` : '100%' }}
-                    />
-                ) : dev?.state === 'starting' ? (
-                    <div className="flex h-full flex-col">
-                        <div className="skeleton m-4 h-10 rounded-lg bg-foreground/6" />
-                        <div className="skeleton mx-4 h-40 rounded-lg bg-foreground/6" />
-                        <pre className="mt-auto max-h-40 overflow-hidden px-4 pb-3 font-mono text-2xs leading-relaxed whitespace-pre-wrap text-secondary-label">
-                            {dev.log.slice(-8).join('\n') || 'Starting the dev server…'}
-                        </pre>
+                    <>
+                        <iframe
+                            key={nonce}
+                            ref={frameRef}
+                            src={src}
+                            title="Preview"
+                            className="mx-auto h-full border-0 bg-white"
+                            style={{ width: width ? `${width}px` : '100%' }}
+                            onLoad={() => setLoadingPage(false)}
+                        />
+                        {loadingPage && (
+                            <div className="absolute inset-0 bg-muted" data-forge-preview-loading="">
+                                <CenteredLoader title="Loading the page…" detail={route || 'portal home'} />
+                            </div>
+                        )}
+                    </>
+                ) : !dev || dev.state === 'starting' || dev.state === 'idle' ? (
+                    <div className="h-full" data-forge-preview-loading="">
+                        <CenteredLoader
+                            title={devPhaseLabel(dev?.phase)}
+                            progress={devPhaseProgress(dev?.phase)}
+                            detail={lastLogLine(dev?.log)}
+                        />
                     </div>
                 ) : dev?.state === 'failed' ? (
                     <Empty
@@ -209,7 +257,15 @@ export function Preview({ projectId, dev, onRestart }: { projectId: string; dev?
                         {dev.error}
                     </Empty>
                 ) : (
-                    <Empty icon={MonitorIcon} title="No preview yet">
+                    <Empty
+                        icon={MonitorIcon}
+                        title="The dev server is stopped"
+                        actions={
+                            <Button size="sm" variant="outline" onClick={onRestart}>
+                                <RotateCwIcon /> Start it
+                            </Button>
+                        }
+                    >
                         The project’s portal appears here, live, once its dev server is running.
                     </Empty>
                 )}

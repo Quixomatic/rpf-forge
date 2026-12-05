@@ -51,6 +51,8 @@ export function useLiveEvents(): void {
                         break;
                     case 'dev':
                         qc.invalidateQueries({ queryKey: trpc.dev.status.queryKey({ projectId: e.projectId }) });
+                        // A startup phase only moves the Preview's loader on.
+                        if (e.phase) break;
                         qc.invalidateQueries({ queryKey: trpc.projects.info.queryKey({ id: e.projectId }) });
                         qc.invalidateQueries({ queryKey: trpc.projects.list.queryKey() });
                         break;

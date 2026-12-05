@@ -13,6 +13,25 @@ every release round gives all of them the same version.
 - In a component workspace "Point at it" now works: the component stage relays the session to its component
   frame (rpf-dev-host 1.0.6).
 
+- Loading states, the Studio 1.79.2 pattern rebuilt in Forge's stack (`components/ui/loading.tsx`): skeletons shaped
+  like the content (rows, two-line items, card grids, tables, lines, forms), a centered loader for big areas, and an
+  error state with Retry instead of an endless "Loading…". Every placeholder waits 150 ms before it shows (a CSS
+  animation delay, no timer around content), so fast loads show nothing; reduced motion stops the pulse. Nothing
+  ever holds content back: content renders the moment its data arrives.
+- The Preview while the dev server boots shows the real phase from the server: "Starting the dev server…",
+  "Signing in…", "Loading your user and theme…", "Compiling components (3/12)…" with a progress bar and the last
+  log line, then "Loading the page…" until the page draws (its ready message or its load event, whichever is
+  first). A failed boot shows the error and Restart; an unreadable dev status is a failure with Restart, never an
+  endless loader; a stopped server offers "Start it".
+- Placeholders where a real wait exists: the chat timeline while a chat opens (and "Couldn't open this chat" with
+  Retry), the file tree and the file view, References, Compare, Build plan, Push plan (the workspace status), the
+  diff list, the terminal, Usage, the instance profiles, the new-project wizard's portal and component lists, the
+  push and pull dialogs' plans (with Retry), the home page's workspace facts and the first behind check. The
+  sidebar's lists and the settings pages show the error with Retry when a read fails. Settings data in the
+  server's memory gets no placeholder.
+- The dev server's startup phases reach the browser as `dev` events marked `phase` (at most one per 200 ms), which
+  refresh only the dev status. Tests: `test/loading.ts`.
+
 ## 1.0.5 (2026-12-05)
 
 - The agent browser launch retries when Chrome exits at once (its profile still locked by the browser before it)

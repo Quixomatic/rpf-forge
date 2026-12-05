@@ -43,6 +43,8 @@ export type ForgeEvent =
           state: 'starting' | 'running' | 'stopped' | 'failed';
           url?: string;
           error?: string;
+          /** Only the startup phase moved on (the Preview's loader): nothing else about the project changed. */
+          phase?: boolean;
       };
 
 export interface Stamped {

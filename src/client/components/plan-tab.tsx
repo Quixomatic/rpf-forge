@@ -17,6 +17,7 @@ import { Spinner } from './ui/activity';
 import { Button } from './ui/button';
 import { Badge, Tip } from './ui/primitives';
 import { Empty } from './empty';
+import { Bone, LoadError, SkeletonLines, SkeletonRows } from './ui/loading';
 
 /**
  * The Push plan tab (design §3.4, §6): the workspace engine's status (local changes, instance changes, conflicts),
@@ -171,14 +172,27 @@ export function PlanTab({ projectId }: { projectId: string }) {
                 </Button>
             </div>
             <div className="min-h-0 flex-1 overflow-y-auto px-1 py-3 text-sm">
-                {status.error && (
+                {status.error && !s && (
+                    <LoadError
+                        title="Couldn't read the workspace status"
+                        error={status.error}
+                        onRetry={() => status.mutate({ projectId })}
+                    />
+                )}
+                {status.error && s && (
                     <div className="mx-2 mb-3 rounded-lg border border-destructive/30 bg-destructive/6 px-3 py-2 text-xs text-destructive-foreground">
                         {status.error.message}
                     </div>
                 )}
                 {status.isPending && !s && (
-                    <div className="flex items-center justify-center py-10">
-                        <Spinner size="sm" muted />
+                    // The status row's badges, then the change rows.
+                    <div className="flex flex-col gap-3 px-2">
+                        <div className="flex gap-1.5">
+                            <Bone className="h-5 w-12 rounded-md" strong />
+                            <Bone className="h-5 w-16 rounded-md" />
+                            <Bone className="h-5 w-40 rounded-md" />
+                        </div>
+                        <SkeletonRows count={6} detail label="Reading the workspace status…" className="-mx-2" />
                     </div>
                 )}
                 {s && (
@@ -337,12 +351,8 @@ function ConflictView({ projectId, entry }: { projectId: string; entry: Line }) 
     const entries: any[] = (q.data as any)?.entries || [];
     return (
         <div className="ms-7 me-2 mb-2 rounded-lg border bg-muted/30 p-2 text-xs">
-            {q.isLoading && (
-                <div className="flex items-center gap-2 text-muted-foreground">
-                    <Spinner size="xs" muted /> Reading both sides…
-                </div>
-            )}
-            {q.error && <div className="text-destructive-foreground">{q.error.message}</div>}
+            {q.isLoading && <SkeletonLines count={5} label="Reading both sides…" gap="gap-2" />}
+            {q.error && <LoadError compact title={q.error.message} error={q.error} onRetry={() => void q.refetch()} />}
             {!q.isLoading && !entries.length && !q.error && (
                 <div className="text-muted-foreground">No content difference to show (metadata only).</div>
             )}

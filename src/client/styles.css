@@ -366,6 +366,44 @@
     animation: skeleton 2.4s steps(4) infinite;
 }
 
+/* Loading states (components/ui/loading.tsx) stay invisible for 150 ms (LOADING_DELAY_MS), then fade in, so a fast
+   load never flashes a skeleton; they take their space from the first frame all the same. */
+.loading-wait {
+    opacity: 0;
+    animation: loading-reveal 0.18s ease-out 150ms forwards;
+}
+@keyframes loading-reveal {
+    to {
+        opacity: 1;
+    }
+}
+/* The centered loader's ring. */
+.loading-ring {
+    display: block;
+    width: 18px;
+    height: 18px;
+    border-radius: 50%;
+    border: 2px solid color-mix(in srgb, var(--foreground) 14%, transparent);
+    border-top-color: var(--muted-foreground);
+    animation: loading-spin 0.9s linear infinite;
+}
+@keyframes loading-spin {
+    to {
+        transform: rotate(360deg);
+    }
+}
+@media (prefers-reduced-motion: reduce) {
+    .skeleton {
+        animation: none;
+    }
+    .loading-wait {
+        animation-duration: 1ms;
+    }
+    .loading-ring {
+        animation-duration: 2.5s;
+    }
+}
+
 /* The timeline fades under the header instead of a hard border. */
 .fade-top {
     mask-image: linear-gradient(to bottom, transparent 0, black 1.5rem);

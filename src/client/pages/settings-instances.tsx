@@ -16,6 +16,7 @@ import { Checkbox, Field, Input } from '@/components/ui/form';
 import { Badge, MenuContent, MenuItem, MenuRoot, MenuTrigger } from '@/components/ui/primitives';
 import { Spinner } from '@/components/ui/activity';
 import { SettingsSection } from './settings-providers';
+import { LoadError, SkeletonSettings } from '@/components/ui/loading';
 
 /**
  * Settings › Instances (design §3.3): rpf's profiles, the same `~/.rpforge` store the CLI uses. One card per profile
@@ -112,10 +113,15 @@ export function InstancesSettings() {
     const trpc = useTRPC();
     const list = useQuery({ ...trpc.profiles.list.queryOptions(), retry: false });
     const [editing, setEditing] = React.useState<Profile | 'new' | null>(null);
+    if (list.isLoading) return <SkeletonSettings rows={2} label="Loading instances…" />;
     if (list.error)
         return (
             <SettingsSection title="Instances">
-                <div className="px-4 py-6 text-sm text-muted-foreground">{list.error.message}</div>
+                <LoadError
+                    title="Couldn't read the instance profiles"
+                    error={list.error}
+                    onRetry={() => void list.refetch()}
+                />
             </SettingsSection>
         );
     const d = list.data;

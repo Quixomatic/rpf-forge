@@ -11,6 +11,7 @@ import { Empty } from './empty';
 import { Spinner } from './ui/activity';
 import { Button } from './ui/button';
 import { Tip } from './ui/primitives';
+import { LoadError, SkeletonRows } from './ui/loading';
 
 const DiffView = React.lazy(() => import('./diff-view'));
 
@@ -80,9 +81,9 @@ export function DiffTab({ projectId }: { projectId: string }) {
                 </div>
             </div>
             {files.isLoading ? (
-                <div className="flex flex-1 items-center justify-center">
-                    <Spinner size="sm" muted />
-                </div>
+                <SkeletonRows count={6} detail label="Reading the changes…" className="p-1" />
+            ) : files.error && !files.data ? (
+                <LoadError title="Couldn't read the changes" error={files.error} onRetry={() => void files.refetch()} />
             ) : !list.length ? (
                 <Empty icon={FileDiffIcon} title="No changes">
                     {scope === 'head'

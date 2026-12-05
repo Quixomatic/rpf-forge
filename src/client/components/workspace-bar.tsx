@@ -22,7 +22,20 @@ export function useDevServer(projectId: string) {
         return () => clearInterval(t);
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [projectId]);
-    return { status: status.data, restart: () => restart.mutate({ projectId }) };
+    // A status that can't be read is a failure the Preview says so about (with Restart), never an endless loader.
+    const failed =
+        status.error && !status.data
+            ? {
+                  state: 'failed',
+                  code: 'status_error',
+                  error: `Couldn't read the dev server's status: ${status.error.message}`,
+                  log: [] as string[],
+              }
+            : undefined;
+    return {
+        status: status.data || failed,
+        restart: () => restart.mutate({ projectId }, { onSettled: () => void status.refetch() }),
+    };
 }
 
 /** The dot color for a dev server state (green running, hollow idle, red failed, pulsing while starting). */

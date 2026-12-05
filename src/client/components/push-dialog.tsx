@@ -17,6 +17,7 @@ import { Spinner } from './ui/activity';
 import { Button } from './ui/button';
 import { Checkbox, Input } from './ui/form';
 import { DialogContent, DialogRoot } from './ui/primitives';
+import { SkeletonRows } from './ui/loading';
 
 /**
  * The push approval dialog (design §3.6). It always runs its own dry run on the instance when it opens and shows that
@@ -430,13 +431,20 @@ export function PushDialog({ projectId }: { projectId: string }) {
                         </div>
                     )}
                     {plan.isPending && (
-                        <div className="flex items-center gap-2 py-6 text-muted-foreground">
-                            <Spinner size="sm" /> Running the dry run on the instance…
+                        <div className="flex flex-col gap-2 py-2">
+                            <div className="flex items-center gap-2 text-muted-foreground">
+                                <Spinner size="sm" /> Running the dry run on the instance…
+                            </div>
+                            {/* The plan's rows: an action badge, a record, its fields. */}
+                            <SkeletonRows count={5} detail rowClassName="h-7 px-0" label="Planning the push…" />
                         </div>
                     )}
                     {plan.error && (
-                        <div className="rounded-lg border border-destructive/30 bg-destructive/6 px-3 py-2 text-destructive-foreground">
-                            {plan.error.message}
+                        <div className="flex items-start gap-2 rounded-lg border border-destructive/30 bg-destructive/6 px-3 py-2 text-destructive-foreground">
+                            <span className="min-w-0 flex-1">{plan.error.message}</span>
+                            <Button size="xs" variant="outline" onClick={() => plan.mutate({ projectId, force })}>
+                                Retry
+                            </Button>
                         </div>
                     )}
                     {gitBehind > 0 && !plan.isPending && (

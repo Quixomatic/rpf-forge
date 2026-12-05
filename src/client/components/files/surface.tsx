@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { Menu as M } from '@base-ui/react/menu';
-import { Spinner } from '#src/client/components/ui/activity';
+import { Bone, boneWidth, Loading } from '#src/client/components/ui/loading';
 import { Tip } from '#src/client/components/ui/primitives';
 import { cn } from '@/lib/utils';
 
@@ -55,16 +55,25 @@ export function SurfaceAction({
     );
 }
 
-/** The centered spinner while a file loads. */
+/** The file view while a file loads: a line-number gutter and code lines of varied length (shown after 150 ms). */
 export function SurfaceLoading({ className }: { className?: string }) {
     return (
-        <div
-            role="status"
-            aria-label="Loading file"
-            className={cn('flex min-h-0 flex-1 items-center justify-center text-muted-foreground', className)}
-        >
-            <Spinner size="lg" />
-        </div>
+        <Loading label="Loading the file…" className={cn('flex min-h-0 flex-1 gap-4 overflow-hidden py-3', className)}>
+            <div className="flex w-8 shrink-0 flex-col items-end gap-2.5">
+                {Array.from({ length: 14 }, (_, i) => (
+                    <Bone key={i} className="h-2 w-3" />
+                ))}
+            </div>
+            <div className="flex min-w-0 flex-1 flex-col gap-2.5">
+                {Array.from({ length: 14 }, (_, i) => (
+                    <Bone
+                        key={i}
+                        className="h-2"
+                        style={{ width: boneWidth(i * 7, 0.85), marginLeft: `${[0, 16, 16, 32, 16, 0][i % 6]}px` }}
+                    />
+                ))}
+            </div>
+        </Loading>
     );
 }
 

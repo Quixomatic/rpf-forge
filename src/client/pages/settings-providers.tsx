@@ -32,6 +32,7 @@ import {
 import { ProviderGlyph } from '@/components/chat/composer';
 import { AccentColorPicker } from '@/components/ui/color-picker';
 import { settingTargetId } from '@/lib/settings-search';
+import { LoadError } from '@/components/ui/loading';
 
 /**
  * Settings › Providers and models (design §3.7), the reference app's provider panel: a two-pane group with the
@@ -212,6 +213,10 @@ export function ProvidersSettings() {
         .sort()
         .at(-1);
 
+    // Settings live in the server's memory: the read is instant, so no placeholder (just no "No providers" flash).
+    if (s.isLoading) return null;
+    if (s.error && !s.data)
+        return <LoadError title="Couldn't load the providers" error={s.error} onRetry={() => void s.refetch()} />;
     return (
         <>
             <SettingsSection

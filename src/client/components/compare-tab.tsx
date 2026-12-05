@@ -10,6 +10,7 @@ import { Button } from './ui/button';
 import { Input, Select } from './ui/form';
 import { Badge, Tip } from './ui/primitives';
 import { usePanelPlans } from './build-plan-tab';
+import { LoadError, SkeletonForm, SkeletonGrid, SkeletonLines } from './ui/loading';
 
 /**
  * The Compare tab (.plans/forge-portal-builder.md §9.2): a reference against our live page at the reference's width
@@ -122,7 +123,17 @@ export function CompareTab({ projectId }: { projectId: string }) {
     }, [r?.id]);
     const [opacity, setOpacity] = React.useState(50);
 
-    if (refs.isLoading) return null;
+    if (refs.isLoading)
+        return (
+            <div className="flex h-full flex-col gap-3 p-3">
+                <SkeletonForm fields={2} label="Loading the references…" />
+                <SkeletonGrid count={2} className="grid-cols-2" media="aspect-[4/3] w-full rounded-md" />
+            </div>
+        );
+    if (refs.error && !refs.data)
+        return (
+            <LoadError title="Couldn't load the references" error={refs.error} onRetry={() => void refs.refetch()} />
+        );
     if (!list.length)
         return (
             <Empty icon={GitCompareArrowsIcon} title="Nothing to compare yet">
@@ -237,14 +248,14 @@ export function CompareTab({ projectId }: { projectId: string }) {
                 </div>
             )}
             <div className="min-h-0 flex-1 overflow-y-auto">
-                {!r ? (
-                    <Empty
-                        icon={GitCompareArrowsIcon}
-                        title={results.isLoading || result.isLoading ? 'Loading…' : 'No comparison yet'}
-                    >
-                        {results.isLoading || result.isLoading
-                            ? null
-                            : `Compare ${ref?.title || refId} with ${route ? `/${route}` : 'the home page'} at ${width}px: its source values first (with file and line), then styles and pixels. The dev server must be running.`}
+                {!r && (results.isLoading || result.isLoading) ? (
+                    <div className="flex flex-col gap-3 p-3">
+                        <SkeletonLines count={3} label="Loading the comparison…" />
+                        <SkeletonGrid count={2} className="grid-cols-2" media="aspect-[4/3] w-full rounded-md" />
+                    </div>
+                ) : !r ? (
+                    <Empty icon={GitCompareArrowsIcon} title="No comparison yet">
+                        {`Compare ${ref?.title || refId} with ${route ? `/${route}` : 'the home page'} at ${width}px: its source values first (with file and line), then styles and pixels. The dev server must be running.`}
                     </Empty>
                 ) : (
                     <>

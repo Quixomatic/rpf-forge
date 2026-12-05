@@ -11,6 +11,7 @@ import { useOpenProject } from '@/components/sidebar';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/primitives';
 import { Empty } from '@/components/empty';
+import { Bone, LoadError, Loading } from '@/components/ui/loading';
 
 /**
  * The projects home (design §3.1): every known project with its state, "Open folder" by path, and New (the
@@ -157,7 +158,23 @@ function ProjectTableRow({
                 </span>
             ) : !f ? (
                 <span className={cn(cell, 'col-span-4')}>
-                    {info.isLoading ? '…' : 'not a workspace (no forge.workspace.json)'}
+                    {info.isLoading ? (
+                        <Loading label="Reading the workspace…" className="flex w-full items-center gap-6">
+                            <Bone className="w-24" />
+                            <Bone className="w-16" />
+                            <Bone className="w-20" />
+                        </Loading>
+                    ) : info.error ? (
+                        <LoadError
+                            compact
+                            title="Couldn't read the workspace"
+                            error={info.error}
+                            onRetry={() => void info.refetch()}
+                            className="px-0"
+                        />
+                    ) : (
+                        'not a workspace (no forge.workspace.json)'
+                    )}
                 </span>
             ) : (
                 <>

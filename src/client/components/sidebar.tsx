@@ -27,6 +27,7 @@ import { MenuContent, MenuItem, MenuLabel, MenuRoot, MenuTrigger } from './ui/pr
 import { SettingsLink } from '@/lib/settings-nav';
 import { devDot } from './workspace-bar';
 import { UpdateButton } from './update-button';
+import { LoadError, SkeletonRows } from './ui/loading';
 
 /**
  * The projects-and-chats sidebar (design §3.4): project groups with their chats, a search field, new chat, and the
@@ -138,7 +139,15 @@ export function Sidebar() {
                 ) : (
                     <>
                         <SectionHeader label="Projects" count={projects.data?.length} />
-                        {projects.isLoading && <SidebarSkeleton />}
+                        {projects.isLoading && <SidebarSkeleton label="Loading projects…" />}
+                        {projects.error && !projects.data && (
+                            <LoadError
+                                compact
+                                title="Couldn't load the projects"
+                                error={projects.error}
+                                onRetry={() => void projects.refetch()}
+                            />
+                        )}
                         {projects.data && projects.data.length === 0 && (
                             <div className="py-6 text-center text-xs text-muted-foreground/60">
                                 No projects yet
@@ -317,14 +326,12 @@ function ProjectGroup({
 }
 
 /** Loading placeholder rows. */
-function SidebarSkeleton() {
-    return (
-        <div className="flex flex-col gap-1 px-2.5 py-1">
-            {[70, 55, 62].map((w) => (
-                <div key={w} className="h-4 animate-pulse rounded bg-sidebar-row-active" style={{ width: `${w}%` }} />
-            ))}
-        </div>
-    );
+/**
+ * The sidebar's rows while projects or chats load: folder rows with a label (the real rows' height).
+ * @param props.label what is loading, for assistive tech
+ */
+function SidebarSkeleton({ label }: { label: string }) {
+    return <SkeletonRows count={4} label={label} rowClassName="h-8 px-2.5" className="py-0.5" />;
 }
 
 /**
@@ -407,7 +414,16 @@ function RecentChats({ filter, activeChat }: { filter: string; activeChat?: stri
                 c.title.toLowerCase().includes(filter.toLowerCase()) ||
                 c.projectName.toLowerCase().includes(filter.toLowerCase())
         );
-    if (recent.isLoading) return <SidebarSkeleton />;
+    if (recent.isLoading) return <SidebarSkeleton label="Loading chats…" />;
+    if (recent.error && !recent.data)
+        return (
+            <LoadError
+                compact
+                title="Couldn't load the chats"
+                error={recent.error}
+                onRetry={() => void recent.refetch()}
+            />
+        );
     if (!list.length)
         return (
             <div className="py-6 text-center text-xs text-muted-foreground/60">

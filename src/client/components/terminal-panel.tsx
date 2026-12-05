@@ -7,6 +7,7 @@ import { cn } from '@/lib/utils';
 import { Empty } from './empty';
 import { Spinner } from './ui/activity';
 import { Tip } from './ui/primitives';
+import { CenteredLoader } from './ui/loading';
 
 const TerminalView = React.lazy(() => import('./terminal-view'));
 
@@ -57,7 +58,9 @@ export function TerminalPanel({ projectId, autoCreate }: { projectId: string; au
                     >
                         <TerminalView key={active.id} sessionId={active.id} />
                     </React.Suspense>
-                ) : list.isLoading ? null : (
+                ) : list.isLoading ? (
+                    <CenteredLoader title="Opening the terminal…" />
+                ) : (
                     <Empty icon={SquareTerminalIcon} title="No terminal yet">
                         A shell in the project folder. The agent’s commands show here too, read-only, while they run.
                     </Empty>

@@ -24,6 +24,7 @@ import { Empty } from './empty';
 import { Button } from './ui/button';
 import { Checkbox, Input, Select, Switch, Textarea } from './ui/form';
 import { MenuContent, MenuItem, MenuRoot, MenuTrigger, Tip } from './ui/primitives';
+import { LoadError, SkeletonGrid } from './ui/loading';
 
 /**
  * The References tab (.plans/forge-portal-builder.md §7.6): the workspace's references/ in the Files tab's look
@@ -96,7 +97,20 @@ export function ReferencesTab({ projectId }: { projectId: string }) {
             )}
             {form === 'link' && <LinkForm projectId={projectId} onDone={(id) => (setForm(null), id && setOpen(id))} />}
             <div className="min-h-0 flex-1 overflow-y-auto">
-                {list.isLoading ? null : refs.length === 0 ? (
+                {list.isLoading ? (
+                    <SkeletonGrid
+                        count={6}
+                        label="Loading the references…"
+                        className="grid-cols-[repeat(auto-fill,minmax(9.5rem,1fr))] p-3"
+                        media="aspect-[4/3] w-full rounded-md"
+                    />
+                ) : list.error && !list.data ? (
+                    <LoadError
+                        title="Couldn't load the references"
+                        error={list.error}
+                        onRetry={() => void list.refetch()}
+                    />
+                ) : refs.length === 0 ? (
                     <Empty icon={LibraryBigIcon} title="No references yet">
                         Screenshots, captured pages and source folders to match. They stay in references/ (gitignored,
                         never pushed); the agent reads them with ref_list, ref_view and ref_read.

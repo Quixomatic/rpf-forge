@@ -68,6 +68,8 @@ export interface ForgeCore {
             frameAncestors?: string[];
             /** Writes from a read-only browser (the agent's): true lets one through, false declines, null refuses. */
             onBrowserWrite?: (w: import('./agent/write-gate.ts').BrowserWriteInfo) => Promise<boolean | null>;
+            /** Startup progress (rpf-core dev/phase.ts): the Preview's loader says what the boot waits for. */
+            onPhase?: (p: import('@quixomatic/rpf-core/dev/phase.ts').DevPhase) => void;
         }
     ): Promise<DevServerHandle>;
     /** The machine's Chrome / Edge / Chromium executable for the agent browser (forge-core/dev/agent.ts). */

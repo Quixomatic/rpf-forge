@@ -17,6 +17,7 @@ import { cn } from '@/lib/utils';
 import { Button } from './ui/button';
 import { Badge, Tip } from './ui/primitives';
 import { Empty } from './empty';
+import { LoadError, SkeletonLines, SkeletonRows } from './ui/loading';
 
 /**
  * The Build plan tab (.plans/forge-portal-builder.md §6.4, "Progress across turns"): one place to see where a
@@ -56,6 +57,15 @@ export function BuildPlanTab({ projectId }: { projectId: string }) {
     const pause = useMutation(trpc.plans.setPause.mutationOptions());
     const plans = q.data || [];
     const plan = activePlan(plans);
+    if (q.isLoading)
+        return (
+            <div className="flex flex-col gap-4 px-4 py-3">
+                <SkeletonLines count={2} label="Loading the plan…" />
+                <SkeletonRows count={7} rowClassName="h-6 px-0" />
+            </div>
+        );
+    if (q.error && !q.data)
+        return <LoadError title="Couldn't load the plans" error={q.error} onRetry={() => void q.refetch()} />;
     if (!plan)
         return (
             <Empty icon={ListChecksIcon} title="No plan yet">

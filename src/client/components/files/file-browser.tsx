@@ -17,6 +17,7 @@ import { insertIntoComposer } from '@/lib/review-comments';
 import { serializeFileLink } from '@/lib/composer-triggers';
 import { Tip } from '#src/client/components/ui/primitives';
 import { PointMenu, type PointMenuItem } from './surface';
+import { LoadError, SkeletonRows } from '#src/client/components/ui/loading';
 
 /**
  * The project's file tree (the reference app's file browser): `@pierre/trees` with its complete colored icon set,
@@ -432,28 +433,26 @@ export function FileBrowser({
                     </Tip>
                 )}
             </div>
-            {error && (
-                <button
-                    type="button"
-                    onClick={refresh}
-                    className="cursor-pointer p-4 text-left text-xs leading-relaxed text-destructive-foreground"
-                >
-                    {error} Click to retry.
-                </button>
-            )}
+            {error && <LoadError compact title={`Couldn't list the files: ${error}`} error={error} onRetry={refresh} />}
             {!!query.trim() && search.data?.truncated && !searchPending && (
                 <div className="px-3 py-1 text-xs text-muted-foreground">
                     More matches available. Refine your search.
                 </div>
             )}
-            {(!ready || searchPending) && (
-                <div
-                    role="status"
-                    className={entries.length > 0 && !noMatches ? 'sr-only' : 'px-3 py-1 text-xs text-muted-foreground'}
-                >
-                    Loading files…
-                </div>
-            )}
+            {(!ready || searchPending) &&
+                (entries.length > 0 && !noMatches ? (
+                    <div role="status" className="sr-only">
+                        Loading files…
+                    </div>
+                ) : error ? null : (
+                    // The tree's rows: folders first, a few nested files, as the Explorer lays them out.
+                    <SkeletonRows
+                        count={9}
+                        label="Loading files…"
+                        rowClassName="h-6 px-3"
+                        indent={[12, 12, 28, 28, 28, 12, 12, 12, 12]}
+                    />
+                ))}
             {noMatches ? (
                 ready && !searchPending && !error ? (
                     <div role="status" className="px-3 py-4 text-xs text-muted-foreground">

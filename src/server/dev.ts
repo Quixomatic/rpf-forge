@@ -2,6 +2,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { ForgeContext } from './context.ts';
 import type { DevServerHandle } from './core.ts';
+import type { DevPhase } from '@quixomatic/rpf-core/dev/phase.ts';
 
 /**
  * Each open project's dev server (design §8): the project's `rpf dev`, run in Forge's process through forge-core, so
@@ -23,13 +24,20 @@ export interface DevStatus {
     /** The last log lines (startup progress, rebuilds). */
     log: string[];
     startedAt?: string;
+    /** While starting: what the boot is doing (the Preview's loader shows it). */
+    phase?: DevPhase;
 }
 
 interface Entry extends DevStatus {
     handle?: DevServerHandle;
     lastSeen: number;
     starting?: Promise<void>;
+    /** A pending phase notice (phases arrive per compiled component; the browser hears at most one per PHASE_MS). */
+    phaseTimer?: NodeJS.Timeout;
 }
+
+/** The shortest gap between two phase notices to the browser. */
+const PHASE_MS = 200;
 
 /** Idle time before a project's dev server stops (no heartbeat from an open tab). */
 export const IDLE_MS = 15 * 60_000;
@@ -92,7 +100,7 @@ export class DevManager {
     status(projectId: string): DevStatus {
         const e = this.entries.get(projectId);
         if (!e) return { state: 'idle', log: [] };
-        const { handle: _h, lastSeen: _l, starting: _s, ...pub } = e;
+        const { handle: _h, lastSeen: _l, starting: _s, phaseTimer: _t, ...pub } = e;
         return pub;
     }
 
@@ -116,7 +124,13 @@ export class DevManager {
         if (!project) throw new Error('Unknown project');
         // A project on screen also gets its file watcher (diffs, tree and file tabs refresh on changes).
         this.ctx.watch.ensure(projectId);
-        const e: Entry = { state: 'starting', log: [], lastSeen: Date.now(), startedAt: new Date().toISOString() };
+        const e: Entry = {
+            state: 'starting',
+            log: [],
+            lastSeen: Date.now(),
+            startedAt: new Date().toISOString(),
+            phase: { step: 'start' },
+        };
         this.entries.set(projectId, e);
         const emit = () =>
             this.ctx.bus.emit({ type: 'dev', projectId, state: e.state as any, url: e.url, error: e.error });
@@ -152,11 +166,22 @@ export class DevManager {
             return this.status(projectId);
         }
         emit();
+        /** Keeps the phase and tells the browser, throttled (the status query reads the latest). */
+        const onPhase = (p: DevPhase) => {
+            e.phase = p;
+            if (e.phaseTimer || e.state !== 'starting') return;
+            e.phaseTimer = setTimeout(() => {
+                e.phaseTimer = undefined;
+                if (e.state === 'starting' && this.entries.get(projectId) === e)
+                    this.ctx.bus.emit({ type: 'dev', projectId, state: 'starting', phase: true });
+            }, PHASE_MS);
+        };
         const forgeOrigin = this.ctx.origin();
         e.starting = this.ctx.core
             .startDevServer(project.path, log, {
                 frameAncestors: [forgeOrigin],
                 onBrowserWrite: (w) => this.ctx.writes.decide(projectId, w),
+                onPhase,
             })
             .then((h) => {
                 if (this.entries.get(projectId) !== e) {
@@ -164,7 +189,7 @@ export class DevManager {
                     void h.close();
                     return;
                 }
-                Object.assign(e, { handle: h, state: 'running', url: h.url, enterUrl: h.enterUrl });
+                Object.assign(e, { handle: h, state: 'running', url: h.url, enterUrl: h.enterUrl, phase: undefined });
                 emit();
             })
             .catch((err: any) => {

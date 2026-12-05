@@ -4,7 +4,7 @@ import { InfoIcon } from 'lucide-react';
 import { useTRPC } from '@/lib/trpc';
 import { cn } from '@/lib/utils';
 import { AppModal, AppModalClose } from '@/components/app-modal';
-import { Spinner } from '@/components/ui/activity';
+import { Bone, LoadError, Loading, SkeletonTable } from '@/components/ui/loading';
 import { Tip } from '@/components/ui/primitives';
 import { fmtTokens, fmtUsd } from '@/components/chat/timeline';
 
@@ -284,9 +284,23 @@ export function UsagePage() {
             <div className="fade-top min-h-0 flex-1 overflow-y-auto">
                 <div className="mx-auto flex max-w-6xl flex-col gap-6 px-5 pt-6 pb-12 sm:px-6">
                     {q.isLoading ? (
-                        <div className="flex justify-center py-16">
-                            <Spinner size="sm" muted />
-                        </div>
+                        // The totals column and the chart, then the breakdown table.
+                        <Loading label="Loading usage…" className="flex flex-col gap-6">
+                            <div className="grid gap-6 lg:grid-cols-[minmax(0,18rem)_minmax(0,1fr)]">
+                                <div className="flex flex-col gap-4">
+                                    {[0, 1, 2].map((i) => (
+                                        <div key={i} className="flex flex-col gap-2">
+                                            <Bone className="h-2 w-20" />
+                                            <Bone className="h-5 w-28" strong />
+                                        </div>
+                                    ))}
+                                </div>
+                                <Bone className="h-48 w-full rounded-lg" />
+                            </div>
+                            <SkeletonTable columns={['30%', '18%', '14%', '14%', '12%']} rows={5} />
+                        </Loading>
+                    ) : q.error && !q.data ? (
+                        <LoadError title="Couldn't load usage" error={q.error} onRetry={() => void q.refetch()} />
                     ) : !t || !t.calls ? (
                         <div className="space-y-2 py-12 text-center text-sm text-muted-foreground">
                             <p>No usage in this range yet.</p>
