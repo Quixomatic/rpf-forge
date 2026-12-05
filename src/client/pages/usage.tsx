@@ -222,7 +222,19 @@ function dayList(rangeDays: number, firstDay?: string): string[] {
     return out.length ? out : [end.toISOString().slice(0, 10)];
 }
 
-export function UsagePage() {
+/** The view Usage was opened from: its breadcrumb's first step. */
+export interface UsageParent {
+    label: string;
+    open: () => void;
+}
+
+/**
+ * The Usage view. Its breadcrumb is T3 Code's (`apps/web/src/components/WorkspaceBreadcrumb.tsx` in
+ * `usage/UsagePage.tsx`) and the Settings modal's own: "Settings / Usage" with Settings leading back when it was
+ * opened from there, "Usage" alone when it was opened at the top level.
+ * @param props.parent where it was opened from
+ */
+export function UsagePage({ parent }: { parent?: UsageParent } = {}) {
     const trpc = useTRPC();
     const [metric, setMetric] = React.useState<Metric>('cost');
     const [range, setRange] = React.useState(30);
@@ -257,7 +269,24 @@ export function UsagePage() {
         <div className="flex min-h-0 min-w-0 flex-1 flex-col">
             <header className="flex min-h-12 shrink-0 items-center gap-2 border-b ps-5 pe-2">
                 <nav aria-label="Usage breadcrumb" className="flex min-w-0 items-center gap-2 text-sm font-medium">
-                    <span className="truncate">Usage</span>
+                    {parent && (
+                        <>
+                            <button
+                                type="button"
+                                onClick={parent.open}
+                                className="shrink-0 rounded-sm text-muted-foreground outline-none hover:text-foreground hover:underline focus-visible:ring-2 focus-visible:ring-ring"
+                                data-forge-usage-parent=""
+                            >
+                                {parent.label}
+                            </button>
+                            <span className="text-icon-muted" aria-hidden>
+                                /
+                            </span>
+                        </>
+                    )}
+                    <span className="truncate" aria-current="page">
+                        Usage
+                    </span>
                 </nav>
                 <div className="ms-auto flex shrink-0 items-center gap-2">
                     <Segmented
@@ -523,10 +552,15 @@ function RankTable({
 }
 
 /** The Usage route modal (`?settings=usage`, also from the sidebar's chart button). */
-export function UsageModal({ onClose }: { onClose: () => void }) {
+/**
+ * Usage as its own view over the app.
+ * @param props.onClose closes it
+ * @param props.parent where it was opened from (Settings), for the breadcrumb's way back; none when top level
+ */
+export function UsageModal({ onClose, parent }: { onClose: () => void; parent?: UsageParent }) {
     return (
         <AppModal label="Usage" onClose={onClose}>
-            <UsagePage />
+            <UsagePage parent={parent} />
         </AppModal>
     );
 }

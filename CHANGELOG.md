@@ -23,6 +23,14 @@ every release round gives all of them the same version.
   one drag (`client/lib/drag.ts`, after T3 Code's `browser/useBrowserViewportResize.ts`): the handle captures the
   pointer, only that pointer moves it, and it ends on pointerup, pointercancel, a lost capture, a lost window or
   Escape. While it runs, iframes take no pointer events and the resize cursor shows everywhere. Test: `test/drag.ts`.
+- Usage opened from Settings has a way back: its heading reads "Settings / Usage", and Settings returns to the
+  section it was opened from (`?from=<section>`); browser and app Back do the same. Opened from the sidebar, the
+  command palette, the /usage command or its shortcut, it stays top level ("Usage"). T3 Code's usage breadcrumb
+  (`components/WorkspaceBreadcrumb.tsx` in `usage/UsagePage.tsx`) and Forge's Settings breadcrumb are the pattern.
+  The other places checked had no dead end: in-Settings jumps (a project's "Add" and "Change", "View licenses")
+  stay in Settings with its navigation; links that open Settings over a page (the Preview's "Add a profile", the
+  wizard's "Add an instance") close back to that page; Settings › About › "Open" (onboarding) is a page navigation
+  that Back returns from to Settings; Push's "Pull first" hands over to the Pull dialog on purpose.
 
 ## 1.0.6 (2026-12-05)
 

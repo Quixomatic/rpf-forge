@@ -7,17 +7,23 @@ import { Link, useNavigate } from '@tanstack/react-router';
  * the page behind. `/settings/<section>` still works as a deep link (it redirects to `/?settings=<section>`).
  */
 
-/** Navigates to a settings section (or closes Settings with null), keeping the current route. */
+/**
+ * Navigates to a settings section (or closes Settings with null), keeping the current route. Each step is a history
+ * entry, so browser and app Back retrace it.
+ * @returns opens a section; `opts.from` names the Settings section a view (Usage) was opened from, for its breadcrumb
+ */
 export function useOpenSettings() {
     const nav = useNavigate();
     return React.useCallback(
-        (section: string | null) =>
+        (section: string | null, opts?: { from?: string }) =>
             nav({
                 to: '.',
                 search: (prev: Record<string, unknown>) => {
                     const next = { ...prev };
                     if (section) next.settings = section;
                     else delete next.settings;
+                    if (section && opts?.from) next.from = opts.from;
+                    else delete next.from;
                     return next;
                 },
                 replace: false,

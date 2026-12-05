@@ -131,7 +131,7 @@ function Shell() {
     useLiveEvents();
     const trpc = useTRPC();
     const settings = useQuery(trpc.settings.get.queryOptions());
-    const search = useSearch({ strict: false }) as { settings?: string };
+    const search = useSearch({ strict: false }) as { settings?: string; from?: string };
     const openSettings = useOpenSettings();
     const onWelcome = useRouterState({ select: (st) => st.location.pathname }) === '/welcome';
     useShortcuts(((settings.data as any)?.keybindings || []) as KeyOverrides);
@@ -157,12 +157,16 @@ function Shell() {
             <CommandPalette />
             <ForgeToaster />
             {search.settings === 'usage' ? (
-                <UsageModal onClose={() => openSettings(null)} />
+                <UsageModal
+                    onClose={() => openSettings(null)}
+                    parent={search.from ? { label: 'Settings', open: () => openSettings(search.from!) } : undefined}
+                />
             ) : (
                 search.settings && (
                     <SettingsModal
                         section={search.settings}
-                        onSection={openSettings}
+                        // Usage opens as its own view: from Settings it keeps the way back to this section.
+                        onSection={(s) => openSettings(s, s === 'usage' ? { from: search.settings } : undefined)}
                         onClose={() => openSettings(null)}
                     />
                 )
@@ -179,9 +183,12 @@ function ForgeToaster() {
 
 const root = createRootRoute({
     component: Shell,
-    // `?settings=<section>`: the Settings modal over any page.
-    validateSearch: (s: Record<string, unknown>): { settings?: string } =>
-        typeof s.settings === 'string' ? { settings: s.settings } : {},
+    // `?settings=<section>`: the Settings modal over any page; `from=<section>`: a view opened from Settings (Usage),
+    // whose breadcrumb leads back to that section.
+    validateSearch: (s: Record<string, unknown>): { settings?: string; from?: string } => ({
+        ...(typeof s.settings === 'string' ? { settings: s.settings } : {}),
+        ...(typeof s.from === 'string' && typeof s.settings === 'string' ? { from: s.from } : {}),
+    }),
 });
 const index = createRoute({ getParentRoute: () => root, path: '/', component: HomePage });
 const project = createRoute({
