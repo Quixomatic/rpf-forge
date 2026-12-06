@@ -413,40 +413,6 @@ const j = (v: unknown) => JSON.stringify(v);
     ok('a late event is not delayed', pointerSchedule('move', 5000, click.nextAt).showAt === 5000);
 }
 
-/* ---------------- The floating agent preview's placement (B9 hr2: it covered "Approve again") ---------------- */
-{
-    const { miniPlayerPlacement, MINI_PLAYER_GAP } = await import('#src/client/lib/mini-player-layout.ts');
-    // The column's right edge after the timeline's padding (and any reserve), and the player's left edge.
-    const columnRight = (container: number, chatMax: number, padding: number, reserve: number) => {
-        const box = container - padding * 2 - reserve;
-        return padding + (box + Math.min(chatMax, box)) / 2;
-    };
-    const wide = miniPlayerPlacement(1600, 736, 48);
-    ok('mini player: a wide chat has room beside the column', wide.mode === 'beside' && wide.reserve === 0);
-    ok(
-        'mini player: beside, it clears the column',
-        columnRight(1600, 736, 48, 0) <= 1600 - MINI_PLAYER_GAP - wide.width - MINI_PLAYER_GAP
-    );
-    // hr2's chat area (about 1150 px): the column moves aside instead of being covered.
-    const hr2 = miniPlayerPlacement(1150, 736, 48);
-    ok(
-        'mini player: a mid-width chat moves its column aside',
-        hr2.mode === 'beside' && hr2.reserve > 0,
-        JSON.stringify(hr2)
-    );
-    ok(
-        'mini player: the moved column clears the player',
-        columnRight(1150, 736, 48, hr2.reserve) <= 1150 - MINI_PLAYER_GAP - hr2.width - MINI_PLAYER_GAP,
-        String(columnRight(1150, 736, 48, hr2.reserve))
-    );
-    const narrow = miniPlayerPlacement(700, 736, 48);
-    ok(
-        'mini player: a narrow chat puts it at the top, smaller (away from the newest messages and the composer)',
-        narrow.mode === 'top' && narrow.width === 240 && narrow.reserve === 0,
-        JSON.stringify(narrow)
-    );
-}
-
 /* ---------------- Approval details ---------------- */
 {
     const { approvalDetail } = await import('#src/client/lib/approval-detail.ts');

@@ -712,3 +712,24 @@ html[data-forge-dragging='row-resize'],
 html[data-forge-dragging='row-resize'] * {
     cursor: row-resize !important;
 }
+/* The floating agent preview's drag and its edge and corner resizes (agent-tab.tsx AgentMiniPlayer). */
+html[data-forge-dragging='grabbing'],
+html[data-forge-dragging='grabbing'] * {
+    cursor: grabbing !important;
+}
+html[data-forge-dragging='ns-resize'],
+html[data-forge-dragging='ns-resize'] * {
+    cursor: ns-resize !important;
+}
+html[data-forge-dragging='ew-resize'],
+html[data-forge-dragging='ew-resize'] * {
+    cursor: ew-resize !important;
+}
+html[data-forge-dragging='nesw-resize'],
+html[data-forge-dragging='nesw-resize'] * {
+    cursor: nesw-resize !important;
+}
+html[data-forge-dragging='nwse-resize'],
+html[data-forge-dragging='nwse-resize'] * {
+    cursor: nwse-resize !important;
+}

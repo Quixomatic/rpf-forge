@@ -45,7 +45,7 @@ import {
     type QueuedMessage,
 } from '@/lib/follow-ups';
 import { QueuedMessages } from './queued-messages';
-import { AgentMiniPlayer } from '#src/client/components/agent-tab';
+import { AgentMiniPlayer, type MiniPlayerInsets } from '#src/client/components/agent-tab';
 import { Bone, boneWidth, LoadError, Loading } from '#src/client/components/ui/loading';
 
 /**
@@ -570,8 +570,9 @@ function ChatInner({
         if (wasBusy.current && !busy) setMini(false);
         wasBusy.current = busy;
     }, [busy]);
-    // The right padding the timeline keeps so its column clears the player (0: its own padding).
-    const [miniReserve, setMiniReserve] = React.useState(0);
+    // The padding the timeline takes for the player: on the right so its column clears it, at the end so the newest
+    // rows scroll clear of a player covering them (0: its own padding).
+    const [miniInsets, setMiniInsets] = React.useState<MiniPlayerInsets>({ end: 0, bottom: 0 });
     /** Loads a queued message into the composer for editing. */
     const editQueued = (m: QueuedMessage) => {
         setEditing(m);
@@ -644,18 +645,24 @@ function ChatInner({
                         error={error}
                         compactions={(chatRec.data as any)?.compactions || []}
                         compacting={compactMut.isPending}
-                        reserveEnd={mini && !agentInView ? miniReserve : 0}
+                        miniPlayerInsets={mini && !agentInView ? miniInsets : undefined}
                     />
                     {mini && !agentInView && (
                         <AgentMiniPlayer
+                            key={chatId}
                             projectId={projectId}
+                            chatId={chatId}
                             onClose={() => setMini(false)}
-                            onReserve={setMiniReserve}
+                            onInsets={setMiniInsets}
                         />
                     )}
                 </div>
             </ChatContext.Provider>
-            <div className="px-3 pt-1.5 pb-3 sm:px-12 sm:pt-2 sm:pb-4">
+            <div
+                className="px-3 pt-1.5 pb-3 sm:px-12 sm:pt-2 sm:pb-4"
+                // The composer lane moves aside with the chat column (T3's composer lane takes the same inset).
+                style={mini && !agentInView && miniInsets.end ? { paddingRight: miniInsets.end } : undefined}
+            >
                 <BehindBanner projectId={projectId} />
                 <BrowserWrites chatId={chatId} />
                 <ChildApprovals projectId={projectId} chatId={chatId} />

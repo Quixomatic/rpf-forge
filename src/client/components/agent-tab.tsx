@@ -12,7 +12,18 @@ import {
 import { useTRPC } from '@/lib/trpc';
 import { setUi } from '@/lib/ui-state';
 import { pointerSchedule } from '@/lib/agent-pointer';
-import { MINI_PLAYER_GAP, miniPlayerPlacement, type MiniPlayerPlacement } from '@/lib/mini-player-layout';
+import { startDrag } from '@/lib/drag';
+import { cn } from '@/lib/utils';
+import {
+    MINI_PLAYER_DEFAULT_SOURCE,
+    MINI_PLAYER_FRESH,
+    placeMiniPlayer,
+    resizeCursor,
+    stepMiniPlayerGesture,
+    type MiniPlayerGesture,
+    type MiniPlayerMemory,
+    type ResizeEdge,
+} from '@/lib/mini-player-layout';
 import { Empty } from './empty';
 import { Button } from './ui/button';
 import { Badge, Tip } from './ui/primitives';
@@ -243,89 +254,204 @@ export function AgentTab({ projectId }: { projectId: string }) {
     );
 }
 
+/** What the floating preview needs to know about the chat area it sits in. */
+interface MiniPlayerArea {
+    /** The area's size (the timeline's box; the composer is below it). */
+    width: number;
+    height: number;
+    /** The timeline's padding on each side (px). */
+    padding: number;
+    /** The chat column's widest (px). */
+    maxChat: number;
+}
+
+/** What the floating preview asks of the timeline (px; 0: its usual padding). */
+export interface MiniPlayerInsets {
+    /** The timeline's right padding, so its column clears the player. */
+    end: number;
+    /** The timeline's bottom padding, so its last rows scroll clear of a player covering them. */
+    bottom: number;
+}
+
 /**
- * Measures the chat area the floating preview sits in and places it (lib/mini-player-layout.ts): beside the chat
- * column, moving the column aside when needed, or at the top right when the area is too narrow.
+ * Where each chat's floating preview was dragged and how wide it was made, for this session (as T3 Code's mini player
+ * store: a reload starts every player at its default corner and size). Closing a player with its X forgets it.
+ */
+const miniPlayerMemory = new Map<string, MiniPlayerMemory>();
+
+/**
+ * Measures the chat area the floating preview sits in: its size, and the timeline's padding and column width.
  * @param ref the player's element (its parent is the chat area; the timeline's column is found inside it)
  * @param active whether the player shows (it renders nothing otherwise)
- * @param onReserve told the right padding the timeline needs so its column clears the player (0: its own)
- * @returns the placement, or null before the first measure
+ * @returns the area, or null before the first measure
  */
-function useMiniPlayerPlacement(
-    ref: React.RefObject<HTMLElement | null>,
-    active: boolean,
-    onReserve?: (px: number) => void
-): MiniPlayerPlacement | null {
-    const [placement, setPlacement] = React.useState<MiniPlayerPlacement | null>(null);
-    const reserveRef = React.useRef(onReserve);
-    reserveRef.current = onReserve;
+function useMiniPlayerArea(ref: React.RefObject<HTMLElement | null>, active: boolean): MiniPlayerArea | null {
+    const [area, setArea] = React.useState<MiniPlayerArea | null>(null);
     React.useLayoutEffect(() => {
-        const area = active ? ref.current?.parentElement : null;
-        if (!area) return;
+        const el = active ? ref.current?.parentElement : null;
+        if (!el) return;
         const measure = () => {
-            const column = area.querySelector<HTMLElement>('[data-timeline-root]');
+            const column = el.querySelector<HTMLElement>('[data-timeline-root]');
             const scroller = column?.parentElement;
-            const chatMax = column ? parseFloat(getComputedStyle(column).maxWidth) || column.clientWidth : 736;
-            const padding = scroller ? parseFloat(getComputedStyle(scroller).paddingLeft) || 0 : 48;
-            const next = miniPlayerPlacement(area.clientWidth, chatMax, padding);
-            setPlacement((cur) =>
-                cur && cur.mode === next.mode && cur.width === next.width && cur.reserve === next.reserve ? cur : next
+            const next = {
+                width: el.clientWidth,
+                height: el.clientHeight,
+                maxChat: column ? parseFloat(getComputedStyle(column).maxWidth) || column.clientWidth : 736,
+                // The left padding: the player only ever changes the right one.
+                padding: scroller ? parseFloat(getComputedStyle(scroller).paddingLeft) || 0 : 48,
+            };
+            setArea((cur) =>
+                cur &&
+                cur.width === next.width &&
+                cur.height === next.height &&
+                cur.maxChat === next.maxChat &&
+                cur.padding === next.padding
+                    ? cur
+                    : next
             );
-            reserveRef.current?.(next.reserve ? next.reserve + padding : 0);
         };
         measure();
         const ro = new ResizeObserver(measure);
-        ro.observe(area);
-        return () => {
-            ro.disconnect();
-            reserveRef.current?.(0);
-        };
+        ro.observe(el);
+        return () => ro.disconnect();
     }, [ref, active]);
-    return placement;
+    return area;
 }
+
+/** The resize handles around the player: thin strips on the edges, small squares on the corners. */
+const RESIZE_HANDLES: { edge: ResizeEdge; className: string }[] = [
+    { edge: 'n', className: 'inset-x-3 -top-1 h-2' },
+    { edge: 's', className: 'inset-x-3 -bottom-1 h-2' },
+    { edge: 'e', className: 'inset-y-3 -right-1 w-2' },
+    { edge: 'w', className: 'inset-y-3 -left-1 w-2' },
+    { edge: 'nw', className: '-top-1 -left-1 size-4' },
+    { edge: 'ne', className: '-top-1 -right-1 size-4' },
+    { edge: 'sw', className: '-bottom-1 -left-1 size-4' },
+    { edge: 'se', className: '-bottom-1 -right-1 size-4' },
+];
 
 /**
  * The floating view of the agent's browser (the reference app's ThreadPreviewMiniPlayer): shown over the chat when
  * the agent opens a page while the Agent tab isn't in view, so you see where it is and what it clicks without your
- * right panel being switched. It sits clear of the chat column (lib/mini-player-layout.ts), so it never covers the
- * newest messages, the plan card or the composer; the chat closes it when the turn ends. "Open in right panel" moves
- * it to the Agent tab; the X closes it.
+ * right panel being switched. It starts at the bottom right of the chat area, which ends above the composer; while a
+ * readable chat column fits beside it the column moves aside, and in a narrower area it floats over the chat and the
+ * timeline's end grows so the newest rows scroll clear of it (lib/mini-player-layout.ts). Its header drags it and
+ * its edges and corners resize it; the chat remembers both for the session. The chat closes it when the turn ends.
+ * "Open in right panel" moves it to the Agent tab; the X closes it.
  * @param props.projectId the project
+ * @param props.chatId the chat (whose remembered position and size it uses)
  * @param props.onClose closes the mini player
- * @param props.onReserve told the right padding the timeline needs so its column clears the player (0: its own)
+ * @param props.onInsets told the timeline padding the player needs (zeros when it goes)
  */
 export function AgentMiniPlayer({
     projectId,
+    chatId,
     onClose,
-    onReserve,
+    onInsets,
 }: {
     projectId: string;
+    chatId: string;
     onClose: () => void;
-    onReserve?: (px: number) => void;
+    onInsets?: (insets: MiniPlayerInsets) => void;
 }) {
     const trpc = useTRPC();
     const info = useQuery(trpc.agent.info.queryOptions({ projectId }));
     const live = !!info.data?.running && info.data?.headless !== false;
     const { frame, pointer } = useAgentLive(projectId, live);
     const ref = React.useRef<HTMLElement>(null);
-    const placement = useMiniPlayerPlacement(ref, live, onReserve);
+    const area = useMiniPlayerArea(ref, live);
+    const [memory, setMemory] = React.useState<MiniPlayerMemory>(
+        () => miniPlayerMemory.get(chatId) ?? MINI_PLAYER_FRESH
+    );
+    /** Remembers a new position or size for this chat and shows it. */
+    const remember = (next: MiniPlayerMemory) => {
+        miniPlayerMemory.set(chatId, next);
+        setMemory(next);
+    };
+    const source = frame ? { width: frame.width, height: frame.height } : MINI_PLAYER_DEFAULT_SOURCE;
+    const layout =
+        area && live
+            ? placeMiniPlayer({
+                  area: { width: area.width, height: area.height },
+                  padding: area.padding,
+                  maxChat: area.maxChat,
+                  source,
+                  memory,
+              })
+            : null;
+    // The timeline's padding follows the layout; it goes back to its own when the player goes.
+    const insetsRef = React.useRef(onInsets);
+    insetsRef.current = onInsets;
+    const end = layout && area && layout.chatInsetEnd ? Math.round(layout.chatInsetEnd + area.padding) : 0;
+    const bottom = layout ? layout.timelineEndInset : 0;
+    React.useEffect(() => {
+        insetsRef.current?.({ end, bottom });
+    }, [end, bottom]);
+    React.useEffect(() => () => insetsRef.current?.({ end: 0, bottom: 0 }), []);
+    // A drag or resize under way ends (cancelled) if the player goes.
+    const stopGesture = React.useRef<(() => void) | null>(null);
+    React.useEffect(() => () => stopGesture.current?.(), []);
+    /**
+     * Starts dragging the player (from its header) or resizing it (from an edge or a corner).
+     * @param e the pointerdown
+     * @param edge the edge or corner pressed (null: the header)
+     */
+    const beginGesture = (e: React.PointerEvent<HTMLElement>, edge: ResizeEdge | null) => {
+        if (e.button !== 0 || !layout || !area) return;
+        e.stopPropagation();
+        const size = { width: area.width, height: area.height };
+        let gesture: MiniPlayerGesture = {
+            origin: { x: e.clientX, y: e.clientY },
+            frame: layout.frame,
+            edge,
+            source,
+            moved: false,
+        };
+        // The gesture builds on the latest memory, not the one this render closed over.
+        let latest = memory;
+        stopGesture.current?.();
+        stopGesture.current = startDrag(e, edge ? resizeCursor(edge) : 'grabbing', {
+            onMove: (ev) => {
+                const step = stepMiniPlayerGesture(gesture, { x: ev.clientX, y: ev.clientY }, size);
+                if (step.kind === 'wait') return;
+                gesture = { ...gesture, moved: true };
+                latest =
+                    step.kind === 'move'
+                        ? { ...latest, position: step.position, lastInteraction: 'drag' }
+                        : {
+                              position: { x: step.frame.x, y: step.frame.y },
+                              width: step.frame.width,
+                              lastInteraction: 'resize',
+                          };
+                remember(latest);
+            },
+            onEnd: () => {
+                stopGesture.current = null;
+            },
+        });
+    };
     if (!live) return null;
     return (
         <section
             ref={ref}
             aria-label="Floating browser preview"
             data-agent-mini-player
-            data-placement={placement?.mode}
-            className="pointer-events-auto absolute z-30 flex flex-col overflow-hidden rounded-xl border bg-popover shadow-lg"
+            data-overlaps-chat={layout?.overlapsChat || undefined}
+            className="pointer-events-auto absolute z-30 flex flex-col rounded-xl border bg-popover shadow-lg"
             style={{
-                right: MINI_PLAYER_GAP,
-                width: placement?.width ?? 240,
-                ...(placement?.mode === 'beside' ? { bottom: MINI_PLAYER_GAP } : { top: MINI_PLAYER_GAP }),
+                left: layout?.frame.x ?? 0,
+                top: layout?.frame.y ?? 0,
+                width: layout?.frame.width ?? 240,
+                height: layout?.frame.height,
                 // Hidden until measured, so it never flashes over the chat.
-                visibility: placement ? undefined : 'hidden',
+                visibility: layout ? undefined : 'hidden',
             }}
         >
-            <div className="flex h-8 shrink-0 items-center gap-1 border-b ps-2.5 pe-1">
+            <div
+                onPointerDown={(e) => beginGesture(e, null)}
+                title="Drag to move"
+                className="flex h-8 shrink-0 cursor-grab touch-none items-center gap-1 rounded-t-xl border-b ps-2.5 pe-1 select-none"
+            >
                 <MousePointerClickIcon className="size-3 shrink-0 text-icon-muted" />
                 <span className="min-w-0 flex-1 truncate font-mono text-2xs text-muted-foreground">
                     {frame?.url || 'The agent’s browser'}
@@ -334,6 +460,7 @@ export function AgentMiniPlayer({
                     <button
                         type="button"
                         aria-label="Open in right panel"
+                        onPointerDown={(e) => e.stopPropagation()}
                         onClick={() => {
                             setUi({ panelOpen: true, panelTab: 'agent' });
                             onClose();
@@ -347,22 +474,37 @@ export function AgentMiniPlayer({
                     <button
                         type="button"
                         aria-label="Close floating preview"
-                        onClick={onClose}
+                        onPointerDown={(e) => e.stopPropagation()}
+                        onClick={() => {
+                            // Closing forgets where it was dragged and how big it was made (T3's close does too).
+                            miniPlayerMemory.delete(chatId);
+                            onClose();
+                        }}
                         className="inline-flex size-6 cursor-pointer items-center justify-center rounded-md text-icon-muted hover:bg-accent hover:text-foreground"
                     >
                         <XIcon className="size-3.5" />
                     </button>
                 </Tip>
             </div>
-            <div className="flex items-center justify-center bg-muted p-1.5">
+            <div className="flex min-h-0 flex-1 items-center justify-center overflow-hidden rounded-b-xl bg-muted p-1.5">
                 {frame ? (
                     <LiveFrame frame={frame} pointer={pointer} />
                 ) : (
-                    <div className="flex h-32 items-center gap-2 text-xs text-muted-foreground">
+                    <div className="flex items-center gap-2 text-xs text-muted-foreground">
                         <Spinner size="sm" muted /> Waiting for the first frame…
                     </div>
                 )}
             </div>
+            {RESIZE_HANDLES.map((h) => (
+                <div
+                    key={h.edge}
+                    aria-hidden
+                    data-mini-player-resize={h.edge}
+                    onPointerDown={(e) => beginGesture(e, h.edge)}
+                    className={cn('absolute z-10 touch-none', h.className)}
+                    style={{ cursor: resizeCursor(h.edge) }}
+                />
+            ))}
         </section>
     );
 }

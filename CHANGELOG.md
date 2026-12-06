@@ -3,6 +3,21 @@
 All notable changes to @quixomatic/rpf-forge. The public rpf packages are released in lockstep:
 every release round gives all of them the same version.
 
+## 1.0.8 (unreleased)
+- The agent mini player (the floating view of the agent's browser in the chat) now moves and resizes like T3 Code's
+  preview mini player (`preview/previewMiniPlayerLayout.ts`, `preview/previewMiniPlayerGesture.ts`,
+  `chat/chatCanvasLayout.ts`). Drag it by its header; the drag starts after 6 px and keeps it 12 px inside the chat
+  area. Resize it from any edge or corner: it keeps the page's shape, from 240 x 150 up to the size of the chat area.
+  The chat remembers its position and size until a reload, and closing it with its X forgets them. It starts at the
+  bottom right of the chat area, which ends above the composer, so it never covers the composer. When a chat column
+  at least 640 px wide (was 560) fits beside the player, the column and the composer move left to clear it, and a
+  drag stops where that column would drop below 640 px (a resize may cover it, as in T3; the column then keeps to
+  the left at 640 px). When no such column fits, the old top-right fallback is gone: the
+  player floats over the chat at the bottom right, the chat stays where it is, and the timeline's end grows so the
+  newest messages scroll up clear of the player. It still opens when the agent opens a page while the Agent tab isn't
+  in view, and closes when the turn ends. Rules: `client/lib/mini-player-layout.ts`. Test: `test/mini-player.ts`
+  (the old placement checks in `test/composer.ts` are gone).
+
 ## 1.0.7 (2026-12-05)
 
 - The Build plan tab reads at a glance. A sticky head holds the plan, a stepped bar with one segment per phase

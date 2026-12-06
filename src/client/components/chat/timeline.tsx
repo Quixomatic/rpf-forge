@@ -534,7 +534,7 @@ export function Timeline({
     error,
     compactions = [],
     compacting,
-    reserveEnd = 0,
+    miniPlayerInsets,
 }: {
     messages: ForgeMessage[];
     running: boolean;
@@ -545,8 +545,11 @@ export function Timeline({
     compactions?: CompactionInfo[];
     /** A compaction is running (a live divider at the end). */
     compacting?: boolean;
-    /** A right padding (px) that moves the column clear of the floating agent preview (0: the usual padding). */
-    reserveEnd?: number;
+    /**
+     * The padding the floating agent preview asks for (px; 0: the usual): on the right, moving the column clear of
+     * it, and at the end, so the last rows scroll clear of a player covering the column.
+     */
+    miniPlayerInsets?: { end: number; bottom: number };
 }) {
     // A Claude turn's steers show as user messages where they were sent, the turn split around them.
     const messages = React.useMemo(() => splitSteers(stored), [stored]);
@@ -572,9 +575,13 @@ export function Timeline({
                     mm.schedule();
                 }}
                 className="fade-top min-h-0 flex-1 overflow-y-auto px-3 sm:px-12"
-                style={reserveEnd ? { paddingRight: reserveEnd } : undefined}
+                style={miniPlayerInsets?.end ? { paddingRight: miniPlayerInsets.end } : undefined}
             >
-                <div className="mx-auto w-full max-w-[var(--chat-max)] pt-4 pb-6" data-timeline-root>
+                <div
+                    className="mx-auto w-full max-w-[var(--chat-max)] pt-4 pb-6"
+                    style={miniPlayerInsets?.bottom ? { paddingBottom: miniPlayerInsets.bottom } : undefined}
+                    data-timeline-root
+                >
                     <HandedPlans />
                     {messages.map((m, i) => (
                         <React.Fragment key={m.id}>
