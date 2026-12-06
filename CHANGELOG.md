@@ -3,7 +3,7 @@
 All notable changes to @quixomatic/rpf-forge. The public rpf packages are released in lockstep:
 every release round gives all of them the same version.
 
-## 1.0.8 (unreleased)
+## 1.0.8 (2026-12-06)
 - The agent mini player (the floating view of the agent's browser in the chat) now moves and resizes like T3 Code's
   preview mini player (`preview/previewMiniPlayerLayout.ts`, `preview/previewMiniPlayerGesture.ts`,
   `chat/chatCanvasLayout.ts`). Drag it by its header; the drag starts after 6 px and keeps it 12 px inside the chat
