@@ -3,7 +3,7 @@
 All notable changes to @quixomatic/rpf-forge. The public rpf packages are released in lockstep:
 every release round gives all of them the same version.
 
-## 1.0.9 (unreleased)
+## 1.0.9 (2026-12-08)
 
 - Lockstep release with the other rpf packages. Forge picks up rpf-core 1.0.9: `lookup_api` returns the "how to
   use it" fields (`use`, `usages`, `effects`) and `search_catalog` ranks with the instance's synonyms. No changes in

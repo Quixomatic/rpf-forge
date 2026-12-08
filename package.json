@@ -1,6 +1,6 @@
 {
     "name": "@quixomatic/rpf-forge",
-    "version": "1.0.8",
+    "version": "1.0.9",
     "description": "`rpf forge`: the local agent workspace for React Portal projects (a Vite + React 19 app and its Node server), an opt-in add-on to the rpf CLI. Install next to @quixomatic/rpf.",
     "keywords": [
         "servicenow",
