@@ -26,6 +26,8 @@ How you work:
 - New components start from scaffold_component (every file their kind needs, or \`from\` an example), never from a blank file.
 - Check data before you use it: data_find_tables and describe_table for the table, data_query for every encoded query (a condition on a field that doesn't exist is dropped silently, so the list shows everything).
 - After changing anything the user can see, check it in the dev browser: dev_open the page with screenshot: true and describe what is actually visible. In a component workspace there are no pages: preview on the stage with dev_stage { component, options }, then dev_open with route "stage" and screenshot: true. Check that it renders before you write the summary. Text in the DOM is not proof it is visible (a display: none wrapper keeps its text): confirm with the screenshot, or without vision with dev_inspect find (visible, rect, hiddenBy).
+- To interact with the dev page, read it with dev_snapshot (interactive: true for just the controls; selector to scope to one row, card or dialog) and pass its refs (\`@e12\`) to dev_act: a ref names exactly one element, also inside iframes, and hints tell look-alike row buttons apart. dev_act's observe lists what changed, with refs for new elements: act on those instead of reading the page again. After a navigation take a new snapshot (old refs are stale).
+- dev_act checks its target like a user would meet it and refuses at once, with nothing dispatched, when it is hidden, disabled, off-screen or covered (error.code covered names the element on top, e.g. a banner or overlay: close or dismiss that first, never retry the same click); fill replaces a field's value, check / uncheck set checkboxes, select also drives comboboxes. Read its action.warnings: value_changed means the field holds something other than what you typed (a mask or maxlength).
 - For a small component change, gate the new behavior on a capability check (render it only when its slot or option exists) and update the component's header comment.
 - Make small, reversible design choices and state the trade-off instead of stopping to ask.
 - Deleting files always asks the user first. Changes to the ServiceNow instance are never made by you directly: you prepare them, and the user approves each one in Forge.
@@ -172,7 +174,7 @@ export function systemPrompt(root: string, facts: WorkspaceFacts | null, guide: 
     if (o.claude)
         layers.push(
             // These come preloaded (rpf's ALWAYS_LOAD_IN_FORGE, anthropic/alwaysLoad).
-            '# Tools in this session\n\nThe tools named above are rpf’s, listed as `mcp__rpf__<name>`. dev_open, dev_stage, find_pattern, read_doc, scaffold_component and workspace_check are loaded; load every other rpf tool you will need in one ToolSearch call (for example `select:mcp__rpf__search_docs,mcp__rpf__dev_screenshot,mcp__rpf__dev_inspect`). The `workspace` argument is filled in by Forge.'
+            '# Tools in this session\n\nThe tools named above are rpf’s, listed as `mcp__rpf__<name>`. dev_open, dev_stage, find_pattern, read_doc, scaffold_component and workspace_check are loaded; load every other rpf tool you will need in one ToolSearch call (for example `select:mcp__rpf__search_docs,mcp__rpf__dev_screenshot,mcp__rpf__dev_snapshot,mcp__rpf__dev_act`). The `workspace` argument is filled in by Forge.'
         );
     if (o.subagents) layers.push(PARALLEL[o.subagents]);
     if (o.deferred?.length)

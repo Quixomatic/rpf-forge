@@ -392,6 +392,10 @@ try {
             /not proof it is visible/.test(sp) && /dev_inspect find/.test(sp)
         );
         ok(
+            'prompt: dev_snapshot refs drive dev_act, observe instead of re-reading',
+            /dev_snapshot/.test(sp) && /`@e12`/.test(sp) && /observe lists what changed/.test(sp)
+        );
+        ok(
             'prompt: workspace_push only when workspace_check did not run',
             /only when you didn.t run workspace_check/.test(sp)
         );

@@ -40,6 +40,7 @@ import {
     ListChecksIcon,
     RecycleIcon,
     CodeXmlIcon,
+    ListTreeIcon,
     type LucideIcon,
 } from 'lucide-react';
 import { cn, clock } from '@/lib/utils';
@@ -287,6 +288,7 @@ const MCP_ICONS: Record<string, LucideIcon> = {
     dev_act: MousePointerClickIcon,
     dev_screenshot: CameraIcon,
     dev_inspect: ScanSearchIcon,
+    dev_snapshot: ListTreeIcon,
     dev_eval: Code2Icon,
     dev_wait_idle: HourglassIcon,
     dev_status: ActivityIcon,
@@ -326,7 +328,27 @@ const ACTED: Record<string, string> = {
     press: 'Pressed',
     scroll: 'Scrolled',
     select: 'Selected',
+    fill: 'Filled',
+    check: 'Checked',
+    uncheck: 'Unchecked',
 };
+
+/**
+ * The row meta of a failed MCP call: a coded rpf error (`{"error":{"code","message"}}`, e.g. dev_act's `covered`)
+ * reads as "covered: <button#save> is covered by …"; anything else is its first line.
+ * @param error the call's error text
+ * @returns at most 80 characters
+ */
+function errorMeta(error: unknown): string {
+    const text = String(error);
+    try {
+        const e = JSON.parse(text)?.error;
+        if (e && typeof e.code === 'string') return `${e.code}: ${String(e.message || '')}`.slice(0, 80);
+    } catch {
+        // Not JSON: plain text.
+    }
+    return text.split('\n')[0]!.slice(0, 80);
+}
 
 /**
  * The rows of the parity tools (.plans/forge-portal-builder.md §9): "Compared esc-home with /cases" with the result's
@@ -413,6 +435,7 @@ function describeMcp(p: ToolPart, running: boolean): RowView {
         dev_act: ['Acting', ACTED[i.action as string] || 'Acted'],
         dev_screenshot: ['Taking a screenshot', 'Took a screenshot'],
         dev_inspect: ['Inspecting the page', 'Inspected the page'],
+        dev_snapshot: ['Reading the page', 'Read the page'],
         search_docs: ['Searching the docs', 'Searched the docs'],
         find_pattern: ['Finding patterns for', 'Found patterns for'],
         show_example: ['Opening the example', 'Opened the example'],
@@ -439,11 +462,51 @@ function describeMcp(p: ToolPart, running: boolean): RowView {
     const meta = o.refused
         ? 'refused'
         : o.error
-          ? String(o.error).split('\n')[0]!.slice(0, 80)
+          ? errorMeta(o.error)
           : p.state === 'output-denied'
             ? 'declined'
-            : undefined;
+            : pageMeta(name, o.result);
     return { icon, label, meta };
+}
+
+/**
+ * The short result of the page-reading tools for a row's meta: a snapshot's refs (or its delta), an act's
+ * observation ("3 changes", "no change").
+ * @param name the tool
+ * @param r its result
+ * @returns the meta text, or undefined
+ */
+export function pageMeta(name: string, r: any): string | undefined {
+    if (!r || typeof r !== 'object') return undefined;
+    if (name === 'dev_snapshot') {
+        if (r.delta === 'unchanged') return 'unchanged';
+        if (r.delta === 'changed') return `${r.changes} change${r.changes === 1 ? '' : 's'}`;
+        const bits = [`${r.refs ?? 0} refs`];
+        if (r.modal) bits.push('dialog');
+        if (r.cut) bits.push('cut');
+        return bits.join(' · ');
+    }
+    if (name === 'dev_act') {
+        if (r.observe === 'unchanged') return 'no change';
+        if (Array.isArray(r.observe)) {
+            if (r.observe.length === 1 && /^navigated to /.test(String(r.observe[0]))) return 'navigated';
+            return `${r.observe.length} change${r.observe.length === 1 ? '' : 's'}`;
+        }
+    }
+    return undefined;
+}
+
+/**
+ * The page text a row shows when expanded: a snapshot's lines, or an act's change lines.
+ * @param part the tool call
+ * @returns the text, or ''
+ */
+export function pageText(part: ToolPart): string {
+    const r = part.output?.result;
+    if (!r || typeof r !== 'object') return '';
+    if (typeof r.snapshot === 'string') return r.snapshot || (r.delta === 'unchanged' ? 'unchanged' : '');
+    if (Array.isArray(r.observe)) return r.observe.join('\n');
+    return '';
 }
 
 /** A command's output under its row (the reference app's command block): the tail of the output, and a link to its live terminal. */
@@ -884,7 +947,11 @@ function RowLine({
 
 /** The raw details of a tool call: its input and (trimmed) output. */
 function Details({ part }: { part: ToolPart }) {
-    const out = part.errorText || (part.output !== undefined ? JSON.stringify(part.output, null, 2) : '');
+    // A page snapshot reads as its lines (the JSON would escape every quote); an act's change lines come first.
+    const page = part.errorText ? '' : pageText(part);
+    const snapshot = toolName(part) === 'dev_snapshot' && !!page;
+    const out =
+        part.errorText || (snapshot ? page : part.output !== undefined ? JSON.stringify(part.output, null, 2) : '');
     return (
         <div
             onClick={(e) => e.stopPropagation()}
@@ -893,6 +960,11 @@ function Details({ part }: { part: ToolPart }) {
             <pre className="font-mono text-2xs leading-relaxed whitespace-pre-wrap text-secondary-label">
                 {JSON.stringify(part.input, null, 2)}
             </pre>
+            {page && !snapshot && (
+                <pre className="font-mono text-2xs leading-relaxed whitespace-pre-wrap text-secondary-label">
+                    {page}
+                </pre>
+            )}
             {out && (
                 <pre className="max-h-64 overflow-auto font-mono text-2xs leading-relaxed whitespace-pre-wrap text-secondary-label">
                     {out.length > 6000 ? out.slice(0, 6000) + '\n…' : out}

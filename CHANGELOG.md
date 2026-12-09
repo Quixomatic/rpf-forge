@@ -3,6 +3,19 @@
 All notable changes to @quixomatic/rpf-forge. The public rpf packages are released in lockstep:
 every release round gives all of them the same version.
 
+## 1.0.10 (unreleased)
+- The chat's work rows show rpf's new `dev_snapshot` ("Read the page", with its refs count, or its changes for a
+  delta) and expand to the snapshot's lines as text; `dev_act` rows show what the action changed ("3 changes",
+  "no change", "navigated") and expand to those lines above the raw result.
+- The agent prompt tells the agent to read the dev page with `dev_snapshot` and act by ref (`@e12`), to use
+  `dev_act`'s observation instead of reading the page again, and to take a new snapshot after a navigation.
+- `dev_act` rows name the new actions ("Filled", "Checked", "Unchecked"), and a refused action shows its code and
+  message ("covered: <button#save> is covered by <div#consent-banner> …") instead of the start of the raw JSON
+  (any coded rpf error reads this way).
+- The agent prompt says `dev_act` refuses hidden, disabled, off-screen and covered targets (deal with the named
+  cover instead of retrying), introduces `fill`, `check` / `uncheck` and combobox `select`, and asks the agent to
+  read `action.warnings` (`value_changed`).
+
 ## 1.0.9 (2026-12-08)
 
 - Lockstep release with the other rpf packages. Forge picks up rpf-core 1.0.9: `lookup_api` returns the "how to
