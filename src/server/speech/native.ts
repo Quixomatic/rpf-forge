@@ -469,10 +469,8 @@ async function loadNativeSpeechModelOnce(
         const request = deferred<Reply>();
         pending = request;
         child.send(message, (error) => {
-            if (error) {
-                request.reject(error);
-                if (pending === request) pending = undefined;
-            }
+            // The channel is gone, so the worker is too: on Windows the write can fail before the exit is reported.
+            if (error) fail(new SpeechWorkerError(`Speech process took no request: ${error.message}`));
         });
         return request.promise;
     };

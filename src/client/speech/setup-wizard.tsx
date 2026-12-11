@@ -15,6 +15,7 @@ import {
     type BrowserMicrophone,
     type MicrophoneEntry,
 } from './microphones';
+import { LinkedMessage } from './voice-ui';
 
 /**
  * Voice input's setup, run from Settings › Voice when the switch is turned on: step 1 picks the language and offers a model for it
@@ -268,7 +269,9 @@ export function VoiceSetupWizard({ open, onClose }: { open: boolean; onClose: ()
                                 ) : !s ? (
                                     <p className="text-muted-foreground">Loading transcription models…</p>
                                 ) : !s.supported ? (
-                                    <p className="text-destructive-foreground">{s.reason}</p>
+                                    <p className="text-destructive-foreground">
+                                        <LinkedMessage text={s.reason} />
+                                    </p>
                                 ) : catalog.isPending ? (
                                     <p className="text-muted-foreground">Loading transcription models…</p>
                                 ) : (

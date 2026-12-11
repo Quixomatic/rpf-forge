@@ -405,6 +405,28 @@ export function VoiceRecordingPill({
 }
 
 /**
+ * A message with its web addresses as links (they open in the person's browser).
+ * @param props.text the message
+ */
+export function LinkedMessage({ text }: { text: string }) {
+    return messageParts(text).map((part, i) =>
+        part.href ? (
+            <a
+                key={i}
+                href={part.href}
+                target="_blank"
+                rel="noreferrer"
+                className="font-medium wrap-anywhere text-foreground underline underline-offset-2"
+            >
+                {part.text}
+            </a>
+        ) : (
+            part.text
+        )
+    );
+}
+
+/**
  * An error's whole message, above the footer, with its links clickable: for failures the person has to do something
  * about (the speech engine stopped). Other errors fit the capsule's short label.
  * @param props.message the message
@@ -418,21 +440,7 @@ export function VoiceErrorNote({ message }: { message: string }) {
                 data-voice-error-note=""
                 className="max-h-48 overflow-y-auto rounded-lg border border-destructive/24 bg-destructive/6 px-3 py-2 @max-[10rem]/note:max-h-16 @max-[10rem]/note:px-2 @max-[10rem]/note:py-1 text-xs leading-relaxed wrap-anywhere text-foreground"
             >
-                {messageParts(message).map((part, i) =>
-                    part.href ? (
-                        <a
-                            key={i}
-                            href={part.href}
-                            target="_blank"
-                            rel="noreferrer"
-                            className="font-medium underline underline-offset-2"
-                        >
-                            {part.text}
-                        </a>
-                    ) : (
-                        part.text
-                    )
-                )}
+                <LinkedMessage text={message} />
             </p>
         </div>
     );

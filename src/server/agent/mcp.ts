@@ -102,6 +102,10 @@ interface Entry {
     client: Awaited<ReturnType<typeof createMCPClient>>;
     /** The `rpf mcp` child's pid (for killing it with its children). */
     pid?: number;
+    /** Whether it was started with the agent browser to attach to; without it, its dev_* tools open one of their own. */
+    attached: boolean;
+    /** When it was started (ms since the epoch). */
+    startedAt: number;
     defs: { name: string; description?: string; inputSchema: any; annotations?: { readOnlyHint?: boolean } }[];
 }
 
@@ -192,6 +196,9 @@ export function recordCreated(root: string, r: any, onCreate: (rel: string, text
     }
 }
 
+/** How long an MCP child that started without the agent browser runs before the browser is tried again. */
+const REATTACH_MS = 2 * 60_000;
+
 /** The longest text result handed to the model (F5 replaces this with stored full output + head/tail digest). */
 const MAX_TEXT = 24_000;
 
@@ -214,6 +221,25 @@ export class McpManager {
             });
         }
         return e;
+    }
+
+    /**
+     * Ends an MCP child that runs without the agent browser (its launch failed), so that the next start tries the
+     * browser again: otherwise one slow launch leaves the Agent tab empty until Forge restarts. Only between runs, as
+     * the child's own browser and its pages go with it.
+     * @param projectId the project
+     * @param chatId the chat whose run is about to start
+     */
+    private async reattach(projectId: string, chatId: string): Promise<void> {
+        const entry = this.entries.get(projectId);
+        const e = await entry?.catch(() => null);
+        if (!e || e.attached || Date.now() - e.startedAt < REATTACH_MS || !this.ctx.browsers.available()) return;
+        const others = [...this.ctx.runs.keys()].some((id) => id !== chatId && this.ctx.store.chat(projectId, id));
+        // Another run may have replaced it meanwhile.
+        if (others || this.entries.get(projectId) !== entry) return;
+        // Its own browser holds the profile the new one needs. The child closes it when it is asked to end, which
+        // Windows can't do: there the whole tree goes.
+        await this.stop(projectId, process.platform === 'win32');
     }
 
     private async start(projectId: string): Promise<Entry> {
@@ -261,7 +287,7 @@ export class McpManager {
         };
         const client = await createMCPClient({ transport });
         const listed = await client.listTools();
-        return { client, pid, defs: listed.tools as Entry['defs'] };
+        return { client, pid, attached: !!browser, startedAt: Date.now(), defs: listed.tools as Entry['defs'] };
     }
 
     /**
@@ -313,6 +339,8 @@ export class McpManager {
         const child = model.child;
         const project = this.ctx.store.project(projectId);
         if (!project) return { tools: {}, error: 'Unknown project' };
+        // A sub-agent starts in the middle of its parent's run.
+        if (!child) await this.reattach(projectId, chatId);
         let e: Entry;
         try {
             e = await this.entry(projectId);

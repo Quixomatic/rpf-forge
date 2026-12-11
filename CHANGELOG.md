@@ -5,6 +5,15 @@ every release round gives all of them the same version.
 
 ## 1.0.12 (unreleased)
 
+- Settings › Voice: when voice input needs the Microsoft Visual C++ runtime, the address to install it from is a link
+  you can click, there and in the setup.
+- Dictation says what to do when the speech engine stops in two cases that still showed a raw error: the engine ends
+  just as audio is sent to it ("write EPIPE"), and the graphics card fails a recording and the processor, tried next,
+  fails too.
+- The agent's browser gets up to a minute to start on a slow or busy computer. It had 20 seconds, and when that wasn't
+  enough, the Agent tab could stay empty until Forge restarted. A browser that still fails to start is tried again on a
+  later message, the Agent tab says why it failed, and closing Forge no longer waits for one that is starting.
+
 ## 1.0.11 (2026-12-11)
 
 - **Voice input, in the desktop app.** Dictate into the chat composer: your speech becomes text on your own computer,

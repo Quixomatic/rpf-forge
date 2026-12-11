@@ -37,6 +37,7 @@ import { OWNERSHIP_RULES } from '@quixomatic/rpf-core/ownership.ts';
 import type { SubagentStatus } from '#src/server/store.ts';
 import { PLAN_CAPTURED, checkPlanText, notePlanWrite, saveCapturedPlan } from '#src/server/plans.ts';
 import { problemsText } from '@quixomatic/rpf-core/plans.ts';
+import { BROWSER_START_MS } from '#src/server/agent/browser.ts';
 import { LOCAL_CREATE_TOOLS, recordCreated, rpfEnv } from '#src/server/agent/mcp.ts';
 import { compileEffort } from './model-catalog.ts';
 import { LiveSave, stampStarted } from './live-save.ts';
@@ -396,7 +397,9 @@ export function runClaudeTurn(
         if (open && open.safetyKey === safetyKey && open.connectionId === conn.id) return open;
         if (open) provider.closeSession(chat.id);
         // rpf's tools as Forge classifies them (the same CLI entry Claude Code starts below lists the same tools).
-        const defs = await withTimeout(ctx.mcp.definitions(project.id), 20_000, null);
+        // Forge's own child waits for the agent browser, so the browser's launch counts toward its time.
+        const launching = ctx.browsers.endpoint(project.id).catch(() => '');
+        const defs = await withTimeout(ctx.mcp.definitions(project.id), BROWSER_START_MS + 20_000, null);
         const info = new Map((defs || []).map((d) => [d.name, d]));
         // Layer 2 of the append (rpf's orientation): built once per session, so the cached prefix stays fixed.
         const orientation = ctx.core.orientation
@@ -410,11 +413,7 @@ export function runClaudeTurn(
         const hidden = (defs || [])
             .filter((d) => d.effect === 'never' || (d.effect === 'remote-write' && !safety.remoteWrites))
             .map((d) => `mcp__${RPF_SERVER}__${d.name}`);
-        const browser = await withTimeout(
-            ctx.browsers.endpoint(project.id).catch(() => ''),
-            25_000,
-            ''
-        );
+        const browser = await withTimeout(launching, BROWSER_START_MS + 5_000, '');
         const resume = (chat as any).sdkSessionId as string | undefined;
         // The session (new or resumed) lives in this connection's config folder; run.ts refused a turn whose chat
         // resumes from another folder, so recording the key here also covers chats saved before the key existed.

@@ -207,6 +207,11 @@ export function AgentTab({ projectId }: { projectId: string }) {
             <Empty icon={MousePointerClickIcon} title="The agent’s browser">
                 It starts the first time the agent opens a page of the preview. Here you watch it live: it looks and
                 clicks, and it can’t change instance data unless you allow browser writes for the chat.
+                {info.data?.error && (
+                    <span role="alert" className="mt-2 block text-destructive-foreground">
+                        The last start failed: {info.data.error}
+                    </span>
+                )}
             </Empty>
         );
     return (

@@ -9,6 +9,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { BROWSER_START_MS } from '#src/server/agent/browser.ts';
 import { startForge, type ForgeCore } from '#src/server/index.ts';
 // forge-core is typechecked with its own settings: load the browser finder untyped.
 const agentModule = '@quixomatic/rpf-core/dev/agent.ts';
@@ -139,14 +140,18 @@ try {
     );
     ok('switch_app still never offered', !wide.includes('switch_app'));
 
-    // The agent browser started with the MCP child (FORGE_DEV_ATTACH): live frames over SSE. It starts in the
-    // background, so ask until it runs (a slow CI runner needs seconds) instead of once.
+    // The agent browser started with the MCP child (FORGE_DEV_ATTACH): live frames over SSE. Forge reports a launch
+    // that failed, with its reason; the limit (well over a launch's own) only catches one that never ends.
     let info: any = await trpc('agent.info', { projectId: pid });
-    for (const end = Date.now() + 30000; !info.running && Date.now() < end; ) {
+    for (const end = Date.now() + 2 * BROWSER_START_MS; !info.running && !info.error && Date.now() < end; ) {
         await new Promise((r) => setTimeout(r, 250));
         info = await trpc('agent.info', { projectId: pid });
     }
-    ok('agent browser running, headless', info.running === true && info.headless === true, JSON.stringify(info));
+    ok(
+        'agent browser running, headless',
+        info.running === true && info.headless === true,
+        info.error || JSON.stringify(info)
+    );
     if (info.running) {
         const port = readFileSync(join(PROJ, '.forge', 'dev', 'agent-browser', 'DevToolsActivePort'), 'utf8').split(
             /\r?\n/

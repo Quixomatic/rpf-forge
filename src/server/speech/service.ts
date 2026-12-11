@@ -840,11 +840,15 @@ export class SpeechService {
                 const translateToEnglish =
                     options.speechTranslateToEnglish && definition.supportsTranslation && language !== 'en';
                 const modelPath = await this.installedModelPath(definition);
-                const loaded = await this.loadModel(modelPath, definition, this.lifetime.signal, s.acceleration).catch(
-                    (e) => {
+                /**
+                 * Loads the recording's model.
+                 * @param acceleration where it runs
+                 */
+                const load = (acceleration: string) =>
+                    this.loadModel(modelPath, definition, this.lifetime.signal, acceleration).catch((e) => {
                         throw this.failure('model preparation', e);
-                    }
-                );
+                    });
+                const loaded = await load(s.acceleration);
                 const vadPath = await this.silenceModelPath(loaded, options, false);
                 const dictionary = normalizeSpeechCustomWords(options.speechCustomWords);
                 const customWords = dictionary.map(({ term }) => term);
@@ -879,7 +883,7 @@ export class SpeechService {
                     result = await transcribeWith(loaded);
                 } catch (error) {
                     if (!this.canRetryOnCpu(s.acceleration, loaded)) throw error;
-                    const cpu = await this.loadModel(modelPath, definition, this.lifetime.signal, 'cpu');
+                    const cpu = await load('cpu');
                     this.autoCpuModel = definition.id;
                     inference = cpu;
                     result = await transcribeWith(cpu);

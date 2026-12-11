@@ -6,6 +6,15 @@
  *
  *   bun run test/voice-client.ts
  */
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import * as React from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { createTRPCOptionsProxy } from '@trpc/tanstack-react-query';
+import { speechUnavailable } from '#src/server/speech/platform.ts';
+import type { ForgeRouter } from '#src/server/trpc.ts';
 import { lowPassTaps, PcmResampler, PCM_TARGET_RATE } from '#src/client/speech/pcm-resampler.ts';
 import {
     forgetMicrophone,
@@ -446,6 +455,60 @@ const tick = () => new Promise((r) => setTimeout(r, 0));
             j(messageParts(message))
         );
         ok('a message without links is one part', messageParts('Try again.').length === 1);
+
+        // Settings › Voice and the setup show why voice input is unavailable with the same links. Their modules read
+        // the page's theme as they load.
+        Object.assign(globalThis, {
+            document: { cookie: '', documentElement: { classList: { contains: () => false } } },
+            matchMedia: () => ({ matches: false, addEventListener: () => {} }),
+        });
+        const { TRPCProvider, trpcClient } = await import('#src/client/lib/trpc.ts');
+        const { default: VoiceSettingsSection } = await import('#src/client/speech/voice-settings.tsx');
+        const { LinkedMessage } = await import('#src/client/speech/voice-ui.tsx');
+        const runtime = mkdtempSync(join(tmpdir(), 'forge-voice-client-'));
+        mkdirSync(join(runtime, 'node_modules', 'transcribe-cpp'), { recursive: true });
+        writeFileSync(join(runtime, 'node_modules', 'transcribe-cpp', 'package.json'), '{}');
+        const missing = speechUnavailable({
+            runtime,
+            platform: 'win32',
+            architecture: 'x64',
+            bunHost: false,
+            vcRuntime: false,
+        })!;
+        rmSync(runtime, { recursive: true, force: true });
+        const link = /<a href="https:\/\/aka\.ms\/vc14\/vc_redist\.x64\.exe" target="_blank"[^>]*>aka\.ms\/vc14/;
+        /**
+         * Renders a piece of Settings with the voice status already loaded.
+         * @param el the piece
+         * @param status the server's answer
+         */
+        const render = (el: React.ReactElement, status: object) => {
+            const qc = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity } } });
+            const trpc = createTRPCOptionsProxy<ForgeRouter>({ client: trpcClient, queryClient: qc });
+            qc.setQueryData(trpc.voice.status.queryKey(), status as never);
+            return renderToStaticMarkup(
+                React.createElement(
+                    QueryClientProvider,
+                    { client: qc },
+                    React.createElement(TRPCProvider, { trpcClient, queryClient: qc, children: el })
+                )
+            );
+        };
+        const settings = render(React.createElement(VoiceSettingsSection), {
+            enabled: false,
+            supported: false,
+            ...missing,
+        });
+        ok('Settings › Voice: the missing runtime is a link', link.test(settings), settings.slice(0, 800));
+        const npm = render(React.createElement(VoiceSettingsSection), {
+            enabled: false,
+            supported: false,
+            reason: 'Voice input needs the desktop app.',
+            needsDesktopApp: true,
+        });
+        ok('Settings › Voice: another reason stays text', npm.includes('needs the desktop app.') && !link.test(npm));
+        const note = renderToStaticMarkup(React.createElement(LinkedMessage, { text: missing.reason }));
+        ok('the link leaves out the comma after it', note.includes('x64.exe</a>, then restart'), note);
     }
     {
         const r = rig();

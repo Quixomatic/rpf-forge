@@ -1,4 +1,4 @@
-import { spawn, type ChildProcess } from 'node:child_process';
+import { spawn, type ChildProcess, type SpawnOptions } from 'node:child_process';
 import { EventEmitter } from 'node:events';
 import { existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
@@ -281,11 +281,47 @@ class Screencast {
     }
 }
 
+/** How long a browser may take until it answers: a first start on a slow or busy machine can need half a minute. */
+export const BROWSER_START_MS = 60_000;
+
+/** The limits of a browser launch (tests shorten them). */
+export interface BrowserLaunchLimits {
+    /** A browser that still runs but hasn't answered after this long counts as hung. */
+    startMs: number;
+    /** A browser that exits while starting is started again during this long. */
+    retryMs: number;
+    /** Starts the process (tests use a stand-in for Chrome). */
+    spawn?: (exe: string, args: string[], options: SpawnOptions) => ChildProcess;
+}
+
+/** What the client knows about a project's browser. */
+export interface BrowserInfo {
+    running: boolean;
+    headless?: boolean;
+    /** The page it shows. */
+    url?: string;
+    /** It is being launched. */
+    starting?: boolean;
+    /** Why the last launch failed (gone with the next launch). */
+    error?: string;
+}
+
 export class BrowserManager {
     private running = new Map<string, Promise<Running>>();
+    /** The launches under way: aborting one ends it at once. */
+    private launching = new Map<string, AbortController>();
+    /** Why each project's last launch failed. */
+    private failures = new Map<string, string>();
     /** Every browser process started and not yet exited, launching ones included (killAll reaches them too). */
     private procs = new Set<ChildProcess>();
-    constructor(private readonly ctx: ForgeContext) {}
+    /**
+     * @param ctx the server context
+     * @param limits how long a launch may take
+     */
+    constructor(
+        private readonly ctx: ForgeContext,
+        private readonly limits: BrowserLaunchLimits = { startMs: BROWSER_START_MS, retryMs: 20_000 }
+    ) {}
 
     /** The agent profile folder of a project (the same folder rpf's dev tools use). */
     private profileDir(projectId: string): string {
@@ -294,18 +330,51 @@ export class BrowserManager {
         return join(p.path, '.forge', 'dev', 'agent-browser');
     }
 
-    /** Launches (once) the project's browser; returns its DevTools HTTP endpoint (for FORGE_DEV_ATTACH). */
+    /** Whether this machine has a browser Forge can launch. */
+    available(): boolean {
+        try {
+            return !!this.ctx.core.findBrowser?.();
+        } catch {
+            return false;
+        }
+    }
+
+    /**
+     * Launches (once) the project's browser; returns its DevTools HTTP endpoint (for FORGE_DEV_ATTACH). A failed
+     * launch isn't kept: the next call launches again.
+     * @param projectId the project
+     * @param headless without a window
+     * @throws why it didn't start
+     */
     async endpoint(projectId: string, headless = true): Promise<string> {
         let r = this.running.get(projectId);
         if (!r) {
-            r = this.launch(projectId, headless);
-            this.running.set(projectId, r);
-            r.catch(() => this.running.delete(projectId));
+            const abort = new AbortController();
+            this.launching.set(projectId, abort);
+            this.failures.delete(projectId);
+            const own = this.launch(projectId, headless, abort.signal).finally(() => {
+                if (this.launching.get(projectId) === abort) this.launching.delete(projectId);
+            });
+            r = own;
+            this.running.set(projectId, own);
+            own.catch((e: Error) => {
+                // Stopped meanwhile: not a failure, and the entry may already be the next launch's.
+                if (this.running.get(projectId) !== own) return;
+                this.running.delete(projectId);
+                this.failures.set(projectId, e.message);
+                this.ctx.bus.emit({ type: 'agent', projectId, running: false });
+            });
         }
         return (await r).endpoint;
     }
 
-    private async launch(projectId: string, headless: boolean): Promise<Running> {
+    /**
+     * Starts the browser and waits until it answers.
+     * @param projectId the project
+     * @param headless without a window
+     * @param signal ends the launch (the browser is stopped)
+     */
+    private async launch(projectId: string, headless: boolean, signal: AbortSignal): Promise<Running> {
         if (!this.ctx.core.findBrowser) throw new Error('No browser launcher in this run');
         const exe = this.ctx.core.findBrowser();
         const dir = this.profileDir(projectId);
@@ -322,31 +391,46 @@ export class BrowserManager {
         ];
         if (headless) args.unshift('--headless=new', '--hide-scrollbars');
         // A Chrome that exits at once usually found the profile still locked by the previous one (closing, or killed
-        // a moment ago): it hands over and quits. Wait and launch again until the deadline instead of failing.
-        const end = Date.now() + 20_000;
+        // a moment ago): it hands over and quits. Wait and launch again, but only for a while: the profile's owner may
+        // stay. A Chrome that keeps running is only slow, and gets longer.
+        const start = Date.now();
         let port = '';
         let proc!: ChildProcess;
-        while (!port && Date.now() < end) {
+        let failure = '';
+        while (!port && !signal.aborted && Date.now() - start < this.limits.retryMs) {
             rmSync(portFile, { force: true });
             // Only the headless browser: hiding the visible one would start it without its window.
-            const p = spawn(exe, args, { stdio: 'ignore', windowsHide: headless });
+            const p = (this.limits.spawn ?? spawn)(exe, args, { stdio: 'ignore', windowsHide: headless });
             proc = p;
             this.procs.add(p);
             p.once('exit', () => this.procs.delete(p));
-            while (!port && Date.now() < end) {
+            p.once('error', (e) => {
+                this.procs.delete(p);
+                failure = `The agent browser could not be started: ${e.message}`;
+            });
+            while (!port && !failure && !signal.aborted && Date.now() - start < this.limits.startMs) {
                 await new Promise((r) => setTimeout(r, 100));
                 try {
                     if (existsSync(portFile)) port = readFileSync(portFile, 'utf8').split(/\r?\n/)[0]!.trim();
                 } catch {
                     // Windows: Chrome still holds the file it is writing (EBUSY); read it on the next round.
                 }
-                if (p.exitCode !== null) break;
+                if (p.exitCode !== null || p.signalCode !== null) break;
             }
-            if (!port && p.exitCode !== null) await new Promise((r) => setTimeout(r, 500));
+            if (port || failure || (p.exitCode === null && p.signalCode === null)) break;
+            await new Promise((r) => setTimeout(r, 500));
         }
-        if (!port) {
-            killTree(proc.pid);
-            throw new Error('The agent browser did not start (no DevTools port)');
+        if (!port || signal.aborted) {
+            const exit = proc?.exitCode ?? proc?.signalCode;
+            if (proc?.pid) await stopProcess(proc);
+            if (signal.aborted) throw new Error('The agent browser was stopped while it started');
+            const seconds = Math.round((Date.now() - start) / 1000);
+            throw new Error(
+                failure ||
+                    (exit != null
+                        ? `The agent browser closed each time it was started (exit code ${exit}). Another browser may still be using its profile.`
+                        : `The agent browser did not answer within ${seconds} seconds (no DevTools port)`)
+            );
         }
         this.ctx.bus.emit({ type: 'agent', projectId, running: true, headless });
         proc.once('exit', () => this.ctx.bus.emit({ type: 'agent', projectId, running: false }));
@@ -354,12 +438,16 @@ export class BrowserManager {
     }
 
     /**
-     * Whether a project's browser runs, whether it is headless, and the page it shows (the Preview offers to follow
-     * the agent there; it never navigates the user's preview on its own).
+     * Whether a project's browser runs (or is starting, or why it didn't start), whether it is headless, and the page
+     * it shows (the Preview offers to follow the agent there; it never navigates the user's preview on its own).
+     * @param projectId the project
      */
-    async info(projectId: string): Promise<{ running: boolean; headless?: boolean; url?: string }> {
+    async info(projectId: string): Promise<BrowserInfo> {
+        // A launch can take a while: say so rather than holding the answer until it ends.
+        if (this.launching.has(projectId)) return { running: false, starting: true };
         const r = this.running.get(projectId);
-        if (!r) return { running: false };
+        const error = this.failures.get(projectId);
+        if (!r) return { running: false, ...(error ? { error } : {}) };
         try {
             const x = await r;
             const running = x.proc.exitCode === null;
@@ -435,13 +523,16 @@ export class BrowserManager {
     async stop(projectId: string): Promise<void> {
         const r = this.running.get(projectId);
         this.running.delete(projectId);
+        this.failures.delete(projectId);
+        // One still starting ends now instead of being waited for.
+        this.launching.get(projectId)?.abort();
         if (!r) return;
         try {
             const x = await r;
             x.cast?.stop();
             await stopProcess(x.proc);
         } catch {
-            // never started
+            // never started, or stopped while it did
         }
     }
 
@@ -456,6 +547,8 @@ export class BrowserManager {
      */
     killAll(): void {
         this.running.clear();
+        // Without this a launch under way would start the killed browser again.
+        for (const l of this.launching.values()) l.abort();
         for (const p of this.procs) killTree(p.pid);
     }
 }

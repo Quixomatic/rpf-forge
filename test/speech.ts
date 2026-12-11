@@ -7,7 +7,9 @@
  *
  *   bun run test/speech.ts
  */
+import type { ChildProcess } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
+import { EventEmitter } from 'node:events';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -19,7 +21,7 @@ import { createSpeechAudio } from '#src/server/speech/audio.ts';
 import { makeSpeechTextCorrector, normalizeSpeechCustomWords } from '#src/server/speech/custom-words.ts';
 import { removeSpeechFillerWords } from '#src/server/speech/filler-words.ts';
 import { DEFAULT_SPEECH_MODEL_ID, getSpeechModel, SPEECH_MODELS, type ModelFile } from '#src/server/speech/model.ts';
-import { SpeechWorkerError, type LoadedSpeechModel } from '#src/server/speech/native.ts';
+import { loadNativeSpeechModel, SpeechWorkerError, type LoadedSpeechModel } from '#src/server/speech/native.ts';
 import { nativeSpeechLanguage } from '#src/server/speech/native-language.ts';
 import { engineFailureMessage, fileVersion, speechUnavailable, vcRuntimeVersion } from '#src/server/speech/platform.ts';
 import { decodeSpeechPcm, SpeechService } from '#src/server/speech/service.ts';
@@ -659,29 +661,29 @@ async function session(
         );
 
     /**
-     * Runs a live and a one-shot recording on an engine that dies.
-     * @param when where it dies
+     * Runs a live and a one-shot recording, each in a service of its own, on an engine that fails.
      * @param version the installed runtime
-     * @param code the exit code
+     * @param loadModel the failing engine
      */
-    const crash = async (when: 'load' | 'feed', version: string | null, code: number) => {
-        const died = () => Promise.reject(new SpeechWorkerError(`Speech process exited (${code}).`));
+    const record = async (version: string | null, loadModel: typeof loadNativeSpeechModel) => {
         const lines: string[] = [];
-        const dying = new SpeechService({
-            settings: { read: () => settings, update: () => settings },
-            store: fakeStore,
-            loadModel: async () =>
-                when === 'load' ? died() : { ...fakeModel(), feed: died, transcribe: died, reset: died },
-            listGpus: async () => [],
-            unavailable: null,
-            vcRuntime: () => version,
-            log: (line) => lines.push(line),
-        });
+        /** A service on the failing engine. */
+        const failing = () =>
+            new SpeechService({
+                settings: { read: () => settings, update: () => settings },
+                store: fakeStore,
+                loadModel,
+                listGpus: async () => [],
+                unavailable: null,
+                vcRuntime: () => version,
+                log: (line) => lines.push(line),
+            });
+        const [forLive, forWhole] = [failing(), failing()];
         const server = new WebSocketServer({ port: 0, host: '127.0.0.1' });
         await new Promise<void>((r) => server.once('listening', () => r()));
         server.on('connection', (s) => {
             void runSpeechSocket(s, {
-                startStream: (c) => dying.startStream(transcriptionOptions(settings, c.options)),
+                startStream: (c) => forLive.startStream(transcriptionOptions(settings, c.options)),
             });
         });
         const live = await session(
@@ -691,9 +693,9 @@ async function session(
         const event = live.events.at(-1);
         await new Promise((r) => setTimeout(r, 50));
         const whole = await rejection(
-            dying.transcribe(new Uint8Array(new Float32Array(1600).buffer), transcriptionOptions(settings))
+            forWhole.transcribe(new Uint8Array(new Float32Array(1600).buffer), transcriptionOptions(settings))
         );
-        await dying.close();
+        await Promise.all([forLive.close(), forWhole.close()]);
         await new Promise<void>((r) => server.close(() => r()));
         return {
             live: event?.type === 'error' && event.code === 'engine' ? event.message : '',
@@ -701,6 +703,23 @@ async function session(
             log: lines.join('\n'),
         };
     };
+    /**
+     * A failure of the engine's process.
+     * @param code the exit code
+     */
+    const died = (code: number) => () => Promise.reject(new SpeechWorkerError(`Speech process exited (${code}).`));
+    /**
+     * Runs both recordings on an engine whose process dies.
+     * @param when where it dies
+     * @param version the installed runtime
+     * @param code the exit code
+     */
+    const crash = (when: 'load' | 'feed', version: string | null, code: number) =>
+        record(version, async () =>
+            when === 'load'
+                ? died(code)()
+                : { ...fakeModel(), feed: died(code), transcribe: died(code), reset: died(code) }
+        );
     for (const when of ['load', 'feed'] as const) {
         const old = await crash(when, '14.29.30133.0', 3221225477);
         const want = engineFailureMessage('14.29.30133.0');
@@ -720,6 +739,62 @@ async function session(
             other.live === plain && other.whole === plain,
             JSON.stringify(other)
         );
+    }
+
+    // The GPU fails a recording, and the CPU the model moves to fails as well: at its load, or on the audio.
+    const want = engineFailureMessage('14.29.30133.0');
+    for (const where of ['load', 'feed'] as const) {
+        const asked: string[] = [];
+        const r = await record('14.29.30133.0', async (_path, _signal, acceleration = 'auto') => {
+            asked.push(acceleration);
+            if (acceleration === 'cpu' && where === 'load') return died(3221225477)();
+            return {
+                ...fakeModel(),
+                backend: acceleration === 'cpu' ? 'cpu' : 'vulkan',
+                feed: died(3221225477),
+                transcribe: died(3221225477),
+            };
+        });
+        ok(`engine: a GPU failure retries on the CPU (${where})`, asked.join() === 'auto,cpu,auto,cpu', asked.join());
+        ok(
+            `engine: …and when the CPU dies on ${where}, the message says what to do, live and one-shot`,
+            r.live === want && r.whole === want,
+            JSON.stringify(r)
+        );
+    }
+
+    /**
+     * An engine process that loads its model, then is gone when audio comes: the write fails before (or without) the
+     * exit being reported, as on Windows.
+     * @param error what the write reports
+     */
+    const brokenPipe = (error: string) => {
+        const child = new EventEmitter() as EventEmitter & Pick<ChildProcess, 'send' | 'kill'>;
+        child.send = ((message: { kind: string }, done: (e: Error | null) => void) => {
+            const works = message.kind === 'load' || message.kind === 'begin';
+            setImmediate(() => {
+                done(works ? null : new Error(error));
+                if (works)
+                    child.emit('message', { type: 'forge-speech-reply', ok: true, backend: 'cpu', languages: [] });
+            });
+            return works;
+        }) as ChildProcess['send'];
+        child.kill = () => {
+            setImmediate(() => child.emit('exit', 3221225477, null));
+            return true;
+        };
+        return child as unknown as ChildProcess;
+    };
+    for (const error of ['write EPIPE', 'Channel closed']) {
+        const r = await record('14.29.30133.0', (path, signal, acceleration) =>
+            loadNativeSpeechModel(path, signal, acceleration, { spawnWorker: () => brokenPipe(error) })
+        );
+        ok(
+            `engine: ${error} to a dead engine is an engine failure, live and one-shot`,
+            r.live === want && r.whole === want,
+            JSON.stringify(r)
+        );
+        ok(`engine: …and the log keeps "${error}"`, r.log.includes(error), r.log);
     }
 }
 

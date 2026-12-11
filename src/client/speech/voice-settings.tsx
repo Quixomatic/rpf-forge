@@ -41,6 +41,7 @@ import {
 } from './microphones';
 import { browseSpeechModels, type SpeechModelSort } from './model-browser';
 import { formatModelSize, languageLabel, LicenseLink, preferredLanguages, VoiceSetupWizard } from './setup-wizard';
+import { LinkedMessage } from './voice-ui';
 
 /**
  * Settings › Voice: the switch
@@ -121,9 +122,11 @@ export default function VoiceSettingsSection() {
                 <SettingsRow
                     title="Voice input (on this computer)"
                     description={
-                        s && !s.supported
-                            ? s.reason
-                            : 'Dictate into the composer. Your speech is turned into text on this computer: no audio or text leaves it, and nothing is billed.'
+                        s && !s.supported ? (
+                            <LinkedMessage text={s.reason} />
+                        ) : (
+                            'Dictate into the composer. Your speech is turned into text on this computer: no audio or text leaves it, and nothing is billed.'
+                        )
                     }
                 >
                     {s && !s.supported && s.needsDesktopApp ? (
