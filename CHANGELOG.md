@@ -3,6 +3,8 @@
 All notable changes to @quixomatic/rpf-forge. The public rpf packages are released in lockstep:
 every release round gives all of them the same version.
 
+## 1.0.12 (unreleased)
+
 ## 1.0.11 (2026-12-11)
 
 - **Voice input, in the desktop app.** Dictate into the chat composer: your speech becomes text on your own computer,
