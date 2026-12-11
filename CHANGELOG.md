@@ -3,6 +3,8 @@
 All notable changes to @quixomatic/rpf-forge. The public rpf packages are released in lockstep:
 every release round gives all of them the same version.
 
+## 1.0.11 (unreleased)
+
 ## 1.0.10 (2026-12-09)
 - The chat's work rows show rpf's new `dev_snapshot` ("Read the page", with its refs count, or its changes for a
   delta) and expand to the snapshot's lines as text; `dev_act` rows show what the action changed ("3 changes",
