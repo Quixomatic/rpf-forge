@@ -9,6 +9,7 @@ import { lineStat } from '#src/server/agent/file-tools.ts';
 import { resolveInRoot } from '#src/server/agent/sandbox.ts';
 import { attachmentsDir, claudeAttachmentContent } from '#src/server/attachments.ts';
 import { systemPrompt } from '#src/server/agent/prompt.ts';
+import { claudeQuestions } from '#src/shared/ask.ts';
 import { recordUsage } from '#src/server/usage.ts';
 import {
     CLAUDE_TOOLS,
@@ -739,6 +740,9 @@ export function runClaudeTurn(
         const t = uiTool(sdkName, input, project.path);
         turn.tools.set(id, { name: t.name, sdkName, input: t.input });
         turn.writer.write({ type: 'tool-input-available', toolCallId: id, toolName: t.name, input: t.input });
+        // The agent opens a page: the chat's floating preview comes up.
+        if (t.name === 'dev_open')
+            ctx.bus.emit({ type: 'agent', projectId: project.id, running: true, openedBy: chat.id });
         return turn.tools.get(id)!;
     };
 
@@ -954,7 +958,10 @@ export function runClaudeTurn(
             });
     };
 
-    /** Claude's AskUserQuestion → Forge's ask card; the answer goes back as the tool's answers. */
+    /**
+     * Claude's AskUserQuestion → Forge's ask cards, one after the other (a call may hold several questions); every
+     * answer goes back in the tool's `answers`, under its question's text.
+     */
     const answerQuestion = async (
         cs: ChatSession,
         turn: TurnState,
@@ -963,22 +970,20 @@ export function runClaudeTurn(
         signal: AbortSignal
     ) => {
         const id = toolUseID || randomUUID();
-        const q = ((input.questions as any[]) || [])[0] || {};
-        const question = String(q.question || 'Claude has a question');
-        const choices = ((q.options as any[]) || []).map((o) => String(o?.label || o)).slice(0, 6);
-        turn.tools.set(id, { name: 'ask', sdkName: 'AskUserQuestion', input: { question, choices } });
-        turn.writer.write({
-            type: 'tool-input-available',
-            toolCallId: id,
-            toolName: 'ask',
-            input: { question, choices },
-        });
-        const a = await provider.park(`ask:${id}`, chat.id, signal);
-        if (a.answer === undefined)
-            return { behavior: 'deny' as const, message: 'The user did not answer.', interrupt: true };
-        turn.answers.set(id, a.answer);
-        turn.writer.write({ type: 'tool-output-available', toolCallId: id, output: { answer: a.answer } });
-        return { behavior: 'allow' as const, updatedInput: { ...input, answers: { [question]: a.answer } } };
+        const answers: Record<string, string> = {};
+        for (const [i, q] of claudeQuestions(input).entries()) {
+            // The first card is the call itself; the others are rows of their own with an id derived from it.
+            const card = i ? `${id}#${i + 1}` : id;
+            turn.tools.set(card, { name: 'ask', sdkName: 'AskUserQuestion', input: { ...q } });
+            turn.writer.write({ type: 'tool-input-available', toolCallId: card, toolName: 'ask', input: q });
+            const a = await provider.park(`ask:${card}`, chat.id, signal);
+            if (a.answer === undefined)
+                return { behavior: 'deny' as const, message: 'The user did not answer.', interrupt: true };
+            turn.answers.set(card, a.answer);
+            turn.writer.write({ type: 'tool-output-available', toolCallId: card, output: { answer: a.answer } });
+            answers[q.question] = a.answer;
+        }
+        return { behavior: 'allow' as const, updatedInput: { ...input, answers } };
     };
 
     /**

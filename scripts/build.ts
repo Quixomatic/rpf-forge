@@ -148,6 +148,8 @@ await build({
         },
     },
 });
+// The speech model catalog is generated from this package's data (scripts/sync-voice-catalog.ts), not imported.
+ids.add(join(ROOT, 'node_modules', '@handy-computer', 'models', 'package.json'));
 writeFileSync(join(DIST, 'THIRD_PARTY_NOTICES.txt'), notices(ids));
 const kb = (f: string) => (readFileSync(f).length / 1024).toFixed(0);
 console.log(`forge-app: dist/app + dist/server.mjs (${kb(join(DIST, 'server.mjs'))} KB) in ${Date.now() - t0} ms`);

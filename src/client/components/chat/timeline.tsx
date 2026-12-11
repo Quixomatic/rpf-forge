@@ -19,7 +19,6 @@ import {
     minimapTurnVisible,
 } from './minimap-items';
 import {
-    AskCard,
     ChatContext,
     PlanCard,
     ThinkingRow,
@@ -29,10 +28,12 @@ import {
     toolName,
     type ToolPart,
 } from './work-rows';
+import { AskCard } from './ask-card';
 import { PlanRevisedRow, ProposedPlanCard } from './plan-card';
 import { MessageAttachments, messageAttachments } from './message-attachments';
 import { SubagentResultsRow, SubagentRows, isSubagentPart } from './subagents';
 import { splitSteers } from '#src/shared/steers';
+import { parseBuildMessage } from '@quixomatic/rpf-core/build-message.ts';
 
 /**
  * The chat timeline (design §3.4): centered at 46rem; user messages in a tinted bubble on the right; assistant text
@@ -121,9 +122,9 @@ function UserMessage({ m, busy }: { m: ForgeMessage; busy: boolean }) {
         () => new Map((skills.data || []).map((s) => [s.name, s.description] as const)),
         [skills.data]
     );
-    // A build message (Approve and build, auto-continue) carries the whole plan: the bubble shows its first line and
+    // A build message (Approve and build, Build phase N, auto-continue) carries the whole plan: the bubble shows its first line and
     // folds the plan, which the card above already shows (Forge's deviation: the reference app shows the text raw).
-    const build = /^(PLEASE IMPLEMENT (?:PHASE \S+ OF )?THIS PLAN \([^)]+\)):\n/.exec(text);
+    const build = parseBuildMessage(text);
     const [planOpen, setPlanOpen] = React.useState(false);
     // Attachments show above the bubble (T3's user message media); a message of only attachments has no bubble.
     const attachments = messageAttachments(m.parts as any[]);
@@ -138,7 +139,7 @@ function UserMessage({ m, busy }: { m: ForgeMessage; busy: boolean }) {
             >
                 {build ? (
                     <>
-                        {build[1]}
+                        {build.line.replace(/:$/, '')}
                         <button
                             type="button"
                             onClick={() => setPlanOpen(!planOpen)}
@@ -151,7 +152,7 @@ function UserMessage({ m, busy }: { m: ForgeMessage; busy: boolean }) {
                                 <ChevronRightIcon className="size-3" />
                             )}
                         </button>
-                        {planOpen && <div className="mt-2 text-xs opacity-80">{text.slice(build[0].length)}</div>}
+                        {planOpen && <div className="mt-2 text-xs opacity-80">{build.plan}</div>}
                     </>
                 ) : (
                     <PromptText text={text} skills={skillMap} />
@@ -565,7 +566,7 @@ export function Timeline({
     const last = messages[messages.length - 1];
     const mm = useMinimap(ref, messages);
     return (
-        <div className="relative flex min-h-0 flex-1 flex-col">
+        <div className="@container/chat relative flex min-h-0 flex-1 flex-col">
             <div
                 ref={ref}
                 onScroll={(e) => {
@@ -574,7 +575,7 @@ export function Timeline({
                         stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 40;
                     mm.schedule();
                 }}
-                className="fade-top min-h-0 flex-1 overflow-y-auto px-3 sm:px-12"
+                className="fade-top min-h-0 flex-1 overflow-y-auto px-3 @min-[34rem]/chat:px-12"
                 style={miniPlayerInsets?.end ? { paddingRight: miniPlayerInsets.end } : undefined}
             >
                 <div

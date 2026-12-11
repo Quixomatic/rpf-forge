@@ -1,4 +1,5 @@
 import * as React from 'react';
+import type { ReleaseNotes } from '@quixomatic/rpf-core/update/release-notes.ts';
 import { desktopBridge } from './desktop';
 
 /**
@@ -26,20 +27,6 @@ export const DESKTOP_UPDATE_STATUSES = [
 /** One of DESKTOP_UPDATE_STATUSES. */
 export type DesktopUpdateStatus = (typeof DESKTOP_UPDATE_STATUSES)[number];
 
-/** The notes shown for one release in the update offer. */
-export interface DesktopUpdateReleaseNote {
-    version: string;
-    /** ISO date, when the feed gives one. */
-    releasedAt?: string;
-    /** A summary paragraph shown above the items. */
-    intro?: string;
-    items: string[];
-    /** How many items the release had before the list was cut down. */
-    totalItems: number;
-    stats?: string;
-    footer?: string;
-}
-
 /**
  * Everything forge-desktop sends about its updater. Same fields as its DesktopUpdateState (grouped here by what the
  * page does with them); a field added there has to be added here.
@@ -61,7 +48,8 @@ export interface DesktopUpdateState {
     availableVersion: string | null;
     downloadedVersion: string | null;
     downloadPercent: number | null;
-    releaseNotes: DesktopUpdateReleaseNote[];
+    /** The offered version's notes and those of the versions before it, newest first. */
+    releaseNotes: ReleaseNotes[];
     omittedReleaseCount: number;
 
     // The last failure, if any.

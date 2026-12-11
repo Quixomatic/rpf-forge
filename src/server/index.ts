@@ -28,6 +28,8 @@ import { loadApprovalSecret } from './approvals.ts';
 import { Updater } from './updater.ts';
 import { reapTree, snapshotTree, withDeadline } from './shutdown.ts';
 import { BROWSER_HOST, type ForgeHost } from './host.ts';
+import { closeSpeech, handleVoiceSocket } from './speech/index.ts';
+import { SPEECH_STREAM_PATH } from '#src/shared/speech.ts';
 
 /**
  * The Forge server entry: `rpf forge` imports this file (assets/forge-app/server.mjs) and calls startForge.
@@ -196,10 +198,13 @@ export async function startForge(o: ForgeOptions): Promise<ForgeServer> {
     const wss = new WebSocketServer({ noServer: true });
     server.on('upgrade', (req, socket, head) => {
         const hosts = new Set([`127.0.0.1:${bound}`, `localhost:${bound}`]);
-        const m = /^\/api\/pty\/([0-9a-f-]{36})$/.exec(String(req.url || '').split('?')[0]!);
+        const path = String(req.url || '').split('?')[0]!;
+        const m = /^\/api\/pty\/([0-9a-f-]{36})$/.exec(path);
+        // Voice input's live transcription (speech/stream.ts), under the same guard.
+        const voice = path === SPEECH_STREAM_PATH;
         const origin = String(req.headers.origin || '').replace(/^https?:\/\//, '');
         const ok =
-            !!m &&
+            (!!m || voice) &&
             hosts.has(String(req.headers.host || '')) &&
             hosts.has(origin) &&
             safeEqual(cookie(req.headers.cookie, RUN_COOKIE), keys.run) &&
@@ -210,7 +215,8 @@ export async function startForge(o: ForgeOptions): Promise<ForgeServer> {
             return;
         }
         wss.handleUpgrade(req, socket, head, (ws) => {
-            if (!ctx.ptys.attach(ws, m![1]!)) ws.close(4404, 'unknown session');
+            if (voice) void handleVoiceSocket(ctx, ws);
+            else if (!ctx.ptys.attach(ws, m![1]!)) ws.close(4404, 'unknown session');
         });
     });
     // The periodic update checks start once Forge is listening.
@@ -241,6 +247,8 @@ export async function startForge(o: ForgeOptions): Promise<ForgeServer> {
             wss.close();
             // Each bounded: one stuck close would keep this process alive, and an update's helper waits for it to exit.
             if (!(await withDeadline(ctx.mcp.closeAll(true), CLOSE_STEP_MS)).done) ctx.mcp.killAll();
+            // Voice input's worker, if it ever started, holds the model in memory.
+            await withDeadline(closeSpeech(ctx), CLOSE_STEP_MS);
             if (!(await withDeadline(ctx.browsers.closeAll(), CLOSE_STEP_MS)).done) ctx.browsers.killAll();
             if (!(await withDeadline(ctx.dev.closeAll(), CLOSE_STEP_MS)).done) ctx.dev.abandonAll();
             await new Promise<void>((r) => {

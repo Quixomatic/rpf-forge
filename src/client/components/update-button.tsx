@@ -28,8 +28,9 @@ import {
     updateProgress,
     type UpdateIcon,
 } from '@/lib/update-presentation';
+import { UpdateDetails, type UpdateCard } from './release-notes';
 import { Button } from './ui/button';
-import { DialogClose, DialogContent, DialogRoot, Tip } from './ui/primitives';
+import { DialogClose, DialogContent, DialogRoot } from './ui/primitives';
 
 /**
  * The sidebar footer's update button (design §29, after the reference app's): a round 32px icon button at the end of
@@ -42,7 +43,21 @@ import { DialogClose, DialogContent, DialogRoot, Tip } from './ui/primitives';
  * In the desktop app the app updates itself instead (DesktopUpdateButton, the reference app's sidebar update pill): an
  * offer downloads in the background on a click (a ring fills with the progress), a download installs on a click after
  * a confirmation (the app stops its server, installs silently and starts again).
+ *
+ * Both show what the update brings in a card on the button (release-notes.tsx) once its notes are known.
  */
+
+/**
+ * An app release on GitHub.
+ * @param version the version
+ */
+export const appReleaseUrl = (version: string) => `https://github.com/Quixomatic/rpf-desktop/releases/tag/v${version}`;
+/**
+ * Forge's changelog on GitHub as of an npm release.
+ * @param version the version
+ */
+export const npmReleaseUrl = (version: string) =>
+    `https://github.com/Quixomatic/rpf-forge/blob/v${version}/CHANGELOG.md`;
 
 /** The progress ring around the 32px button: its radius leaves room for the 1.5px stroke inside the box. */
 const RING_RADIUS = 14;
@@ -231,6 +246,7 @@ function NpmUpdateButton() {
     const dismiss = useMutation(trpc.about.dismissUpdate.mutationOptions());
     const reduced = useReducedMotion();
     const [confirming, setConfirming] = React.useState(false);
+    const [cardOpen, setCardOpen] = React.useState(false);
     const st = upd.data ?? null;
     const status = st?.status;
 
@@ -289,6 +305,7 @@ function NpmUpdateButton() {
     const onClick = async () => {
         if (blocked || !st) return;
         if (p.action === 'install') {
+            setCardOpen(false);
             setConfirming(true);
             return;
         }
@@ -306,11 +323,23 @@ function NpmUpdateButton() {
 
     if (!st) return null;
     const label = p.detail ? `${p.title}: ${p.detail}` : p.title;
+    const card: UpdateCard | null =
+        p.filled && st.releaseNotes.length > 0
+            ? {
+                  title: p.title,
+                  detail: p.detail,
+                  notes: st.releaseNotes,
+                  installed: st.current,
+                  href: npmReleaseUrl(st.latest ?? ''),
+              }
+            : null;
     return (
         <>
-            <Tip
-                side="top"
-                label={
+            <UpdateDetails
+                card={card}
+                open={cardOpen}
+                onOpenChange={setCardOpen}
+                tip={
                     p.detail ? (
                         <div className="text-left">
                             <div className="font-medium">{p.title}</div>
@@ -345,7 +374,7 @@ function NpmUpdateButton() {
                         onTurn={() => setLatched(continueCheckSpin(status === 'checking', reduced))}
                     />
                 </button>
-            </Tip>
+            </UpdateDetails>
             <UpdateConfirmDialog
                 open={confirming}
                 version={st.latest ?? ''}
@@ -516,6 +545,7 @@ function DesktopUpdateButton() {
     const reduced = useReducedMotion();
     const [pending, setPending] = React.useState(false);
     const [confirming, setConfirming] = React.useState(false);
+    const [cardOpen, setCardOpen] = React.useState(false);
     const status = state?.status;
 
     // As the npm button: the spin latches on with a check and lets go at the end of a turn.
@@ -544,12 +574,22 @@ function DesktopUpdateButton() {
     const blocked = disabled || pending;
     const filled = details && !showChecking;
 
-    /** Offers the restart once a download finished. */
+    /** Asks before the restart. */
+    const confirmInstall = () => {
+        setCardOpen(false);
+        setConfirming(true);
+    };
+
+    /** Offers the restart once a download finished: the card opens with it, or without notes a toast. */
     const offerRestart = (s: DesktopUpdateState) => {
+        if (s.releaseNotes.length > 0) {
+            setCardOpen(true);
+            return;
+        }
         const version = getDesktopUpdateDownloadedVersion(s);
         toast.success(version ? `Update ${version} downloaded` : 'Update downloaded', {
             description: 'Restart Forge to install it.',
-            action: { label: 'Restart', onClick: () => setConfirming(true) },
+            action: { label: 'Restart', onClick: confirmInstall },
         });
     };
 
@@ -557,7 +597,7 @@ function DesktopUpdateButton() {
         const bridge = desktopUpdateBridge();
         if (blocked || !bridge || !state) return;
         if (action === 'install') {
-            setConfirming(true);
+            confirmInstall();
             return;
         }
         setPending(true);
@@ -574,11 +614,29 @@ function DesktopUpdateButton() {
 
     if (!state) return null;
     const label = detail ? `${title}: ${detail}` : title;
+    const offered = state.downloadedVersion ?? state.availableVersion;
+    const card: UpdateCard | null =
+        filled && offered && state.releaseNotes.length > 0
+            ? {
+                  title,
+                  notes: state.releaseNotes,
+                  installed: state.currentVersion,
+                  omitted: state.omittedReleaseCount,
+                  href: appReleaseUrl(offered),
+                  action: action === 'install' && (
+                      <Button size="xs" disabled={blocked} onClick={confirmInstall}>
+                          Restart to update
+                      </Button>
+                  ),
+              }
+            : null;
     return (
         <>
-            <Tip
-                side="top"
-                label={
+            <UpdateDetails
+                card={card}
+                open={cardOpen}
+                onOpenChange={setCardOpen}
+                tip={
                     detail ? (
                         <div className="text-left">
                             <div className="font-medium">{title}</div>
@@ -614,7 +672,7 @@ function DesktopUpdateButton() {
                         onTurn={() => setLatched(status === 'checking' && !reduced)}
                     />
                 </button>
-            </Tip>
+            </UpdateDetails>
             <DesktopUpdateConfirmDialog
                 open={confirming}
                 state={state}

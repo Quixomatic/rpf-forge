@@ -113,9 +113,19 @@ export function removeQueued(chatId: string, id: string): void {
     updateQueue(chatId, (q) => ({ ...q, items: q.items.filter((m) => m.id !== id) }));
 }
 
-/** Replaces a queued message's text (Edit, then "Update queued message"). */
-export function updateQueued(chatId: string, id: string, text: string): void {
-    updateQueue(chatId, (q) => ({ ...q, items: q.items.map((m) => (m.id === id ? { ...m, text } : m)) }));
+/**
+ * Replaces a queued message's text (Edit, then "Update queued message"). It keeps its attachments, and takes the ones
+ * added while editing (an annotation's screenshot, a pasted image).
+ * @param chatId the chat
+ * @param id the queued message
+ * @param text its new text
+ * @param files the attachments to add
+ */
+export function updateQueued(chatId: string, id: string, text: string, files: AttachmentFilePart[] = []): void {
+    updateQueue(chatId, (q) => ({
+        ...q,
+        items: q.items.map((m) => (m.id === id ? { ...m, text, files: [...m.files, ...files] } : m)),
+    }));
 }
 
 /** Moves a queued message to the front (it goes next). */

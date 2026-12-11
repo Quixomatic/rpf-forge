@@ -42,6 +42,28 @@ export function commandPrefix(cmd: string): string {
 /** Shell metacharacters that chain, pipe, redirect or substitute: a command using them is never on the read list. */
 const META = /[;&|<>`]|\$\(|\$\{|\r|\n/;
 
+/** rpf as a command word: `rpf`, `rpf.cmd`, `node_modules/.bin/rpforge`, `@quixomatic/rpf@latest`. */
+const RPF_WORD = /^(?:.*[\\/])?rpf(?:orge)?(?:@[^\\/]*)?(?:\.(?:exe|cmd|ps1))?$/i;
+
+/**
+ * Whether any command of a line is rpf's `push`, however rpf is started (npx with options, a path, a script file) and
+ * whatever options come before `push`.
+ * @param line the command line
+ */
+function runsRpfPush(line: string): boolean {
+    return line.split(/[;&|\r\n]+/).some((part) => {
+        const w = words(part);
+        const at = w.findIndex((x) => RPF_WORD.test(x));
+        if (at < 0) return false;
+        // The subcommand is the first word that is neither an option nor, perhaps, an option's value.
+        for (let i = at + 1; i < w.length; i++) {
+            if (w[i]!.toLowerCase() === 'push') return true;
+            if (!w[i]!.startsWith('-') && !w[i - 1]!.startsWith('-')) return false;
+        }
+        return false;
+    });
+}
+
 /** Script names in package.json that count as checks (they read and report, and don't change files by design). */
 const CHECK_SCRIPT = /^(lint|test|tests|typecheck|type-check|check|format:check|prettier:check|tsc)$/;
 
@@ -64,7 +86,7 @@ export function classifyCommand(cmd: string, root: string, instanceHosts: string
     if (rpf && rpfSub === 'push')
         return { kind: 'refused', prefix, reason: 'Pushes run from the push dialog (plan, review, then push)' };
     // Instance- or credential-reaching, anywhere in the line (a chained `&& rpf push` counts too).
-    if (/\brpf(orge)?(\.exe)?\s+push\b/i.test(line))
+    if (/\brpf(orge)?(\.exe)?\s+push\b/i.test(line) || runsRpfPush(line))
         return { kind: 'refused', prefix, reason: 'Pushes run from the push dialog (plan, review, then push)' };
     const instanceWords =
         /\b(rpf|rpforge)\s+(seed|init|pull|resolve|rename|auth|workspace\s+(push|pull|resolve|rename))\b|\bnow-sdk\b|\bsnc\b/i;

@@ -58,6 +58,8 @@ What Forge does:
 - **Agent browser.** The agent drives the preview in its own read-only browser (Chrome or Edge, headless by default)
   through rpf's MCP tools, with a live view in the Agent tab. Instance writes from that browser are refused unless you
   turn on browser writes for the chat and approve each one.
+- **Voice input.** In the [desktop app](https://github.com/Quixomatic/rpf-desktop), dictate into the composer; speech
+  becomes text on your computer. Off until you turn it on in Settings › Voice. `rpf forge` from npm doesn't include it.
 - **Plans.** A plan file in `.plans/` is reviewed, checked and approved explicitly, then built phase by phase. An edit
   after approval stops the build until you approve again.
 - **References and compare.** Design references (images, captured pages, linked source folders) and comparisons of a

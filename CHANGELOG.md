@@ -5,7 +5,60 @@ every release round gives all of them the same version.
 
 ## 1.0.11 (unreleased)
 
+- **Voice input, in the desktop app.** Dictate into the chat composer: your speech becomes text on your own computer,
+  and no audio leaves it. It is off until you turn on Settings › Voice › "Voice input (on this computer)", which asks
+  for your language, downloads a speech model with its size and progress shown, and lets you pick a microphone. Models
+  come from Hugging Face at fixed versions and are checked by size and SHA-256.
+    - The mic sits next to Send. Recording shows the time against the 5-minute limit, a waveform, and your words as you
+      speak, with Cancel and Finish. Ctrl/⌘+Shift+D starts and finishes it (tap, or hold to talk), Esc cancels, and Send
+      while you speak sends once the words are in. A failed recording says why and offers to record again. If the speech
+      engine itself stops, the composer says what to do about it, with the install link when the PC's Microsoft Visual C++
+      runtime is too old.
+    - Settings › Voice has the model list with each model's size, accuracy, speed and license, the microphone order,
+      silence filtering, filler word removal, hardware, and a dictionary of your own names and terms.
+    - While it is off, nothing of it loads or runs. `rpf forge` from npm doesn't include the speech engine and says that
+      voice input needs the desktop app.
+- **The update button shows what's new.** When an update is available, pointing at the button (or tabbing to it) opens a
+  card with the new version's changes and those of the four versions before it, grouped by Forge, CLI and MCP, Preview
+  and Desktop app. Settings › About has the same list. In the desktop app the card opens by itself once the update is
+  downloaded, with "Restart to update". With `rpf forge` from npm the notes come from the public changelogs; offline,
+  the update is offered without them.
+- The chat composer has a strip under it, always visible, with the chat's settings and usage: Build / Plan, Safety, the
+  history to compact, and the cost. It mirrors the banner above the composer. The composer itself keeps what every
+  message uses: attach, the model picker, and send / stop. The controls stay in place at every width and while an
+  approval waits; in a narrow chat the chips show their icons only (screen readers still get the names), and the cost
+  truncates. Compacting waits while an approval is open.
+- Claude's questions all reach you. A call with several questions shows them one after the other ("2 of 3") and sends
+  every answer back; only the first one used to be asked. The card shows the question's title, what each choice means
+  and its preview, and lets you pick several where the question allows it.
+- The send button no longer shrinks to an oval in a narrow chat, and the model name truncates instead of pushing it.
+- A narrow chat column beside the sidebar and right panel uses small side margins (before, only a narrow window did),
+  and a pending approval there shows what it asks on its own line above Decline and Approve.
+
+- Build messages say what sent them. Approve still sends "PLEASE IMPLEMENT PHASE 1 …"; the Build button now sends
+  "RESUME BUILDING PHASE 2 …" and a phase Forge starts by itself "CONTINUE WITH PHASE 2 …". Each one, and the agent's
+  instructions, say it is never approval to push or publish.
+- A build no longer runs past a question the agent asks in plain text: it stops, says so on the plan's card, and offers
+  Build for when you have answered. A polite "let me know if you want changes" doesn't stop it.
+- When Forge can't start the next phase (the request failed, or the finished turn never closed), the chat and the
+  plan's card say why, with the Build button. Before, the build just stopped.
+- Own-key models can give the choices of a question a description and a preview too, and two questions asked in one step
+  are answered together.
+- Saving chats, settings and the project list waits out a file that a virus scanner or an indexer has open on Windows,
+  instead of failing.
+- The Diff tab's "vs git HEAD" says "No commits yet" in a new repository (it listed every file as added), "Not a git
+  repository" in a plain folder, and why when git doesn't answer.
+- A CLAUDE.md that only repeats AGENTS.md (a copy, or just `@AGENTS.md`) isn't sent to the agent twice, and `@path`
+  lines in either file bring in the project file they name.
+- The floating agent preview comes up for every page the agent opens, also with models that reuse call ids and in a chat
+  you open while its turn runs.
+- A Preview annotation sent while you edit a queued message keeps its screenshot.
+- Undo merges in Forge's own data folder instead of the system's temp folder, and clears it afterwards.
+- The agent's shell refuses more spellings of `rpf push`, such as `npx -y @quixomatic/rpf push` and
+  `rpf --workspace . push`. These used to ask for approval.
+
 ## 1.0.10 (2026-12-09)
+
 - The chat's work rows show rpf's new `dev_snapshot` ("Read the page", with its refs count, or its changes for a
   delta) and expand to the snapshot's lines as text; `dev_act` rows show what the action changed ("3 changes",
   "no change", "navigated") and expand to those lines above the raw result.
@@ -25,6 +78,7 @@ every release round gives all of them the same version.
   this package.
 
 ## 1.0.8 (2026-12-06)
+
 - The agent mini player (the floating view of the agent's browser in the chat) now moves and resizes like T3 Code's
   preview mini player (`preview/previewMiniPlayerLayout.ts`, `preview/previewMiniPlayerGesture.ts`,
   `chat/chatCanvasLayout.ts`). Drag it by its header; the drag starts after 6 px and keeps it 12 px inside the chat

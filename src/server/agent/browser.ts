@@ -328,7 +328,8 @@ export class BrowserManager {
         let proc!: ChildProcess;
         while (!port && Date.now() < end) {
             rmSync(portFile, { force: true });
-            const p = spawn(exe, args, { stdio: 'ignore' });
+            // Only the headless browser: hiding the visible one would start it without its window.
+            const p = spawn(exe, args, { stdio: 'ignore', windowsHide: headless });
             proc = p;
             this.procs.add(p);
             p.once('exit', () => this.procs.delete(p));

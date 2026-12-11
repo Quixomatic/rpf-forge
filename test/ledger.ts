@@ -4,7 +4,7 @@
  *
  *   bun run test/ledger.ts
  */
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Ledger, mergeText, undoEdit } from '#src/server/ledger.ts';
@@ -45,10 +45,15 @@ writeFileSync(f, 'a\nb\nc\nd\ne\nf\ng\nh\n');
 const early = write('a\nB\nc\nd\ne\nf\ng\nh\n');
 write('a\nB\nc\nd\ne\nf\nG\nh\n', { turnId: 't2' });
 r = undoEdit(L, pid, root, early, 'c1');
-const m = mergeText('x', 'x', 'x');
+const m = mergeText(L.scratchDir(pid), 'x', 'x', 'x');
 if (!m) console.log('skip  three-way tests (git not available)');
 else {
     ok('three-way: only the earlier edit is reversed', r.ok && read() === 'a\nb\nc\nd\ne\nf\nG\nh\n', String(read()));
+
+    ok(
+        "the merge worked in Forge's own folder and cleaned up",
+        L.scratchDir(pid).startsWith(home) && readdirSync(L.scratchDir(pid)).length === 0
+    );
 
     // 4. a conflicting reverse writes nothing
     writeFileSync(f, 'x\n');

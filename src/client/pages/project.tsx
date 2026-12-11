@@ -51,9 +51,9 @@ function DraftHero({ projectId, name }: { projectId: string; name: string }) {
     const def = settings.data?.projects[projectId]?.chat || settings.data?.defaults.chat || null;
     const current = model || def;
     return (
-        <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+        <div className="@container/chat flex min-h-0 min-w-0 flex-1 flex-col">
             <ChatHeader title="New chat" projectName={name} projectId={projectId} />
-            <div className="flex min-h-0 flex-1 flex-col px-3 sm:px-12">
+            <div className="flex min-h-0 flex-1 flex-col px-3 @min-[34rem]/chat:px-12">
                 <div className="shrink-0" style={{ flexBasis: 'max(0px, calc(50% - 5rem))' }} />
                 <div className="mx-auto flex w-full max-w-5xl flex-col items-center pb-4">
                     <WelcomeHint />

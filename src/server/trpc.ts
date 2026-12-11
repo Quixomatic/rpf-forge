@@ -7,7 +7,7 @@ import { gitInfo, listTree, searchFiles } from './project-info.ts';
 import { resolveInRoot, writeRefusal } from './agent/sandbox.ts';
 import { ofChat, sha, undoEdit } from './ledger.ts';
 import { SYNC_INTERVALS } from '#src/shared/sync-interval.ts';
-import { changedFiles, fileDiff, overlaps } from './diffs.ts';
+import { changedFiles, fileDiff, headState, overlaps } from './diffs.ts';
 import { compactChat } from './agent/compact.ts';
 import { chatUsage, priceFor, rangeDays, readAllUsage, usageReport, usageSlices } from './usage.ts';
 import { fetchModels, testConnection } from './connections.ts';
@@ -43,6 +43,16 @@ import { declareModuleLine, importTargets } from '@quixomatic/rpf-core/workspace
 import { readAttachment, saveAttachment } from './attachments.ts';
 import { listAnnotations, saveAnnotation } from '@quixomatic/rpf-core/annotations/store.ts';
 import { describeReferenceImage, visionHelper } from './describe.ts';
+import {
+    clientVoiceSettings,
+    disableVoice,
+    enableVoice,
+    removeVoicePack,
+    speechFor,
+    updateVoiceSettings,
+    voiceCall,
+} from './speech/index.ts';
+import { VoiceSettingsPatch } from './speech/settings.ts';
 
 /** A Claude turn's approval or question whose waiting turn is gone (it ended, or Forge restarted). */
 export const SDK_ANSWER_EXPIRED =
@@ -98,6 +108,9 @@ function profilesOr412(ctx: ForgeContext): ProfilesApi {
 function efforts(kind: string) {
     return kind === 'claude-subscription' ? CLAUDE_EFFORTS : [];
 }
+
+/** A speech model by its catalog id. */
+const VoiceModelId = z.object({ modelId: z.string().min(1).max(160) });
 
 /** The wizard's extras (rpf init's "Also write"). */
 const Extras = z.object({
@@ -1657,6 +1670,10 @@ export const router = t.router({
                 })
             )
             .query(({ ctx, input }) => changedFiles(ctx, input.projectId, input.chatId, input.scope, input.turnId)),
+        /** What "vs git HEAD" compares with: a commit, or why there is none. */
+        head: proc
+            .input(z.object({ projectId: z.string() }))
+            .query(({ ctx, input }) => headState(ctx, input.projectId)),
         file: proc
             .input(
                 z.object({
@@ -1960,6 +1977,42 @@ export const router = t.router({
                 })),
             efforts: efforts(c.kind),
         }));
+    }),
+
+    /**
+     * Settings › Voice and voice setup (src/server/speech/). The model list, downloads and the switch work
+     * while voice is off (setup downloads the pack first); recordings, model loads and GPU discovery start the engine.
+     */
+    voice: t.router({
+        status: proc.query(({ ctx }) => voiceCall(() => speechFor(ctx).status())),
+        settings: proc.query(({ ctx }) => clientVoiceSettings(ctx)),
+        updateSettings: proc.input(VoiceSettingsPatch).mutation(({ ctx, input }) => updateVoiceSettings(ctx, input)),
+        models: proc
+            .input(z.object({ includeBenchmarks: z.boolean().optional() }).optional())
+            .query(({ ctx, input }) => voiceCall(() => speechFor(ctx).models(!!input?.includeBenchmarks))),
+        /** Downloads a model with the silence model; resolves when both are verified (or the download was cancelled). */
+        download: proc
+            .input(VoiceModelId)
+            .mutation(({ ctx, input }) => voiceCall(() => speechFor(ctx).downloadModel(input.modelId))),
+        cancelDownload: proc
+            .input(VoiceModelId)
+            .mutation(({ ctx, input }) => voiceCall(() => speechFor(ctx).cancelDownload(input.modelId))),
+        select: proc
+            .input(VoiceModelId)
+            .mutation(({ ctx, input }) => voiceCall(() => speechFor(ctx).selectModel(input.modelId))),
+        remove: proc
+            .input(VoiceModelId)
+            .mutation(({ ctx, input }) => voiceCall(() => speechFor(ctx).removeModel(input.modelId))),
+        /** Uses a model file already on this computer (a file, or a folder searched for catalog files). */
+        link: proc
+            .input(z.object({ path: z.string().min(1).max(2000) }))
+            .mutation(({ ctx, input }) => voiceCall(() => speechFor(ctx).linkModels(input.path))),
+        /** Turns voice input on once the pack is verified (PRECONDITION_FAILED names what's missing). */
+        enable: proc.mutation(({ ctx }) => voiceCall(() => enableVoice(ctx))),
+        /** Turns voice input off: the model unloads, the files stay. */
+        disable: proc.mutation(({ ctx }) => voiceCall(() => disableVoice(ctx))),
+        /** Deletes every model file and the silence model; voice turns off. */
+        removePack: proc.mutation(({ ctx }) => voiceCall(() => removeVoicePack(ctx))),
     }),
 
     /** The live event channel (SSE). Reconnects resume after the last event id. */

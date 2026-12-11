@@ -29,11 +29,14 @@ import { SettingsRow, SettingsSection } from './settings-providers';
 import {
     DesktopUpdateConfirmDialog,
     UpdateConfirmDialog,
+    appReleaseUrl,
     checkDesktopUpdate,
     downloadDesktopUpdate,
     installDesktopUpdateWithToast,
+    npmReleaseUrl,
     startUpdate,
 } from '@/components/update-button';
+import { ReleaseLink, ReleaseNotesList } from '@/components/release-notes';
 import {
     canCheckForUpdate,
     desktopUpdateBridge,
@@ -42,7 +45,6 @@ import {
     isDesktopUpdateButtonDisabled,
     resolveDesktopUpdateButtonAction,
     useDesktopUpdateState,
-    type DesktopUpdateState,
 } from '@/lib/desktop-update';
 
 /**
@@ -808,6 +810,7 @@ export function AboutSettings() {
                 </SettingsRow>
                 {!appUpdates && st && ['available', 'updating'].includes(st.status) && <UpdateRow st={st} />}
             </SettingsSection>
+            <UpdateNotesSection appUpdates={appUpdates} npm={st} />
             <SettingsSection title="Legal">
                 <SettingsRow title="Open-source licenses" description="Notices for the libraries bundled in Forge.">
                     <Button size="sm" variant="outline" onClick={() => openSettings('licenses')}>
@@ -821,7 +824,7 @@ export function AboutSettings() {
 
 /**
  * The desktop app update's line under Version (the reference app's About: "Update available." or why updates are
- * off), with an install that didn't apply and the offered release's notes.
+ * off), with an install that didn't apply. Its notes are in UpdateNotesSection.
  */
 function DesktopUpdateDescription() {
     const state = useDesktopUpdateState();
@@ -848,34 +851,41 @@ function DesktopUpdateDescription() {
             {state.errorContext && state.message && offered && (
                 <span className="block text-destructive-foreground">{state.message}</span>
             )}
-            {offered && state.releaseNotes.length > 0 && <DesktopReleaseNotes state={state} />}
         </>
     );
 }
 
 /**
- * The offered release's notes (a few items per release).
- * @param p.state the update state
+ * What the offered update brings, with the versions before it, in a box that scrolls. Nothing without an offer or
+ * notes.
+ * @param p.appUpdates the desktop app updates itself (its own updater's notes); else npm's updater state
+ * @param p.npm the npm updater's state
  */
-function DesktopReleaseNotes({ state }: { state: DesktopUpdateState }) {
+function UpdateNotesSection(p: { appUpdates: boolean; npm: RouterOutputs['about']['update'] | undefined }) {
+    const app = useDesktopUpdateState();
+    const offered = p.appUpdates
+        ? app && (app.downloadedVersion ?? app.availableVersion)
+        : p.npm && ['available', 'updating'].includes(p.npm.status) && p.npm.latest;
+    const notes = (p.appUpdates ? app?.releaseNotes : p.npm?.releaseNotes) ?? [];
+    if (!offered || !notes.length) return null;
     return (
-        <span className="mt-1 block space-y-1">
-            {state.releaseNotes.map((n) => (
-                <span key={n.version} className="block">
-                    <span className="font-medium text-foreground/80">{n.version}</span>
-                    {n.intro && <span className="block">{n.intro}</span>}
-                    {n.items.length > 0 && (
-                        <span className="block">
-                            {n.items.map((item) => (
-                                <span key={item} className="block before:mr-1 before:content-['•']">
-                                    {item}
-                                </span>
-                            ))}
-                        </span>
-                    )}
-                </span>
-            ))}
-        </span>
+        <SettingsSection
+            title={`What's new in ${offered}`}
+            action={<ReleaseLink href={p.appUpdates ? appReleaseUrl(offered) : npmReleaseUrl(offered)} />}
+        >
+            <div
+                tabIndex={0}
+                role="region"
+                aria-label="Release notes"
+                className="max-h-[28rem] overflow-y-auto px-3 py-3 outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset sm:px-4"
+            >
+                <ReleaseNotesList
+                    notes={notes}
+                    installed={(p.appUpdates ? app?.currentVersion : p.npm?.current) ?? ''}
+                    omitted={p.appUpdates ? app?.omittedReleaseCount : 0}
+                />
+            </div>
+        </SettingsSection>
     );
 }
 

@@ -29,6 +29,7 @@ import { ProjectPage } from './pages/project';
 import { SettingsModal } from './pages/settings';
 import { UsageModal } from './pages/usage';
 import { useOpenSettings } from './lib/settings-nav';
+import { GlobalVoiceIndicator, useVoiceOn } from './lib/voice';
 import { startDesktopChrome, useDesktopMenuActions, useDesktopShellStyle, isDesktop } from './lib/desktop';
 import { NewProjectDialog } from './components/new-project';
 import { CommandPalette } from './components/command-palette';
@@ -137,6 +138,7 @@ function Shell() {
     useShortcuts(((settings.data as any)?.keybindings || []) as KeyOverrides);
     useFirstRunGate();
     useDesktopMenuActions(openSettings);
+    const voiceOn = useVoiceOn();
     const desktopStyle = useDesktopShellStyle();
     // Settings › Diffs colors: one attribute on <html> switches the diff tokens (styles.css).
     const diffColors = (settings.data as any)?.diffs?.colors || 'red-green';
@@ -156,6 +158,11 @@ function Shell() {
             <NewProjectDialog />
             <CommandPalette />
             <ForgeToaster />
+            {voiceOn && (
+                <React.Suspense fallback={null}>
+                    <GlobalVoiceIndicator />
+                </React.Suspense>
+            )}
             {search.settings === 'usage' ? (
                 <UsageModal
                     onClose={() => openSettings(null)}

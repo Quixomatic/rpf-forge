@@ -123,6 +123,7 @@ export class PtyManager {
         const mod = loadPty();
         let s: Session;
         if (mod) {
+            // no-windows-hide: a pseudo terminal has no console window, and node-pty has no such option.
             const p = mod.spawn(shell.file, shell.args, {
                 name: 'xterm-256color',
                 cols,

@@ -557,6 +557,8 @@ try {
         const ta = await mk('d1', 'build');
         const tb = await mk('d2', 'research');
         const tp = await srv.ctx.mcp.tools(pid, safety, 'x', undefined, false, {});
+        const opened: string[] = [];
+        const off = srv.ctx.bus.on((e) => e.type === 'agent' && e.openedBy && opened.push(e.openedBy));
         await (ta.tools.dev_open as any).execute({ route: 'a' }, {});
         await (tb.tools.dev_open as any).execute({ route: 'b' }, {});
         await (tp.tools.dev_open as any).execute({ route: 'p', page: 'mine' }, {});
@@ -570,6 +572,18 @@ try {
         ok(
             'browser: the page key is not the child model to choose',
             !(ta.tools.dev_open as any).inputSchema.jsonSchema.properties.page
+        );
+        off();
+        ok('browser: each dev_open says which chat opened the page', opened.join() === 'x:d1,x:d2,x', opened.join());
+        // An own-key agent can plan a push, never make one (Claude's gate: test/claude.ts; the shell: test/commands.ts).
+        const n = calls.length;
+        const real = await (tp.tools.workspace_push as any).execute({ dryRun: false, planHash: 'abc' }, {});
+        ok('mcp: a push with a plan hash is refused before it reaches rpf', real.refused && calls.length === n, real);
+        await (tp.tools.workspace_push as any).execute({ dryRun: false, force: true }, {});
+        ok(
+            'mcp: any other workspace_push goes out as a dry run',
+            calls.length === n + 1 && calls[n].arguments.dryRun === true,
+            JSON.stringify(calls[n])
         );
         ok('mcp: children never get workspace_push', !ta.tools.workspace_push && !!tp.tools.workspace_push);
         ok('mcp: researchers keep the read tools', !!tb.tools.search_docs);

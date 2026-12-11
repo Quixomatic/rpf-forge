@@ -1,6 +1,7 @@
-import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { tool, type ToolSet } from 'ai';
+import { renameRetry } from '@quixomatic/rpf-core/fs-replace.ts';
 import { z } from 'zod';
 import { MAX_WRITE_BYTES, SKIP_DIRS, SandboxError, resolveInRoot, resolveReadable, writeRefusal } from './sandbox.ts';
 
@@ -328,7 +329,7 @@ export function fileTools(
                 if (!existsSync(a.abs)) return { error: `${a.rel} not found` };
                 if (existsSync(b.abs)) return { error: `${b.rel} already exists` };
                 mkdirSync(dirname(b.abs), { recursive: true });
-                renameSync(a.abs, b.abs);
+                renameRetry(a.abs, b.abs);
                 return { from: a.rel, to: b.rel };
             },
         }),

@@ -10,6 +10,8 @@ import { blobMediaType, readBlob } from './agent/mcp.ts';
 import { resolveInRoot } from './agent/sandbox.ts';
 import { AttachmentError, readAttachment, saveAttachment } from './attachments.ts';
 import { HandoffError, handleHandoff, type HandoffRequest } from './host.ts';
+import { transcribeRequest } from './speech/index.ts';
+import { SPEECH_TRANSCRIBE_PATH } from '#src/shared/speech.ts';
 import { getRef, REF_IMAGE_TYPES, resolveInRef } from '@quixomatic/rpf-core/refs/refs.ts';
 import { evidenceFile } from '@quixomatic/rpf-core/compare/evidence.ts';
 
@@ -116,6 +118,12 @@ export function createApp(ctx: ForgeContext, keys: Keys, appDir: string, port: (
             if (e instanceof RunError) return c.json({ code: e.code, message: e.message }, e.status as 400);
             return c.json({ code: 'failed', message: (e as Error).message }, 500);
         }
+    });
+
+    // Voice input's one-shot transcription (speech/index.ts; live recordings use the /ws/voice socket).
+    app.post(SPEECH_TRANSCRIBE_PATH, async (c) => {
+        const r = await transcribeRequest(ctx, new Uint8Array(await c.req.arrayBuffer()));
+        return c.json(r.json, r.status);
     });
 
     // Screenshots and other blobs of a project (content-addressed, read-only; <img> can't send the CSRF header).

@@ -13,6 +13,7 @@ import {
     isPlanPath,
     parityGate,
     parityStatus,
+    parseBuildMessage,
     parsePlan,
     phaseDone,
     planHash,
@@ -473,8 +474,53 @@ export async function approvePlan(
         chatId: target.id,
         planId: targetRec.id,
         phase: phase?.id ?? null,
-        text: implementPrompt(rec.path, content, phase?.id),
+        text: implementPrompt(rec.path, content, phase?.id, 'first'),
     };
+}
+
+/**
+ * The text a turn ends with: everything after its last tool call.
+ * @param parts the assistant message's parts
+ */
+function closingText(parts: any[]): string {
+    const from = parts.findLastIndex((p) => typeof p.type === 'string' && /^(tool-|dynamic-tool)/.test(p.type));
+    return parts
+        .slice(from + 1)
+        .filter((p) => p.type === 'text')
+        .map((p) => p.text)
+        .join('\n\n');
+}
+
+/** Ways to hand the turn to the user without a question mark. Offers ("let me know if you want changes") aren't. */
+const WAITS_FOR_USER = [
+    /\bplease (?:confirm|choose|pick|decide|answer|reply|clarify|advise)\b/i,
+    /\b(?:please )?(?:tell me|let me know) (?:which|whether|where|who|when|what (?!you think))/i,
+    /\b(?:wait(?:ing)?|hold(?:ing)?|paus(?:e|ing)) (?:here )?(?:for|until) (?:you\b|your\b)/i,
+    /\bI(?:'ll| will)? need (?:you to|your (?:answer|decision|input|choice|confirmation|go-ahead))\b/i,
+    /\bonce you(?:'ve| have)? (?:confirm|answer|decide|repl(?:y|ie))(?:e?d)?\b/i,
+];
+
+/**
+ * Whether a reply ends by asking the user something: a question, or words that wait for an answer, in its last two
+ * paragraphs. Code, quotes, headings and tables don't count, and neither does a polite offer.
+ * @param text the turn's closing text
+ */
+export function asksTheUser(text: string): boolean {
+    const prose = String(text || '')
+        .replace(/\r\n/g, '\n')
+        .replace(/^[ \t]*(```|~~~)[\s\S]*?(?:^[ \t]*\1[^\n]*$|$(?![\s\S]))/gm, '')
+        .replace(/`[^`\n]*`/g, 'code')
+        .replace(/\u2019/g, "'")
+        .split('\n')
+        .filter((l) => !/^\s*(?:>|#{1,6}\s|\|)/.test(l))
+        .join('\n');
+    const end = prose
+        .split(/\n\s*\n/)
+        .filter((p) => p.trim())
+        .slice(-2)
+        .join('\n');
+    // A question mark that ends a sentence (URLs and `a ? b : c` don't), with markdown or a bracket after it at most.
+    return /[^\s?]\?+[*_)\]]*(?=\s|$)/.test(end) || WAITS_FOR_USER.some((re) => re.test(end));
 }
 
 /** What happens after a build turn: carry on with the next phase, wait, or nothing to do. */
@@ -486,7 +532,8 @@ export type NextStep =
 
 /**
  * Auto-continue (§6.6), decided after a build turn ends: when the phase's items are all ticked and nothing else
- * stops it, the next phase's message; otherwise why it stops (a failed turn, a pending approval or question, Stop, a
+ * stops it, the next phase's message; otherwise why it stops (a failed turn, a pending approval, a question on a card
+ * or in the reply's text, Stop, a
  * plan changed since approval, open items, a workspace_check with problems other than records pointing at pages a later
  * phase creates, parity items of the phase not passed (§9.4), "Pause after each phase"). The reason is kept on the
  * plan for the card. Only a turn that was building this plan counts.
@@ -503,7 +550,7 @@ export function nextPhase(ctx: ForgeContext, project: { id: string; path: string
     if (!rec) return { action: 'none' };
     const lastUser = [...chat.messages].reverse().find((m) => m.role === 'user');
     const lastText = (lastUser?.parts || []).map((p: any) => (p.type === 'text' ? p.text : '')).join('');
-    if (!lastText.startsWith('PLEASE IMPLEMENT') || !lastText.includes(`(${rec.path})`)) return { action: 'none' };
+    if (parseBuildMessage(lastText)?.path !== rec.path) return { action: 'none' };
     const stop = (reason: string): NextStep => {
         rec.stopped = reason;
         ctx.store.saveChat(project.id, chat);
@@ -528,9 +575,15 @@ export function nextPhase(ctx: ForgeContext, project: { id: string; path: string
     const plan = parsePlan(content);
     const at = plan.phases.findIndex((p) => p.id === rec.phase);
     const current = at >= 0 ? plan.phases[at]! : null;
-    if (current && !phaseDone(current)) {
-        const open = current.items.filter((i) => !i.done).length;
-        return stop(`Phase ${current.id} has ${open} open item${open === 1 ? '' : 's'}.`);
+    const next = plan.phases.slice(at + 1).find((p) => !phaseDone(p));
+    const open = !!current && !phaseDone(current);
+    // A question in plain text stops the build like an open question card: the next build message would otherwise be
+    // the only thing the agent hears back. After the last phase there is nothing to hold.
+    if ((open || next) && asksTheUser(closingText(parts)))
+        return stop('The agent asked you something: answer it in the chat, then go on building.');
+    if (current && open) {
+        const left = current.items.filter((i) => !i.done).length;
+        return stop(`Phase ${current.id} has ${left} open item${left === 1 ? '' : 's'}.`);
     }
     // The phase's last workspace_check (when it ran) must be clean, except for records that point at pages a later
     // phase creates (a menu item for a page phase 4 builds): those are expected mid-build.
@@ -556,7 +609,6 @@ export function nextPhase(ctx: ForgeContext, project: { id: string; path: string
             `${current ? `Phase ${current.id}` : 'The plan'} waits on parity item${gate.blocking.length === 1 ? '' : 's'} ${list}${gate.blocking.length > 6 ? ', …' : ''}: compare with ref_compare and record each with plan_check.`
         );
     }
-    const next = plan.phases.slice(at + 1).find((p) => !phaseDone(p));
     if (!next) {
         rec.status = 'completed';
         delete rec.stopped;
@@ -572,7 +624,12 @@ export function nextPhase(ctx: ForgeContext, project: { id: string; path: string
     delete rec.stopped;
     ctx.store.saveChat(project.id, chat);
     ctx.bus.emit({ type: 'chats', projectId: project.id });
-    return { action: 'continue', planId: rec.id, phase: next.id, text: implementPrompt(rec.path, content, next.id) };
+    return {
+        action: 'continue',
+        planId: rec.id,
+        phase: next.id,
+        text: implementPrompt(rec.path, content, next.id, 'continue'),
+    };
 }
 
 /**
@@ -610,5 +667,5 @@ export function buildPhase(
     chat.interactionMode = 'build';
     ctx.store.saveChat(project.id, chat);
     ctx.bus.emit({ type: 'chats', projectId: project.id });
-    return { text: implementPrompt(rec.path, content, ph?.id), phase: ph?.id ?? null };
+    return { text: implementPrompt(rec.path, content, ph?.id, 'again'), phase: ph?.id ?? null };
 }

@@ -138,6 +138,8 @@ export async function changedFiles(
     };
     if (scope === 'head') {
         const git = await gitInfo(root);
+        // Without a commit there is nothing to compare with: every file would show as added (headState says why).
+        if (git.unborn) return [];
         for (const path of Object.keys(git.changes)) push(path, gitHead(root, path), readCurrent(root, path), 'git');
     } else if (scope === 'instance') {
         const base = instanceBase(root);
@@ -157,6 +159,26 @@ export async function changedFiles(
         }
     }
     return files.sort((a, b) => a.path.localeCompare(b.path));
+}
+
+/** What the git HEAD scope has to compare with. */
+export interface HeadState {
+    state: 'ready' | 'no-commits' | 'no-repository' | 'unavailable';
+    /** Why git could not answer (`unavailable`). */
+    problem?: string;
+}
+
+/**
+ * Whether a project has a git HEAD to compare with, for the Diff tab's empty states.
+ * @param ctx the server context
+ * @param projectId the project
+ */
+export async function headState(ctx: ForgeContext, projectId: string): Promise<HeadState> {
+    const project = ctx.store.project(projectId);
+    if (!project) return { state: 'no-repository' };
+    const git = await gitInfo(project.path);
+    if (git.repo) return { state: git.unborn ? 'no-commits' : 'ready' };
+    return git.problem ? { state: 'unavailable', problem: git.problem } : { state: 'no-repository' };
 }
 
 /** Base and current text of one file in a scope (for the diff view). */

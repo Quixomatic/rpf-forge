@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { useParams } from '@tanstack/react-router';
-import { FileDiffIcon, HandIcon, SquarePenIcon } from 'lucide-react';
+import { FileDiffIcon, FolderGit2Icon, GitCommitHorizontalIcon, HandIcon, SquarePenIcon } from 'lucide-react';
 import { useTRPC } from '@/lib/trpc';
 import { openFileTab, setUi, useUi } from '@/lib/ui-state';
 import { cn } from '@/lib/utils';
@@ -85,15 +85,17 @@ export function DiffTab({ projectId }: { projectId: string }) {
             ) : files.error && !files.data ? (
                 <LoadError title="Couldn't read the changes" error={files.error} onRetry={() => void files.refetch()} />
             ) : !list.length ? (
-                <Empty icon={FileDiffIcon} title="No changes">
-                    {scope === 'head'
-                        ? 'Nothing differs from git HEAD (or this folder isn’t a git repository).'
-                        : scope === 'instance'
-                          ? 'The files match the instance base (the last pull or push), or this folder has no base yet.'
-                          : chatId
-                            ? 'The agent’s edits in this chat show here, with undo.'
-                            : 'Open a chat to see its changes.'}
-                </Empty>
+                scope === 'head' ? (
+                    <NoHeadChanges projectId={projectId} />
+                ) : (
+                    <Empty icon={FileDiffIcon} title="No changes">
+                        {scope === 'instance'
+                            ? 'The files match the instance base (the last pull or push), or this folder has no base yet.'
+                            : chatId
+                              ? 'The agent’s edits in this chat show here, with undo.'
+                              : 'Open a chat to see its changes.'}
+                    </Empty>
+                )
             ) : (
                 <>
                     <div className="max-h-[40%] shrink-0 overflow-y-auto border-b py-1">
@@ -194,4 +196,41 @@ export function DiffTab({ projectId }: { projectId: string }) {
             )}
         </div>
     );
+}
+
+/**
+ * The empty "vs git HEAD" view: nothing changed, or why there is nothing to compare with (no commit yet, no
+ * repository, git not answering).
+ */
+function NoHeadChanges({ projectId }: { projectId: string }) {
+    const trpc = useTRPC();
+    const head = useQuery(trpc.diffs.head.queryOptions({ projectId }));
+    if (head.isLoading) return <SkeletonRows count={6} detail label="Reading the changes…" className="p-1" />;
+    switch (head.data?.state) {
+        case 'no-commits':
+            return (
+                <Empty icon={GitCommitHorizontalIcon} title="No commits yet">
+                    This repository has no commit to compare with. Make the first one, and later changes show here.
+                </Empty>
+            );
+        case 'no-repository':
+            return (
+                <Empty icon={FolderGit2Icon} title="Not a git repository">
+                    This folder isn’t under git. Run git init and make a first commit to compare with it here. The
+                    agent’s edits show under Session either way.
+                </Empty>
+            );
+        case 'unavailable':
+            return (
+                <Empty icon={FolderGit2Icon} title="git didn’t answer">
+                    {head.data.problem}
+                </Empty>
+            );
+        default:
+            return (
+                <Empty icon={FileDiffIcon} title="No changes">
+                    Nothing differs from git HEAD.
+                </Empty>
+            );
+    }
 }

@@ -604,6 +604,7 @@ function make(api: ReturnType<typeof fakeApi> | undefined, extra: { installSteps
         errorContext: null,
         log: [],
         lastUpdate: null,
+        releaseNotes: [],
         ...patch,
     });
     const idle = updatePresentation(base({ status: 'up-to-date' }), false);
@@ -660,6 +661,51 @@ function make(api: ReturnType<typeof fakeApi> | undefined, extra: { installSteps
         'spin: continues only while checking, never with reduced motion',
         continueCheckSpin(true, false) && !continueCheckSpin(false, false) && !continueCheckSpin(true, true)
     );
+}
+
+/* ---------------- The offer's release notes ---------------- */
+{
+    const notes = [{ version: '0.3.3', sections: [{ title: 'Forge', items: ['Faster.'] }], totalItems: 1 }];
+    const api = fakeApi();
+    const asked: string[] = [];
+    let answer = (_: typeof notes) => {};
+    api.releaseNotes = (version) => {
+        asked.push(version);
+        return new Promise((resolve) => (answer = resolve));
+    };
+    const { u, events } = make(api);
+    await u.check('manual');
+    ok('notes: none without an offer', asked.length === 0);
+    api.next.latest = '0.3.3';
+    await u.check('manual');
+    ok('notes: the offer shows before they arrive', u.state().status === 'available' && !u.state().releaseNotes.length);
+    ok('notes: asked for the offered version', asked.join() === '0.3.3', asked.join());
+    await u.check('poll');
+    ok('notes: one read at a time', asked.length === 1);
+    answer([]);
+    await settle();
+    ok('notes: offline keeps the offer', u.state().status === 'available' && !u.state().releaseNotes.length);
+    await u.check('poll');
+    answer(notes);
+    await settle();
+    ok('notes: the next check tries again, every tab hears', u.state().releaseNotes.length === 1 && asked.length === 2);
+    const last = events[events.length - 1] as { state: UpdaterState };
+    ok('notes: in the pushed state', last.state.releaseNotes[0]?.version === '0.3.3');
+    await u.check('poll');
+    ok('notes: kept while the offer stays', u.state().releaseNotes.length === 1 && asked.length === 2);
+    api.next.latest = '0.3.4';
+    await u.check('poll');
+    ok('notes: a newer offer drops the old ones', !u.state().releaseNotes.length && asked[2] === '0.3.4');
+    api.next.latest = '0.3.2';
+    await u.check('manual');
+    answer(notes);
+    await settle();
+    ok('notes: late ones for an offer that is gone are ignored', !u.state().releaseNotes.length);
+    api.releaseNotes = () => Promise.reject(new Error('broken'));
+    api.next.latest = '0.3.3';
+    await u.check('manual');
+    await settle();
+    ok('notes: a failure never touches the offer', u.state().status === 'available' && u.state().message === '');
 }
 
 /* ---------------- The outcome toast and the reconnect rule ---------------- */

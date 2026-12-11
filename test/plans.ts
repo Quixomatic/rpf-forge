@@ -13,6 +13,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { startForge, type ForgeCore } from '#src/server/index.ts';
 import { MOCK_PLAN, MOCK_PLAN_CLEAN } from '#src/server/agent/mock.ts';
+import { asksTheUser } from '#src/server/plans.ts';
 import { withReviewComments } from '#src/client/lib/review-comments.ts';
 import { chatStatus } from '#src/client/components/sidebar-card.tsx';
 
@@ -171,9 +172,11 @@ try {
     let next = await trpc('plans.next', { projectId: pid, chatId: c.id }, true);
     ok(
         'auto-continue: phase 2 next',
-        next.action === 'continue' && next.text.startsWith('PLEASE IMPLEMENT PHASE 2 OF THIS PLAN (.plans/replay.md):'),
+        next.action === 'continue' && next.text.startsWith('CONTINUE WITH PHASE 2 OF THIS PLAN (.plans/replay.md):\n'),
         next
     );
+
+    const afterFirst: string = next.text;
 
     // 4. A real edit after approval stops auto-continue at the boundary.
     chunks = await say(pid, c.id, 'revise plan replay');
@@ -223,7 +226,11 @@ try {
     const resume = await trpc('plans.buildPhase', { projectId: pid, chatId: c.id, planId: second.id }, true);
     ok(
         'Build phase 2 on demand',
-        resume.phase === '2' && /PHASE 2 OF THIS PLAN \(\.plans\/second\.md\)/.test(resume.text)
+        resume.phase === '2' && resume.text.startsWith('RESUME BUILDING PHASE 2 OF THIS PLAN (.plans/second.md):\n')
+    );
+    ok(
+        'Approve, auto-continue and Build each say they are no approval to push',
+        [any.text, afterFirst, resume.text].every((t) => /never approval to push/.test(t.split('\n')[1]))
     );
     await say(pid, c.id, resume.text);
     next = await trpc('plans.next', { projectId: pid, chatId: c.id }, true);
@@ -287,6 +294,55 @@ try {
         ok('the card offers the next unfinished phase', bp.nextPhase === '2', bp.nextPhase);
         const again = await trpc('plans.buildPhase', { projectId: pid, chatId: b.chatId, planId: b.planId }, true);
         ok('Build phase sends phase 2, not the finished phase 1', again.phase === '2' && /PHASE 2 OF/.test(again.text));
+    }
+
+    // 6c. A build turn that ends with a question in plain text stops the build.
+    {
+        const asks = [
+            'Phase 1 is done.\n\nShould the list show closed cases too?',
+            'Two things:\n\n1. Which table holds the cases?\n2. Who may see them?\n\nI left both as they were.',
+            'Phase 1 is done. **Do you want tiles or a list?**',
+            'I have two options for the header.\n\nPlease confirm which one to use.',
+            'Tell me which table to read and I will go on.',
+            "I'm waiting for your answer before the next phase.",
+            'Which field is it, `state` or `status`? I used `state` for now.',
+        ];
+        const statements = [
+            '',
+            'Phase 1 is done.',
+            'Phase 1 is done.\n\nLet me know if you want changes.',
+            "Phase 1 is done. Let me know what you think, or if you'd like another color.",
+            'I used `a ? b : c` and https://example.com/?q=1 as before.',
+            'Done.\n\n```ts\n// is this right?\nconst a = 1;\n```',
+            '## What changed?\n\nThe list has filters.',
+            'Should it sort? I decided it should.\n\nThe list sorts by date.\n\nPhase 1 is done.',
+            'When you choose a row, the panel opens.',
+        ];
+        for (const t of asks) ok(`asks: ${t.slice(-50).replace(/\n/g, ' ')}`, asksTheUser(t));
+        for (const t of statements) ok(`doesn't ask: ${t.slice(-50).replace(/\n/g, ' ')}`, !asksTheUser(t));
+
+        const qc = await trpc('chats.create', { projectId: pid }, true);
+        await say(pid, qc.id, 'write checked plan question');
+        const qp = (await trpc('plans.list', { projectId: pid, chatId: qc.id }))[0];
+        const start = await trpc('plans.approve', { projectId: pid, chatId: qc.id, planId: qp.id }, true);
+        await say(pid, qc.id, start.text);
+        /** Replaces the closing text of the chat's last turn. */
+        const closeWith = (text: string) => {
+            const f = findChatFile(HOME, qc.id);
+            const rec = JSON.parse(readFileSync(f, 'utf8'));
+            rec.messages.at(-1).parts.findLast((x: any) => x.type === 'text').text = text;
+            writeFileSync(f, JSON.stringify(rec));
+        };
+        closeWith('Phase 1 is done.\n\nShould the cases page show closed cases?');
+        next = await trpc('plans.next', { projectId: pid, chatId: qc.id }, true);
+        ok(
+            'a question in plain text stops auto-continue',
+            next.action === 'stopped' && /asked you/.test(next.reason),
+            next
+        );
+        closeWith('Phase 1 is done. Let me know if you want changes.');
+        next = await trpc('plans.next', { projectId: pid, chatId: qc.id }, true);
+        ok('a polite offer alone does not', next.action === 'continue' && next.phase === '2', next);
     }
 
     // 7. A human edit to the plan file (the Edit button's autosave) counts as a change since approval.

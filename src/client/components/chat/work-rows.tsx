@@ -20,7 +20,6 @@ import {
     GlobeIcon,
     HammerIcon,
     HourglassIcon,
-    MessageCircleQuestionIcon,
     MousePointerClickIcon,
     ScanSearchIcon,
     UploadIcon,
@@ -747,67 +746,6 @@ function EditDiff({ editId }: { editId: string }) {
             <React.Suspense fallback={<div className="h-10" />}>
                 <DiffView path={d.data.path} oldText={d.data.old} newText={d.data.new} />
             </React.Suspense>
-        </div>
-    );
-}
-
-/** The agent's question (`ask`): the question, its choices, a free answer; read-only once answered. */
-export function AskCard({ part }: { part: ToolPart }) {
-    const { onAnswer } = React.useContext(ChatContext);
-    const [text, setText] = React.useState('');
-    const i = part.input || {};
-    const answered = part.state === 'output-available' ? String(part.output?.answer ?? '') : '';
-    if (part.state === 'input-streaming') return null;
-    return (
-        <div className="my-1 rounded-xl border bg-card/60 p-3 text-sm">
-            <div className="flex items-start gap-2">
-                <MessageCircleQuestionIcon className="mt-0.5 size-4 shrink-0 text-indigo-600 dark:text-indigo-300" />
-                <div className="min-w-0 flex-1">
-                    <div className="leading-relaxed">{i.question}</div>
-                    {answered ? (
-                        <div className="mt-1.5 text-xs text-muted-foreground">
-                            You answered: <span className="text-foreground">{answered}</span>
-                        </div>
-                    ) : (
-                        <div className="mt-2 flex flex-col gap-2">
-                            {Array.isArray(i.choices) && i.choices.length > 0 && (
-                                <div className="flex flex-wrap gap-1.5">
-                                    {i.choices.map((c: string) => (
-                                        <button
-                                            key={c}
-                                            onClick={() => onAnswer(part.toolCallId, c)}
-                                            className="h-7 rounded-[var(--control-radius)] border border-input bg-popover px-2.5 text-xs font-medium shadow-xs/5 hover:bg-accent/50"
-                                        >
-                                            {c}
-                                        </button>
-                                    ))}
-                                </div>
-                            )}
-                            <form
-                                onSubmit={(e) => {
-                                    e.preventDefault();
-                                    if (text.trim()) onAnswer(part.toolCallId, text.trim());
-                                }}
-                                className="flex gap-1.5"
-                            >
-                                <input
-                                    value={text}
-                                    onChange={(e) => setText(e.target.value)}
-                                    placeholder="Or type an answer"
-                                    className="h-7 min-w-0 flex-1 rounded-[var(--control-radius)] border border-input bg-transparent px-2 text-xs outline-none focus:ring-2 focus:ring-ring/40"
-                                />
-                                <button
-                                    type="submit"
-                                    disabled={!text.trim()}
-                                    className="h-7 rounded-[var(--control-radius)] bg-primary px-2.5 text-xs font-medium text-primary-foreground disabled:opacity-50"
-                                >
-                                    Answer
-                                </button>
-                            </form>
-                        </div>
-                    )}
-                </div>
-            </div>
         </div>
     );
 }

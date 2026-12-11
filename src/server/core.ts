@@ -7,6 +7,8 @@
  * profile reads). The CLI hands over the few functions the server calls instead, so there is one copy of each.
  */
 
+import type { ReleaseNotes } from '@quixomatic/rpf-core/update/release-notes.ts';
+
 /** A secret-holding store: rpf's encrypted credentials file (`credentials.enc`, AES-256-GCM, key in the OS keyring). */
 export interface SecretStore {
     /** The secrets kept under one entry name (an rpf profile, or `ai:<connection id>` for model keys). */
@@ -325,6 +327,11 @@ export interface UpdateApi {
     lastResult?(): UpdateOutcome | null;
     /** Forgets the last update's outcome (the page showed it). */
     clearResult?(id: string): void;
+    /**
+     * What changed in an offered version and the versions before it, from the packages' public CHANGELOGs. Slow or
+     * offline, it answers with no notes; it never throws.
+     */
+    releaseNotes?(version: string): Promise<ReleaseNotes[]>;
 }
 
 /** Where the in-app updater is (the sidebar's update button and Settings › About). */
@@ -343,6 +350,8 @@ export interface UpdaterState extends UpdateState {
     log: string[];
     /** The last update's outcome, until the page has shown it (dismissUpdate). */
     lastUpdate: UpdateOutcome | null;
+    /** The offered version's notes and those of the versions before it; [] until they arrive, or when offline. */
+    releaseNotes: ReleaseNotes[];
 }
 
 /** A profile as Settings shows it: never a secret, only which secret fields are stored. */

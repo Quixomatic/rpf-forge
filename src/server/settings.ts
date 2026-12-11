@@ -2,6 +2,7 @@ import { join } from 'node:path';
 import { z } from 'zod';
 import type { SecretStore } from './core.ts';
 import { FORGE_FORMAT, readJson, writeJson } from './paths.ts';
+import { DEFAULT_VOICE_SETTINGS, VoiceSettings } from './speech/settings.ts';
 
 /**
  * Forge settings and model connections (design §3.7, §10): connection instances with an id, kind and name; a model
@@ -138,6 +139,8 @@ export const ForgeSettings = z.object({
      * (0 = off; the checks on open and on focus stay). shared/sync-interval.ts holds the choices.
      */
     sync: z.object({ intervalMinutes: z.number().int().min(0).max(30).default(5) }).default({ intervalMinutes: 5 }),
+    /** Settings › Voice: voice input on this computer, off by default (speech/settings.ts). */
+    voice: VoiceSettings.default(DEFAULT_VOICE_SETTINGS),
     /** First-run onboarding (design §17): finished or skipped once, it doesn't show again unless reset in About. */
     onboarding: z.object({ completedAt: z.string().optional() }).default({}),
 });

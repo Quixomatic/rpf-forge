@@ -215,7 +215,11 @@ PLAN_PATH = '.plans/hr-employee-portal.md'
 PLAN_CAPTURED = "The client captured your proposed plan. Stop here and wait for the user's feedback or implementation request in a later turn."
 PLAN_MODE_REFUSAL = 'Plan mode is read-only: investigate, then present the plan with ExitPlanMode. Building starts after the user approves it.'
 # Approve and build's first message: the reference app's prefix with the path and the phase.
-IMPLEMENT_1 = f'PLEASE IMPLEMENT PHASE 1 OF THIS PLAN ({PLAN_PATH}):\n' + PLAN_FILE.rstrip()
+IMPLEMENT_1 = (
+    f'PLEASE IMPLEMENT PHASE 1 OF THIS PLAN ({PLAN_PATH}):\n'
+    'Note: the user approved this plan. A build message is never approval to push or publish: ask the user before each '
+    'push or publish, even when the plan lists it.\n\n' + PLAN_FILE.rstrip()
+)
 PLAN_TICKED = PLAN_FILE.replace('- [ ] P1.1', '- [x] P1.1')
 
 OPEN_PLAN = {
@@ -339,6 +343,19 @@ def stamped(frames, uuid):
     frames[0]['frame']['user_message_uuids'] = [uuid]
     return frames
 
+
+ASK_MANY = {'questions': [
+    {'question': 'How should the cases page open?', 'header': 'Layout', 'multiSelect': False, 'options': [
+        {'label': 'Table', 'description': 'Dense rows with sorting and filters.', 'preview': 'Number     State\n---------  -----\nHRC001042  Open'},
+        {'label': 'Cards', 'description': 'One card per case with its next step.'},
+    ]},
+    {'question': 'Which accent color?', 'header': 'Color', 'multiSelect': False, 'options': [{'label': 'Blue'}, {'label': 'Green'}]},
+    {'question': 'Which columns?', 'header': 'Columns', 'multiSelect': True, 'options': [
+        {'label': 'Number', 'description': 'The case number, as a link.'},
+        {'label': 'State', 'description': 'A colored badge.'},
+        {'label': 'Assignee', 'description': 'Avatar and name.'},
+    ]},
+]}
 
 SCENARIOS = {
     # Plan mode: permission mode 'plan' with ExitPlanMode in the tools; a command outside the read list is refused
@@ -565,6 +582,23 @@ SCENARIOS = {
         *permission('AskUserQuestion', {'questions': [{'question': 'Which accent color?', 'header': 'Color', 'options': [{'label': 'Blue'}, {'label': 'Green'}], 'multiSelect': False}]}, 'toolu_ask1', 'allow'),
         tool_result('toolu_ask1', 'User answered: Green'),
         *text_message('msg_q2', 'Green it is.'),
+        result(1),
+        EXIT,
+    ],
+    # One AskUserQuestion with three questions (the last one multi-select): every answer goes back under its question.
+    'ask_many': [
+        start('ask_many', ['Plan the page']),
+        out('query.open', OPEN),
+        prompt(1, 'Plan the page'),
+        init(),
+        *tool_call('msg_m1', 'toolu_many', 'AskUserQuestion', ASK_MANY),
+        *permission_with('AskUserQuestion', ASK_MANY, 'toolu_many', {**ASK_MANY, 'answers': {
+            'How should the cases page open?': 'Table',
+            'Which accent color?': 'Teal, like the logo',
+            'Which columns?': 'Number, State',
+        }}),
+        tool_result('toolu_many', 'User answered'),
+        *text_message('msg_m2', 'Noted.'),
         result(1),
         EXIT,
     ],

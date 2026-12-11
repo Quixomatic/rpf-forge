@@ -1,3 +1,4 @@
+import type { ReleaseNotes } from '@quixomatic/rpf-core/update/release-notes.ts';
 import type { UpdateApi, UpdateOutcome, UpdateState, UpdaterState } from './core.ts';
 import type { ForgeEvent } from './events.ts';
 import { withDeadline } from './shutdown.ts';
@@ -129,6 +130,7 @@ export class Updater {
     /** The one action in flight; checks and the update never overlap. */
     private busy: 'check' | 'install' | null = null;
     private handles = new Set<unknown>();
+    private loadingNotes = false;
     private stopped = false;
     private timers: UpdaterTimers;
     private log: (line: string) => void;
@@ -187,6 +189,7 @@ export class Updater {
             errorContext: null,
             log: [],
             lastUpdate,
+            releaseNotes: [],
         };
     }
 
@@ -297,9 +300,11 @@ export class Updater {
             const keep = reason !== 'manual' && s.newer && this.st.errorContext === 'install';
             this.set({
                 ...s,
+                releaseNotes: s.newer && s.latest === this.st.latest ? this.st.releaseNotes : [],
                 status: s.newer ? 'available' : 'up-to-date',
                 ...(keep ? {} : { message: '', errorContext: null, log: [] }),
             });
+            void this.loadNotes();
         } catch (e) {
             this.busy = null;
             const message = (e as Error)?.message || 'Update check failed.';
@@ -307,6 +312,27 @@ export class Updater {
             this.set({ status: 'error', message, errorContext: 'check' });
         }
         return { checked: true, state: this.state() };
+    }
+
+    /**
+     * Reads the offer's release notes and adds them to the state. Runs beside everything else: the offer is already
+     * shown and can be taken before the notes arrive, and without them it stays as it is (the next check tries again).
+     */
+    private async loadNotes(): Promise<void> {
+        const version = this.st.newer ? this.st.latest : null;
+        if (!version || !this.api?.releaseNotes || this.st.releaseNotes.length || this.loadingNotes) return;
+        this.loadingNotes = true;
+        let notes: ReleaseNotes[] = [];
+        try {
+            notes = await this.api.releaseNotes(version);
+        } catch (e) {
+            this.log(`release notes for rpf ${version}: ${(e as Error)?.message || e}`);
+        } finally {
+            this.loadingNotes = false;
+        }
+        // The offer may have changed meanwhile.
+        if (notes.length && !this.stopped && this.st.newer && this.st.latest === version)
+            this.set({ releaseNotes: notes });
     }
 
     /**

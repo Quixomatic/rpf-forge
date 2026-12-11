@@ -31,6 +31,8 @@ export const KEY_COMMANDS: KeyCommand[] = [
     { id: 'preview.toggle', label: 'Show preview', group: 'Panels', key: 'mod+shift+j', inFields: true },
     { id: 'diff.toggle', label: 'Show diff', group: 'Panels', key: 'mod+d' },
     { id: 'chat.new', label: 'New chat', group: 'Chat', key: 'mod+shift+o', inFields: true },
+    // The composer's voice input handles it, only while voice input is on (speech/shortcut.ts).
+    { id: 'composer.dictation', label: 'Dictate (voice input)', group: 'Chat', key: 'mod+shift+d', inFields: true },
 ];
 
 /** The keys the user changed: command id → key. */

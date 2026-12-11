@@ -20,7 +20,9 @@ import {
     ShieldIcon,
     XIcon,
 } from 'lucide-react';
-import { useNavigate, useParams } from '@tanstack/react-router';
+import { useNavigate, useParams, useSearch } from '@tanstack/react-router';
+import { ComposerVoice, useVoiceOn } from '@/lib/voice';
+import type { ComposerVoiceBridge } from '@/speech/composer-voice';
 import { useTRPC } from '@/lib/trpc';
 import { cn } from '@/lib/utils';
 import { useOpenSettings } from '@/lib/settings-nav';
@@ -70,8 +72,9 @@ import {
 } from '#src/client/components/ui/primitives';
 
 /**
- * The composer (design §3.4): the input, then a footer with attachments, the model picker, the Safety chip, the
- * chat's cost and send / stop. While an approval is pending its actions replace the send row.
+ * The composer (design §3.4): the input, then a footer with the controls every message uses (attachments, the model
+ * picker, send / stop), and under the card a strip with the chat's settings and usage (ComposerStrip). While an
+ * approval is pending its actions replace the footer; the strip stays.
  */
 
 export interface ModelChoice {
@@ -89,9 +92,18 @@ export interface PendingApproval {
     always?: boolean;
 }
 
-/** A compact chip in the composer footer (h-6, muted until hover). */
+/** A compact chip in the composer's footer and strip (h-6, muted until hover). */
 const chip =
-    'inline-flex h-6 items-center gap-1 rounded-[var(--control-radius)] px-[7px] text-xs font-normal text-foreground/70 outline-none hover:bg-accent hover:text-foreground data-[popup-open]:bg-accent dark:text-muted-foreground [&_svg]:size-3.5';
+    'relative inline-flex h-6 items-center gap-1 rounded-[var(--control-radius)] px-[7px] text-xs font-normal whitespace-nowrap text-foreground/70 outline-none hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset data-[popup-open]:bg-accent dark:text-muted-foreground [&_svg]:size-3.5 [&_svg]:shrink-0';
+
+/**
+ * The side inset of the lanes attached to the card (the banner above, the strip below): clear of the card's round
+ * corners, and smaller in a column too narrow to spare it.
+ */
+const laneInset = 'mx-[clamp(0.5rem,8%,1.375rem)]';
+
+/** A strip chip's label: in a narrow strip only its icon shows, and screen readers still get the words. */
+const stripLabel = '@max-[18rem]/strip:sr-only';
 
 /**
  * A provider's mark for the model chip and menus (brand marks in their colors, see provider-icons.tsx), with the
@@ -153,23 +165,31 @@ export function ModelPicker({
     const shownEffort = value?.effort || defaultEffort;
     if (groups.data && groups.data.length === 0)
         return (
-            <SettingsLink section="providers" className={chip}>
-                <BotIcon /> Connect a provider
+            <SettingsLink section="providers" className={cn(chip, 'min-w-0')}>
+                <BotIcon className="shrink-0" /> <span className="truncate">Connect a provider</span>
             </SettingsLink>
         );
     return (
         <MenuRoot {...(open !== undefined ? { open, onOpenChange: (o: boolean) => onOpenChange?.(o) } : {})}>
-            <MenuTrigger className={cn(chip, 'max-w-48 sm:max-w-56')}>
+            <MenuTrigger
+                className={cn(chip, 'max-w-48 min-w-0 sm:max-w-56')}
+                // The name truncates, then steps out, in a narrow footer.
+                title={[current?.name || value?.model, effortWord(efforts, shownEffort)].filter(Boolean).join(' · ')}
+            >
                 {group ? (
                     <ProviderGlyph kind={group.kind} name={group.name} accent={group.accentColor} badge={group.badge} />
                 ) : (
                     <BotIcon />
                 )}
-                <span className="min-w-0 truncate">{current?.name || value?.model || 'Choose a model'}</span>
+                <span className="min-w-0 truncate @max-[11rem]/footer:sr-only">
+                    {current?.name || value?.model || 'Choose a model'}
+                </span>
                 {efforts.length > 0 && shownEffort && (
-                    <span className="shrink-0 text-muted-foreground/80">{effortWord(efforts, shownEffort)}</span>
+                    <span className="shrink-0 text-muted-foreground/80 @max-[15rem]/footer:sr-only">
+                        {effortWord(efforts, shownEffort)}
+                    </span>
                 )}
-                <ChevronDownIcon className="!size-3 opacity-60" />
+                <ChevronDownIcon className="!size-3 opacity-60 @max-[11rem]/footer:hidden" />
             </MenuTrigger>
             <MenuContent side="top" align="end" className={cn('min-w-56', efforts.length > 0 && 'p-0')}>
                 <div className={cn(efforts.length > 0 && 'flex max-h-86.5')}>
@@ -285,16 +305,16 @@ function SafetyChip({ value, onChange }: { value?: SafetyState; onChange?: (s: S
     const label = v.remoteWrites || v.browserWrites ? 'Writes on' : 'Safe';
     return (
         <MenuRoot>
-            <MenuTrigger className={chip}>
+            <MenuTrigger className={cn(chip, 'shrink-0')} aria-label={`Safety: ${label}`} title={`Safety: ${label}`}>
                 {v.remoteWrites || v.browserWrites ? (
                     <ShieldAlertIcon className="!text-warning-foreground" />
                 ) : (
                     <LockIcon />
                 )}
-                {label}
-                <ChevronDownIcon className="!size-3 opacity-60" />
+                <span className={stripLabel}>{label}</span>
+                <ChevronDownIcon className="!size-3 opacity-60 @max-[18rem]/strip:hidden" />
             </MenuTrigger>
-            <MenuContent side="top" align="end" className="w-80">
+            <MenuContent side="top" align="start" className="w-80">
                 <MenuLabel>Safety for this chat</MenuLabel>
                 <div className="px-2 pb-2 text-xs leading-normal text-muted-foreground">
                     File edits in the project run and can be undone. Deletes, commands outside the read-only list and
@@ -364,10 +384,14 @@ function ModeChip({ value, onChange }: { value: InteractionMode; onChange?: (m: 
                 aria-pressed={plan}
                 aria-label={plan ? 'Plan mode (switch to Build)' : 'Build mode (switch to Plan)'}
                 onClick={() => onChange?.(plan ? 'build' : 'plan')}
-                className={cn(chip, plan && '!text-violet-600 dark:!text-violet-300/90', 'disabled:opacity-60')}
+                className={cn(
+                    chip,
+                    'shrink-0 disabled:opacity-60',
+                    plan && '!text-violet-600 dark:!text-violet-300/90'
+                )}
             >
                 {plan ? <ListChecksIcon /> : <HammerIcon />}
-                {plan ? 'Plan' : 'Build'}
+                <span className={stripLabel}>{plan ? 'Plan' : 'Build'}</span>
             </button>
         </Tip>
     );
@@ -474,7 +498,17 @@ export function Composer({
     const [text, setText] = React.useState(initialText);
     const editor = React.useRef<PromptEditorHandle>(null);
     // File comments made in the File tab wait here as chips and go out with the next message.
-    const { projectId } = useParams({ strict: false }) as { projectId?: string };
+    const { projectId, chatId } = useParams({ strict: false }) as { projectId?: string; chatId?: string };
+    // Voice input: nothing of it loads until Settings › Voice turns it on. While a dictation runs the field is frozen
+    // and Send finishes it first.
+    const voiceOn = useVoiceOn();
+    const voiceBridge = React.useRef<ComposerVoiceBridge | null>(null);
+    const [voiceActive, setVoiceActive] = React.useState(false);
+    // While the capsule shows, the model chip steps aside for it.
+    const [voicePill, setVoicePill] = React.useState(false);
+    const [voiceControls, setVoiceControls] = React.useState<HTMLDivElement | null>(null);
+    const [voicePreview, setVoicePreview] = React.useState<HTMLDivElement | null>(null);
+    const settingsOpen = !!(useSearch({ strict: false }) as { settings?: string }).settings;
     const comments = useReviewComments(projectId);
     // Preview annotations (the Preview tab's "Point at it") wait here as chips too, with their screenshots.
     const annotations = useAnnotations(projectId);
@@ -591,6 +625,11 @@ export function Composer({
      * @param alternate Ctrl/Cmd was held: the other follow-up action for this message
      */
     const send = (alternate = false) => {
+        // Send while dictating: the words first, then this runs again with them in the field.
+        if (voiceActive && voiceBridge.current) {
+            voiceBridge.current.submitAfterDictation(() => window.setTimeout(() => sendRef.current(alternate), 60));
+            return;
+        }
         const t = text.trim();
         if ((!t && !comments.length && !annotations.length && !attachments.ready) || attachments.uploading) return;
         if (annotating) return;
@@ -617,10 +656,16 @@ export function Composer({
         setText('');
         triggers.reset(null);
     };
-    const hasContent = !!text.trim() || comments.length > 0 || annotations.length > 0 || attachments.ready;
+    // A dictation counts as content: Send finishes it and sends its words.
+    const hasContent =
+        !!text.trim() || comments.length > 0 || annotations.length > 0 || attachments.ready || voiceActive;
     // An annotation's Send (in the Preview's editor) goes through this composer, as the latest send() sees it.
     const sendRef = React.useRef(send);
     sendRef.current = send;
+    const textRef = React.useRef(text);
+    textRef.current = text;
+    const readVoiceText = React.useCallback(() => textRef.current, []);
+    const sendFromVoice = React.useCallback(() => sendRef.current(false), []);
     React.useEffect(
         () =>
             setAnnotationSender((alternate) => {
@@ -701,7 +746,12 @@ export function Composer({
     return (
         <div className="mx-auto w-full max-w-[var(--chat-max)]">
             {banner && (
-                <div className="mx-[1.375rem] rounded-t-lg border border-b-0 border-warning/30 bg-warning/8 px-3 py-1.5 text-xs text-warning-foreground dark:bg-warning/16">
+                <div
+                    className={cn(
+                        laneInset,
+                        'rounded-t-lg border border-b-0 border-warning/30 bg-warning/8 px-3 py-1.5 text-xs text-warning-foreground dark:bg-warning/16'
+                    )}
+                >
                     {banner}
                 </div>
             )}
@@ -765,7 +815,7 @@ export function Composer({
                             ))}
                         </div>
                     )}
-                    <div className="px-4 pt-3.5 pb-2">
+                    <div className={cn('px-4 pt-3.5 pb-2', voiceActive && 'opacity-72')} inert={voiceActive}>
                         <PromptEditor
                             ref={editor}
                             autoFocus={autoFocus}
@@ -799,50 +849,85 @@ export function Composer({
                             className="block max-h-52 min-h-[2lh] w-full overflow-y-auto bg-transparent text-sm leading-relaxed break-words whitespace-pre-wrap text-foreground outline-none data-[empty]:before:pointer-events-none data-[empty]:before:text-muted-foreground data-[empty]:before:content-[attr(data-placeholder)]"
                         />
                     </div>
+                    {voiceOn && (
+                        <>
+                            {/* The live text while dictating. */}
+                            <div ref={setVoicePreview} className="px-4 pb-2 empty:hidden" />
+                            {/* Mounted once here and drawn into the row below, so a recording goes on when an approval
+                                swaps that row. */}
+                            <React.Suspense fallback={null}>
+                                <ComposerVoice
+                                    projectId={projectId}
+                                    chatId={chatId}
+                                    label={null}
+                                    editor={editor}
+                                    readText={readVoiceText}
+                                    presented={!settingsOpen}
+                                    controlsHost={voiceControls}
+                                    previewHost={voicePreview}
+                                    bridge={voiceBridge}
+                                    onActiveChange={setVoiceActive}
+                                    onPillChange={setVoicePill}
+                                    onSubmitKey={sendFromVoice}
+                                />
+                            </React.Suspense>
+                        </>
+                    )}
                     {pending ? (
-                        <div className="flex items-center gap-2 px-3 pb-2.5">
-                            <ShieldIcon className="size-3.5 text-warning-foreground" />
-                            <span className="min-w-0 flex-1 truncate text-xs">
-                                <span className="text-warning-foreground">Waiting for approval</span>
-                                <span className="text-muted-foreground"> · {pending.summary}</span>
+                        <div className="flex flex-wrap items-center justify-end gap-2 px-3 pb-2.5">
+                            {/* Too narrow for both, the summary takes its own line above the answers. */}
+                            <span className="flex min-w-0 flex-1 basis-40 items-center gap-2 text-xs">
+                                <ShieldIcon className="size-3.5 shrink-0 text-warning-foreground" />
+                                <span className="truncate">
+                                    <span className="text-warning-foreground">Waiting for approval</span>
+                                    <span className="text-muted-foreground"> · {pending.summary}</span>
+                                </span>
                             </span>
+                            {voicePill && <div ref={setVoiceControls} className="flex min-w-0 basis-full" />}
                             {/* The reference app's order: Decline and Approve, then the other answers under More. */}
-                            <Button size="xs" variant="outline" onClick={() => onAnswer?.(false)}>
-                                Decline
-                            </Button>
-                            <Button size="xs" onClick={() => onAnswer?.(true)}>
-                                Approve
-                            </Button>
-                            <MenuRoot>
-                                <MenuTrigger
-                                    render={
-                                        <Button
-                                            size="icon-xs"
-                                            variant="outline"
-                                            aria-label="More approval options"
-                                            title="More approval options"
-                                        />
-                                    }
-                                >
-                                    <EllipsisIcon />
-                                </MenuTrigger>
-                                <MenuContent side="top" align="end">
-                                    {pending.always && (
-                                        <MenuItem onClick={() => onAnswer?.(true, true)}>
-                                            Always allow this session
-                                        </MenuItem>
-                                    )}
-                                    <MenuItem onClick={() => onStop?.()}>Cancel (stop the turn)</MenuItem>
-                                </MenuContent>
-                            </MenuRoot>
+                            <div className="flex flex-wrap items-center justify-end gap-2">
+                                <Button size="xs" variant="outline" onClick={() => onAnswer?.(false)}>
+                                    Decline
+                                </Button>
+                                <Button size="xs" onClick={() => onAnswer?.(true)}>
+                                    Approve
+                                </Button>
+                                <MenuRoot>
+                                    <MenuTrigger
+                                        render={
+                                            <Button
+                                                size="icon-xs"
+                                                variant="outline"
+                                                aria-label="More approval options"
+                                                title="More approval options"
+                                            />
+                                        }
+                                    >
+                                        <EllipsisIcon />
+                                    </MenuTrigger>
+                                    <MenuContent side="top" align="end">
+                                        {pending.always && (
+                                            <MenuItem onClick={() => onAnswer?.(true, true)}>
+                                                Always allow this session
+                                            </MenuItem>
+                                        )}
+                                        <MenuItem onClick={() => onStop?.()}>Cancel (stop the turn)</MenuItem>
+                                    </MenuContent>
+                                </MenuRoot>
+                            </div>
                         </div>
                     ) : (
-                        <div className="flex items-center gap-0.5 px-2 pb-2">
+                        <div className="@container/footer flex items-center gap-0.5 px-2 pb-2">
                             <Tip label="Attach files">
                                 <Button
                                     variant="ghost"
                                     size="icon-sm"
                                     aria-label="Attach files"
+                                    // The capsule, or the mic in a very narrow card, needs its room.
+                                    className={cn(
+                                        voiceOn && '@max-[9rem]/footer:hidden',
+                                        voicePill && '@max-[20rem]/footer:hidden'
+                                    )}
                                     disabled={!projectId}
                                     onPointerDown={(e) => e.preventDefault()}
                                     onClick={() => picker.current?.click()}
@@ -863,51 +948,25 @@ export function Composer({
                                     editor.current?.focus();
                                 }}
                             />
-                            {context && (
-                                <Tip
-                                    label={
-                                        compacting
-                                            ? 'Compacting the history…'
-                                            : `Compact ${context} tokens of history now (or type /compact). The newest four turns stay.`
-                                    }
-                                >
-                                    <button
-                                        type="button"
-                                        onClick={onCompact}
-                                        disabled={!onCompact || compacting || running}
-                                        aria-label={`Compact ${context} tokens of history`}
-                                        className="flex h-7 shrink-0 cursor-pointer items-center gap-1.5 rounded-[var(--control-radius)] px-2 text-sm text-foreground/80 tabular-nums transition-colors hover:bg-accent disabled:cursor-default disabled:hover:bg-transparent sm:h-6 sm:text-xs [&_svg]:size-3.5 [&_svg]:text-muted-foreground"
-                                    >
-                                        <Minimize2Icon className={cn(compacting && 'animate-pulse')} />
-                                        <span className="text-muted-foreground">{context}</span>
-                                    </button>
-                                </Tip>
-                            )}
-                            {/* The controls sit right, next to send (the reference layout). */}
+                            {/* The model sits right, next to send (the reference layout). */}
                             <span className="ml-auto" />
-                            {cost && (
-                                <Tip label={costTip || 'This chat so far'}>
-                                    <span className="flex h-7 shrink-0 items-center px-1.5 text-xs text-muted-foreground tabular-nums sm:h-6">
-                                        {cost}
-                                    </span>
-                                </Tip>
+                            {!voicePill && (
+                                <ModelPicker
+                                    value={model}
+                                    lockedContinuationKey={claudeLock}
+                                    onChange={onModel}
+                                    open={modelOpen}
+                                    onOpenChange={setModelOpen}
+                                />
                             )}
-                            <ModeChip value={mode} onChange={onMode} />
-                            <SafetyChip value={safety} onChange={onSafety} />
-                            <ModelPicker
-                                value={model}
-                                lockedContinuationKey={claudeLock}
-                                onChange={onModel}
-                                open={modelOpen}
-                                onOpenChange={setModelOpen}
-                            />
-                            <span className="w-1" />
+                            {voiceOn && <div ref={setVoiceControls} className="contents" />}
+                            <span className={cn('w-1 shrink-0', voiceOn && '@max-[9rem]/footer:hidden')} />
                             {!running && !hasContent && onResume ? (
                                 <Tip label="Resume thread: send the first queued message">
                                     <button
                                         onClick={onResume}
                                         aria-label="Resume thread"
-                                        className="flex size-9 cursor-pointer items-center justify-center rounded-full bg-primary text-primary-foreground shadow-xs transition-all duration-150 hover:scale-105 sm:size-8"
+                                        className="flex size-9 shrink-0 cursor-pointer items-center justify-center rounded-full bg-primary text-primary-foreground shadow-xs transition-all duration-150 hover:scale-105 sm:size-8"
                                     >
                                         <PlayIcon className="size-3.5 fill-current" />
                                     </button>
@@ -944,7 +1003,7 @@ export function Composer({
                                                 : 'Send'
                                     }
                                     title={sendTip}
-                                    className="relative isolate flex size-9 items-center justify-center overflow-hidden rounded-full bg-primary text-primary-foreground shadow-xs transition-all duration-150 enabled:cursor-pointer enabled:shadow-primary/24 enabled:inset-shadow-[0_1px_rgb(255_255_255/16%)] hover:scale-105 hover:bg-[color-mix(in_srgb,var(--primary)_90%,var(--background))] active:shadow-none active:inset-shadow-[0_1px_rgb(0_0_0/8%)] disabled:pointer-events-none disabled:bg-foreground/12 disabled:text-muted-foreground disabled:shadow-none sm:size-8"
+                                    className="relative isolate flex size-9 shrink-0 items-center justify-center overflow-hidden rounded-full bg-primary text-primary-foreground shadow-xs transition-all duration-150 enabled:cursor-pointer enabled:shadow-primary/24 enabled:inset-shadow-[0_1px_rgb(255_255_255/16%)] hover:scale-105 hover:bg-[color-mix(in_srgb,var(--primary)_90%,var(--background))] active:shadow-none active:inset-shadow-[0_1px_rgb(0_0_0/8%)] disabled:pointer-events-none disabled:bg-foreground/12 disabled:text-muted-foreground disabled:shadow-none sm:size-8"
                                 >
                                     {editingQueued ? (
                                         <CheckIcon className="size-4" />
@@ -961,6 +1020,103 @@ export function Composer({
                     )}
                 </div>
             </div>
+            {/* Outside the box the suggestion menu is placed against, so `/` and `@` open at the card's top edge. */}
+            <ComposerStrip
+                mode={mode}
+                onMode={onMode}
+                safety={safety}
+                onSafety={onSafety}
+                context={context}
+                // An open approval belongs to the history: answer it before compacting.
+                onCompact={running || pending ? undefined : onCompact}
+                compacting={compacting}
+                cost={cost}
+                costTip={costTip}
+            />
+        </div>
+    );
+}
+
+/**
+ * The strip under the composer: the chat's settings (Build / Plan, Safety) on the left, its usage (the history to
+ * compact, the cost) on the right. It mirrors the banner above the card and is always there, whatever the width or
+ * the turn's state, so its controls never move to another row. A narrow strip shows the chips' icons only, then the
+ * compact control's; the cost takes what is left and truncates. In a sliver of a column only the settings fit
+ * (`/compact` and Settings › Usage still have the rest).
+ * @param props.mode the chat's interaction mode
+ * @param props.onMode switches it (absent: the chat doesn't exist yet)
+ * @param props.safety the chat's Safety switches
+ * @param props.onSafety changes them (absent: the chat doesn't exist yet)
+ * @param props.context tokens of history the next run sends (no compact control without any)
+ * @param props.onCompact compacts the history (absent: not now, a turn is running or waiting for an approval)
+ * @param props.compacting a compaction is running
+ * @param props.cost the chat's cost so far, or its tokens
+ * @param props.costTip the cost's breakdown
+ */
+export function ComposerStrip({
+    mode,
+    onMode,
+    safety,
+    onSafety,
+    context,
+    onCompact,
+    compacting,
+    cost,
+    costTip,
+}: {
+    mode: InteractionMode;
+    onMode?: (m: InteractionMode) => void;
+    safety?: SafetyState;
+    onSafety?: (s: SafetyState) => void;
+    context?: string;
+    onCompact?: () => void;
+    compacting?: boolean;
+    cost?: string;
+    costTip?: string;
+}) {
+    return (
+        <div
+            role="group"
+            aria-label="Chat settings and usage"
+            data-composer-strip=""
+            className={cn(
+                laneInset,
+                '@container/strip flex h-8 items-center gap-0.5 overflow-hidden rounded-b-lg border border-t-0 border-[var(--composer-outline)] bg-muted/40 px-1.5 dark:bg-muted/24'
+            )}
+        >
+            <ModeChip value={mode} onChange={onMode} />
+            <SafetyChip value={safety} onChange={onSafety} />
+            <span className="ml-auto" />
+            {context && (
+                <Tip
+                    label={
+                        compacting
+                            ? 'Compacting the history…'
+                            : `Compact ${context} tokens of history now (or type /compact). The newest four turns stay.`
+                    }
+                >
+                    <button
+                        type="button"
+                        onClick={onCompact}
+                        disabled={!onCompact || compacting}
+                        aria-label={`Compact ${context} tokens of history`}
+                        className={cn(
+                            chip,
+                            'shrink-0 cursor-pointer tabular-nums disabled:cursor-default disabled:hover:bg-transparent @max-[6rem]/strip:hidden'
+                        )}
+                    >
+                        <Minimize2Icon className={cn(compacting && 'animate-pulse')} />
+                        <span className="@max-[12rem]/strip:sr-only">{context}</span>
+                    </button>
+                </Tip>
+            )}
+            {cost && (
+                <Tip label={costTip || 'This chat so far'}>
+                    <span className="min-w-0 truncate px-1.5 text-xs text-muted-foreground tabular-nums @max-[6rem]/strip:hidden">
+                        {cost}
+                    </span>
+                </Tip>
+            )}
         </div>
     );
 }

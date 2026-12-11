@@ -1,5 +1,6 @@
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
+import { replaceFile } from '@quixomatic/rpf-core/fs-replace.ts';
 
 /**
  * Where Forge keeps per-user state (design §4): everything under the rpf home, never in the project folder.
@@ -92,5 +93,6 @@ export function writeJson(file: string, value: unknown): void {
     mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
     const tmp = `${file}.${process.pid}.${Date.now()}.tmp`;
     writeFileSync(tmp, JSON.stringify(value, null, 2) + '\n', { mode: 0o600 });
-    renameSync(tmp, file);
+    // Windows refuses the rename for a moment while a scanner or an indexer has the old file open: it tries again.
+    replaceFile(tmp, file);
 }

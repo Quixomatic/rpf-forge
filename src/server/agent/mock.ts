@@ -1,4 +1,5 @@
 import type { LanguageModelV4, LanguageModelV4Prompt, LanguageModelV4StreamPart } from '@ai-sdk/provider';
+import { parseBuildMessage } from '@quixomatic/rpf-core/build-message.ts';
 
 /**
  * A scripted language model for development and tests: no network, no cost. It reads the conversation and plays a
@@ -92,17 +93,24 @@ function resultsSinceUser(prompt: LanguageModelV4Prompt): { name: string; output
     for (let i = prompt.length - 1; i >= 0; i--) {
         const m = prompt[i]!;
         if (m.role === 'user') break;
+        // One message holds every result of a step: keep them in call order.
         if (m.role === 'tool')
-            for (const p of m.content)
-                if (p.type === 'tool-result')
-                    out.unshift({
-                        name: p.toolName,
-                        // A declined approval comes back as an `execution-denied` output with no value.
-                        output:
-                            (p.output as any)?.type === 'execution-denied'
-                                ? { denied: true }
-                                : (p.output as any)?.value,
-                    });
+            out.unshift(
+                ...m.content.flatMap((p) =>
+                    p.type === 'tool-result'
+                        ? [
+                              {
+                                  name: p.toolName,
+                                  // A declined approval comes back as an `execution-denied` output with no value.
+                                  output:
+                                      (p.output as any)?.type === 'execution-denied'
+                                          ? { denied: true }
+                                          : (p.output as any)?.value,
+                              },
+                          ]
+                        : []
+                )
+            );
     }
     return out;
 }
@@ -189,25 +197,25 @@ export function nextStep(prompt: LanguageModelV4Prompt, toolNames: string[] = []
             ],
         };
     }
-    const implement = /^PLEASE IMPLEMENT PHASE (\S+) OF THIS PLAN \(([^)]+)\):/.exec(user);
-    if (implement) {
+    const build = parseBuildMessage(user);
+    if (build?.phase) {
         if (done.length === 0) {
             // The plan arrives in the message: tick this phase's open items in the file.
-            const lines = user.split(/\r?\n/).filter((l) => new RegExp(`^- \\[ \\] P${implement[1]}\\.`).test(l));
-            if (!lines.length) return { text: `Phase ${implement[1]} has nothing open.` };
+            const lines = user.split(/\r?\n/).filter((l) => new RegExp(`^- \\[ \\] P${build.phase}\\.`).test(l));
+            if (!lines.length) return { text: `Phase ${build.phase} has nothing open.` };
             return {
                 calls: [
                     {
                         name: 'edit_file',
                         input: {
-                            path: implement[2],
+                            path: build.path,
                             edits: lines.map((l) => ({ oldText: l, newText: l.replace('- [ ]', '- [x]') })),
                         },
                     },
                 ],
             };
         }
-        return { text: `Phase ${implement[1]} is done.` };
+        return { text: `Phase ${build.phase} is done.` };
     }
     if (/^keep todos$/i.test(user)) {
         if (done.length === 0)
@@ -275,6 +283,34 @@ export function nextStep(prompt: LanguageModelV4Prompt, toolNames: string[] = []
                 calls: [{ name: 'ask', input: { question: 'Grid or list layout?', choices: ['Grid', 'List'] } }],
             };
         return { text: `You chose ${String(done[0]!.output?.answer ?? '?')}.` };
+    }
+    // Two questions in one step, with a header, descriptions and a preview.
+    if (/^ask me in detail$/i.test(user)) {
+        if (done.length === 0)
+            return {
+                text: 'Two questions before I start.',
+                calls: [
+                    {
+                        name: 'ask',
+                        input: {
+                            question: 'How should the cases page open?',
+                            header: 'Layout',
+                            choices: [
+                                {
+                                    label: 'Table',
+                                    description:
+                                        'Dense rows with sorting and filters. Best for agents with many cases.',
+                                    preview:
+                                        'Number     Subject        State\n---------  -------------  -----\nHRC001042  Parental leave Open',
+                                },
+                                { label: 'Cards', description: 'One card per case with its state and next step.' },
+                            ],
+                        },
+                    },
+                    { name: 'ask', input: { question: 'Show closed cases too?', choices: ['Yes', 'No'] } },
+                ],
+            };
+        return { text: `You chose ${done.map((d) => String(d.output?.answer ?? '?')).join(' and ')}.` };
     }
     if (edit) {
         const path = edit[1]!;

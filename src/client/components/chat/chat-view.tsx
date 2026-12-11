@@ -28,6 +28,8 @@ import { ChildApprovals } from './subagents';
 import { ChatContext, describe, toolName, type ToolPart } from './work-rows';
 import type { AttachmentFilePart } from '@/lib/attachments';
 import { approvalDetail } from '@/lib/approval-detail';
+import { useAgentOpens } from '@/lib/agent-opens';
+import { othersOpen } from '#src/shared/ask.ts';
 import {
     dispatchMode,
     enqueue,
@@ -196,6 +198,16 @@ function ChatInner({
     const modeMut = useMutation(trpc.chats.setInteractionMode.mutationOptions());
     const plansQ = useQuery(trpc.plans.list.queryOptions({ projectId, chatId }));
     const nextMut = useMutation(trpc.plans.next.mutationOptions());
+    // Why auto-continue failed ('' when it didn't). The server never heard of that stop, so it is shown on the plan
+    // from here, which also brings the card's Build button up.
+    const [stalled, setStalled] = React.useState('');
+    const plans = React.useMemo(
+        () =>
+            stalled
+                ? plansQ.data?.map((p) => (p.status === 'implementing' && !p.stopped ? { ...p, stopped: stalled } : p))
+                : plansQ.data,
+        [plansQ.data, stalled]
+    );
     const [runStarted, setRunStarted] = React.useState(Date.now());
     const [error, setError] = React.useState<string>();
 
@@ -293,13 +305,19 @@ function ChatInner({
      * from here so the phase streams in this chat. The run may still be closing: ask again a few times.
      */
     const continuePlan = async () => {
+        setStalled('');
+        /** Says in the chat and on the plan's card that the build stopped here, and why. */
+        const planStalled = (why: string) => {
+            setStalled(`Forge could not start the next phase: ${why}`);
+            setError(`The build stopped here because Forge could not start the next phase: ${why}`);
+        };
         for (let i = 0; i < 6; i++) {
             await new Promise((r) => setTimeout(r, 250 + i * 250));
             let r;
             try {
                 r = await nextMut.mutateAsync({ projectId, chatId });
-            } catch {
-                return;
+            } catch (e) {
+                return planStalled((e as Error).message || 'no answer from Forge');
             }
             qc.invalidateQueries({ queryKey: trpc.plans.list.pathKey() });
             if (r.action === 'none' && r.running) continue;
@@ -309,11 +327,14 @@ function ChatInner({
             }
             return;
         }
+        // A turn started by hand meanwhile owns the chat now: nothing to report.
+        if (!runningRef.current) planStalled('the finished turn is still closing');
     };
 
     /** A plan card's build message: sent here, or the new chat opens and sends it (Approve and build in a new chat). */
     const onBuild = (r: { chatId: string; text: string }) => {
         setError(undefined);
+        setStalled('');
         qc.invalidateQueries({ queryKey: trpc.plans.list.pathKey() });
         if (r.chatId === chatId) {
             // The server switched the chat to Build mode for the build.
@@ -511,7 +532,7 @@ function ChatInner({
     const onComposerSend = (text: string, files: AttachmentFilePart[], alternate?: boolean) => {
         setError(undefined);
         if (editing) {
-            updateQueued(chatId, editing.id, text);
+            updateQueued(chatId, editing.id, text, files);
             setEditing(null);
             return;
         }
@@ -544,25 +565,16 @@ function ChatInner({
     // The agent's browser in a floating player when it opens a page while the Agent tab isn't in view (the reference
     // app's auto-shown floating preview): the right panel stays on whatever tab you're using.
     const [mini, setMini] = React.useState(false);
-    const opens = React.useMemo(
-        () =>
-            c.messages.flatMap((m) =>
-                (m.parts as any[]).filter((p) => p.type === 'tool-dev_open').map((p) => String(p.toolCallId))
-            ),
-        [c.messages]
-    );
-    // Opens already in the chat when it was shown are the baseline: a reload doesn't pop the player up again.
-    const seenOpens = React.useRef<Set<string> | null>(null);
-    React.useEffect(() => {
-        if (!seenOpens.current) {
-            seenOpens.current = new Set(opens);
-            return;
-        }
-        const fresh = opens.filter((id) => !seenOpens.current!.has(id));
-        for (const id of fresh) seenOpens.current.add(id);
-        if (fresh.length && ui.agentMiniPlayer && !(ui.panelOpen && ui.panelTab === 'agent')) setMini(true);
-    }, [opens, ui.agentMiniPlayer, ui.panelOpen, ui.panelTab]);
     const agentInView = ui.panelOpen && ui.panelTab === 'agent';
+    const opens = useAgentOpens(chatId);
+    // Opens from before this chat was shown are the baseline, and each later one is looked at once: showing the Agent
+    // tab or changing the setting afterwards doesn't bring an old one back.
+    const seenOpens = React.useRef(opens);
+    React.useEffect(() => {
+        if (opens === seenOpens.current) return;
+        seenOpens.current = opens;
+        if (ui.agentMiniPlayer && !agentInView) setMini(true);
+    }, [opens, ui.agentMiniPlayer, agentInView]);
     // The turn that opened it is over: the player closes, so it never sits over the plan card's actions afterwards
     // (B9 hr2). The next turn's first page opens it again.
     const wasBusy = React.useRef(busy);
@@ -597,13 +609,14 @@ function ChatInner({
     };
 
     return (
-        <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+        // The column's own width sets its side padding: the sidebar and right panel can leave a wide window little of it.
+        <div className="@container/chat flex min-h-0 min-w-0 flex-1 flex-col">
             <ChatHeader title={title} projectName={projectName} projectId={projectId} chatId={chatId} />
             <ChatContext.Provider
                 value={{
                     projectId,
                     chatId,
-                    plans: plansQ.data,
+                    plans,
                     onBuild,
                     busy: running || !!serverRunning,
                     onRewind: async (messageId) => {
@@ -629,10 +642,12 @@ function ChatInner({
                             sdkAnswer.mutate({ chatId, projectId, toolCallId, answer });
                             return;
                         }
-                        setRunStarted(Date.now());
+                        // One step may ask several things: their answers go back together, with the last one.
+                        const last = !othersOpen(lastMsg?.parts || [], toolCallId);
+                        if (last) setRunStarted(Date.now());
                         void Promise.resolve(
                             c.addToolOutput({ tool: 'ask', toolCallId, output: { answer } } as any)
-                        ).then(() => c.sendMessage());
+                        ).then(() => (last ? c.sendMessage() : undefined));
                     },
                 }}
             >
@@ -659,7 +674,7 @@ function ChatInner({
                 </div>
             </ChatContext.Provider>
             <div
-                className="px-3 pt-1.5 pb-3 sm:px-12 sm:pt-2 sm:pb-4"
+                className="px-3 pt-1.5 pb-3 sm:pt-2 sm:pb-4 @min-[34rem]/chat:px-12"
                 // The composer lane moves aside with the chat column (T3's composer lane takes the same inset).
                 style={mini && !agentInView && miniInsets.end ? { paddingRight: miniInsets.end } : undefined}
             >

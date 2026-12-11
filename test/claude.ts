@@ -246,6 +246,8 @@ try {
         }
         const push: any = await gate('mcp__rpf__workspace_push', { planHash: 'abc' });
         ok('gate: a real workspace_push is refused', push.behavior === 'deny');
+        const forced: any = await gate('mcp__rpf__workspace_push', { dryRun: false, force: true });
+        ok('gate: dryRun: false is turned into a dry run', forced.updatedInput?.dryRun === true);
         const dry: any = await gate('mcp__rpf__workspace_push', {});
         ok('gate: workspace_push runs as a dry run', dry.behavior === 'allow' && dry.updatedInput.dryRun === true);
         ok('gate: remote writes hidden while Safe', (await gate('mcp__rpf__create_component', {})).behavior === 'deny');
@@ -535,11 +537,56 @@ try {
     const askIn = r.chunks.find((x) => x.type === 'tool-input-available' && x.toolName === 'ask');
     ok(
         'ask: question with choices',
-        askIn?.input.question === 'Which accent color?' && askIn.input.choices.join() === 'Blue,Green'
+        askIn?.input.question === 'Which accent color?' &&
+            askIn.input.header === 'Color' &&
+            askIn.input.choices.map((x: any) => x.label).join() === 'Blue,Green',
+        JSON.stringify(askIn?.input)
     );
     ok(
         'ask: answer is the output',
         r.chunks.some((x) => x.type === 'tool-output-available' && x.output?.answer === 'Green')
+    );
+    await waitIdle(c.id);
+
+    // ask_many: one call with three questions. Each becomes a card once the one before it is answered, and all the
+    // answers go back together (the transcript checks the tool's input against them).
+    use('ask_many');
+    c = await trpc('chats.create', { projectId: pid }, true);
+    await trpc('chats.setModel', { projectId: pid, chatId: c.id, model: sel }, true);
+    const replies = ['Table', 'Teal, like the logo', 'Number, State'];
+    const order: string[] = [];
+    r = await send(pid, c.id, 'Plan the page', async (ch) => {
+        if (ch.type === 'tool-output-available' && ch.output?.answer) order.push(`answer ${ch.output.answer}`);
+        if (ch.type !== 'tool-input-available' || ch.toolName !== 'ask') return;
+        order.push(`ask ${ch.input.question}`);
+        await trpc(
+            'chats.answerSdk',
+            { chatId: c.id, toolCallId: ch.toolCallId, answer: replies[ch.input.step - 1] },
+            true
+        );
+    });
+    const cards = r.chunks.filter((x) => x.type === 'tool-input-available' && x.toolName === 'ask');
+    ok(
+        'ask: every question of a call is asked, one after the other',
+        order.join(' | ') ===
+            'ask How should the cases page open? | answer Table | ask Which accent color? | answer Teal, like the logo | ask Which columns? | answer Number, State',
+        order.join(' | ')
+    );
+    ok(
+        'ask: cards keep headers, descriptions, previews, multi-select and their place',
+        cards[0]?.input.header === 'Layout' &&
+            cards[0].input.choices[0].description === 'Dense rows with sorting and filters.' &&
+            /^Number {5}State\n/.test(cards[0].input.choices[0].preview) &&
+            cards[2]?.input.multiSelect === true &&
+            cards[2].input.step === 3 &&
+            cards[2].input.steps === 3,
+        JSON.stringify(cards.map((x) => x.input))
+    );
+    ok(
+        'ask: every answer reached Claude and the turn went on',
+        r.chunks.some((x) => x.type === 'text-delta' && /Noted/.test(x.delta)) &&
+            !r.chunks.some((x) => x.type === 'error'),
+        JSON.stringify(r.chunks.slice(-4))
     );
     await waitIdle(c.id);
 

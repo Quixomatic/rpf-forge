@@ -13,6 +13,10 @@ const run = promisify(execFile);
 export interface GitInfo {
     /** false when the folder isn't a git repository (or git isn't installed). */
     repo: boolean;
+    /** The repository has no commits yet, so there is no HEAD to compare with. */
+    unborn?: boolean;
+    /** Why git could not answer, when that isn't simply "not a repository". */
+    problem?: string;
     branch?: string;
     ahead?: number;
     behind?: number;
@@ -31,6 +35,8 @@ export async function gitInfo(dir: string): Promise<GitInfo> {
             timeout: 5000,
             windowsHide: true,
             maxBuffer: 4 * 1024 * 1024,
+            // git's messages are matched below: keep them in English.
+            env: { ...process.env, LC_ALL: 'C' },
         });
         const lines = stdout.split('\n').filter(Boolean);
         const head = lines[0]?.startsWith('## ') ? lines.shift()!.slice(3) : '';
@@ -47,12 +53,22 @@ export async function gitInfo(dir: string): Promise<GitInfo> {
         return {
             repo: true,
             branch: m?.[1],
+            ...(/^No commits yet on /.test(head) ? { unborn: true } : {}),
             ahead: Number(/ahead (\d+)/.exec(flags)?.[1] || 0),
             behind: Number(/behind (\d+)/.exec(flags)?.[1] || 0),
             changes,
         };
-    } catch {
-        return { repo: false, changes: {} };
+    } catch (e) {
+        const err = e as { code?: unknown; killed?: boolean; stderr?: string };
+        const said = String(err.stderr || '').trim();
+        if (/not a git repository/i.test(said)) return { repo: false, changes: {} };
+        const problem =
+            err.code === 'ENOENT'
+                ? 'git is not installed, or not on the PATH.'
+                : err.killed
+                  ? 'git took too long to answer.'
+                  : said.split('\n')[0] || 'git did not answer.';
+        return { repo: false, problem, changes: {} };
     }
 }
 

@@ -1,7 +1,6 @@
-import { existsSync, readFileSync } from 'node:fs';
-import { join } from 'node:path';
 import type { WorkspaceFacts } from '#src/server/core.ts';
 import type { DeferredTool } from './context.ts';
+import { projectNotes } from './project-notes.ts';
 import { PLAN_FORMAT } from '@quixomatic/rpf-core/plans.ts';
 import { OWNERSHIP_RULES } from '@quixomatic/rpf-core/ownership.ts';
 
@@ -47,6 +46,7 @@ const PLANS = `Plans:
 - For anything bigger than a small change (a new page, a portal, several components), write the plan first with write_file, then stop and wait: the user reviews it with you (comments, edits) and starts the build with Approve. Revise the same file when they ask for changes; don't start building before they approve.
 - ${PLAN_FORMAT}
 - Forge checks the plan each time you save it and puts the problems in the write's result: fix the errors (Approve stays disabled until they are gone).
+- A build message starts with PLEASE IMPLEMENT (the user approved), RESUME BUILDING (the user pressed Build again) or CONTINUE WITH (Forge sent it because the previous phase is done; the user said nothing new). None of them is ever approval to push or publish, and none answers a question you asked.
 - Building: each message names the phase to build. Keep your working list with todo, tick the plan's items in the file as you finish them (\`- [x]\`, notes as \`> \` lines under an item), and end the phase with a short report. Forge then starts the next phase on its own when every item of this one is ticked, its last workspace_check is clean and its parity items pass: don't ask the user to approve or start the next phase, and don't stop to wait for them. Records that point at pages a later phase creates (a menu item for a page phase 4 builds) don't count against the check (workspace_check lists them under missingRefs with plannedIn); every other problem stops the build for the user. Any other edit to an approved plan needs the user's approval again.
 - Parity: for each parity item of the phase, run ref_compare on its reference and route (when the reference has source, its exact values come first with file:line: fix those instead of guessing; then styles; then pixels with one composite image), then record the result with plan_check (look and content items pass only with evidence: the compareId or a dev_screenshot kept with keep: true; behavior items are checked with dev_act and may pass on the note; never tick a parity box by hand). The next phase starts only when the phase's parity items pass or are n/a. reuse_report shows how much of the build reused existing components.`;
 
@@ -99,9 +99,6 @@ For independent pieces of a bigger build (one component each), or discovery that
 ${OWNERSHIP_RULES}
 Small tasks need no sub-agents.`,
 };
-
-/** Instruction files a project may carry for agents, read in this order. */
-const PROJECT_NOTES = ['AGENTS.md', 'CLAUDE.md'];
 
 /**
  * The "hard rules" section of the bundled React Portal skill (its other sections are CLI workflows that Forge's
@@ -163,14 +160,7 @@ export function systemPrompt(root: string, facts: WorkspaceFacts | null, guide: 
         if (facts.instances.length) lines.push(`Instances: ${facts.instances.join(', ')}`);
     } else lines.push('This folder is not a React Portal workspace (no forge.workspace.json).');
     layers.push('# Project\n\n' + lines.join('\n'));
-    for (const f of PROJECT_NOTES) {
-        const p = join(root, f);
-        if (existsSync(p)) {
-            const text = readFileSync(p, 'utf8');
-            // A huge notes file would crowd out the conversation; keep the first 24k characters.
-            layers.push(`# ${f} (from the project)\n\n` + text.slice(0, 24_000));
-        }
-    }
+    for (const n of projectNotes(root)) layers.push(`# ${n.file} (from the project)\n\n${n.text}`);
     if (o.claude)
         layers.push(
             // These come preloaded (rpf's ALWAYS_LOAD_IN_FORGE, anthropic/alwaysLoad).

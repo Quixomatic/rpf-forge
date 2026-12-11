@@ -9,6 +9,7 @@ import {
     FolderTreeIcon,
     InfoIcon,
     KeyboardIcon,
+    MicIcon,
     PaletteIcon,
     ServerIcon,
     Settings2Icon,
@@ -26,6 +27,7 @@ import { Switch } from '@/components/ui/form';
 import { revealSetting, searchSettings, settingTargetId, type SettingsSearchItem } from '@/lib/settings-search';
 import { AppModal, AppModalClose } from '@/components/app-modal';
 import { Kbd } from '@/components/ui/primitives';
+import { VoiceSettings } from '@/lib/voice';
 import { ProvidersSettings } from './settings-providers';
 import { InstancesSettings } from './settings-instances';
 import {
@@ -46,6 +48,7 @@ import {
 const SECTIONS: { id: string; label: string; icon: LucideIcon; group: string }[] = [
     { id: 'general', label: 'General', icon: Settings2Icon, group: 'Forge' },
     { id: 'appearance', label: 'Appearance', icon: PaletteIcon, group: 'Forge' },
+    { id: 'voice', label: 'Voice', icon: MicIcon, group: 'Forge' },
     { id: 'providers', label: 'Providers and models', icon: BotIcon, group: 'Agent' },
     { id: 'usage', label: 'Usage', icon: ChartNoAxesColumnIcon, group: 'Agent' },
     { id: 'instances', label: 'Instances', icon: ServerIcon, group: 'rpf' },
@@ -244,6 +247,13 @@ export function SettingsPage({ section, onSection }: { section: string; onSectio
                     <div className="mx-auto flex max-w-4xl flex-col gap-8 px-5 pt-6 pb-12 sm:px-6">
                         {cur.id === 'general' && <General />}
                         {cur.id === 'appearance' && <Appearance />}
+                        {cur.id === 'voice' && (
+                            <React.Suspense
+                                fallback={<p className="px-4 text-sm text-muted-foreground">Loading voice settings…</p>}
+                            >
+                                <VoiceSettings />
+                            </React.Suspense>
+                        )}
                         {cur.id === 'providers' && <ProvidersSettings />}
                         {cur.id === 'instances' && <InstancesSettings />}
                         {cur.id === 'projects' && <ProjectsSettings />}

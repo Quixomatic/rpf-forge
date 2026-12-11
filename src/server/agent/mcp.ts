@@ -371,6 +371,9 @@ export class McpManager {
                             };
                         args.dryRun = true;
                     }
+                    // The agent opens a page: the chat's floating preview comes up.
+                    if (d.name === 'dev_open' && chatId)
+                        this.ctx.bus.emit({ type: 'agent', projectId, running: true, openedBy: chatId });
                     const r: any = await e.client.callTool({ name: d.name, arguments: args });
                     if (effect === 'local-write' && onCreate && !r?.isError) recordCreated(project.path, r, onCreate);
                     // The agent browser may have moved: the Preview's "Open <route>" chip follows it.

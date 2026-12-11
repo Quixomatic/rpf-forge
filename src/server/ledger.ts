@@ -11,7 +11,6 @@ import {
     unlinkSync,
     writeFileSync,
 } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { projectDir } from './paths.ts';
 
@@ -67,6 +66,11 @@ export class Ledger {
 
     private blobDir(projectId: string) {
         return join(projectDir(this.home, projectId), 'blobs');
+    }
+
+    /** Where the project's short-lived working files go (a merge's inputs). */
+    scratchDir(projectId: string): string {
+        return join(projectDir(this.home, projectId), 'tmp');
     }
 
     /** Stores a text version; returns its hash (null for "no file"). */
@@ -218,10 +222,20 @@ export interface UndoResult {
 
 /**
  * Three-way merge of text (`git merge-file -p ours base theirs`): applies base→theirs onto ours.
+ * @param scratch the folder for its input files (removed again): Forge's own, since they hold the user's source
+ * @param ours the current text
+ * @param base the text to take the change from
+ * @param theirs the text to take the change to
  * @returns the merged text and whether it conflicted, or null when git isn't available
  */
-export function mergeText(ours: string, base: string, theirs: string): { text: string; conflict: boolean } | null {
-    const dir = mkdtempSync(join(tmpdir(), 'forge-merge-'));
+export function mergeText(
+    scratch: string,
+    ours: string,
+    base: string,
+    theirs: string
+): { text: string; conflict: boolean } | null {
+    mkdirSync(scratch, { recursive: true });
+    const dir = mkdtempSync(join(scratch, 'merge-'));
     try {
         const [o, b, t] = ['ours', 'base', 'theirs'].map((n) => join(dir, n));
         writeFileSync(o!, ours);
@@ -237,7 +251,7 @@ export function mergeText(ours: string, base: string, theirs: string): { text: s
             return null;
         }
     } finally {
-        rmSync(dir, { recursive: true, force: true });
+        rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
     }
 }
 
@@ -260,7 +274,7 @@ export function undoEdit(ledger: Ledger, projectId: string, root: string, rec: E
     if ((current === null ? null : sha(current)) === rec.after) next = before;
     else if (current !== null && after !== null && before !== null) {
         // The file moved on since this edit: take out just this edit's change.
-        const m = mergeText(current, after, before);
+        const m = mergeText(ledger.scratchDir(projectId), current, after, before);
         if (!m) return { ok: false, message: 'The file changed since this edit and git is not available to merge' };
         if (m.conflict)
             return {

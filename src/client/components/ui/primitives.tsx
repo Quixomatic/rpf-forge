@@ -82,18 +82,22 @@ export function PopoverContent({
     align = 'start',
     side = 'bottom',
     sideOffset = 6,
+    initialFocus,
     children,
 }: {
     className?: string;
     align?: 'start' | 'center' | 'end';
     side?: 'top' | 'bottom' | 'left' | 'right';
     sideOffset?: number;
+    /** What gets focus when it opens (default: its first control); false leaves focus where it is. */
+    initialFocus?: React.ComponentProps<typeof P.Popup>['initialFocus'];
     children: React.ReactNode;
 }) {
     return (
         <P.Portal>
             <P.Positioner align={align} side={side} sideOffset={sideOffset} className="z-50 outline-none">
                 <P.Popup
+                    initialFocus={initialFocus}
                     className={cn(
                         'glass origin-[var(--transform-origin)] overflow-hidden rounded-lg text-sm outline-none transition-[opacity,scale] duration-150 data-[ending-style]:scale-98 data-[ending-style]:opacity-0 data-[starting-style]:scale-98 data-[starting-style]:opacity-0',
                         className
@@ -114,14 +118,17 @@ export const TooltipProvider = T.Provider;
 export function Tip({
     label,
     side = 'bottom',
+    disabled,
     children,
 }: {
     label: React.ReactNode;
     side?: 'top' | 'bottom' | 'left' | 'right';
+    /** Never shows (the element has another popup). */
+    disabled?: boolean;
     children: React.ReactElement<Record<string, unknown>>;
 }) {
     return (
-        <T.Root>
+        <T.Root disabled={disabled}>
             <T.Trigger render={children} />
             <T.Portal>
                 <T.Positioner side={side} sideOffset={6} className="z-50">

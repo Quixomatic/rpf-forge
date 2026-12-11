@@ -27,7 +27,8 @@ export type ForgeEvent =
     | { type: 'push'; projectId: string; state: 'planned' | 'pushing' | 'done' }
     /** The project's behind check or pull changed state (sync.ts). */
     | { type: 'sync'; projectId: string }
-    | { type: 'agent'; projectId: string; running: boolean; headless?: boolean }
+    /** The agent browser. `openedBy`: the chat whose agent opens a page in it now. */
+    | { type: 'agent'; projectId: string; running: boolean; headless?: boolean; openedBy?: string }
     /** A sub-agent's status record changed (the reference app's subagent.updated): `chatId` is the parent. */
     | { type: 'subagent'; projectId: string; chatId: string; subagent: SubagentRecord }
     | {

@@ -3,6 +3,7 @@ import { useQueryClient } from '@tanstack/react-query';
 import { useSubscription } from '@trpc/tanstack-react-query';
 import { useTRPC } from './trpc';
 import { onFileVersion } from './file-saves';
+import { noteAgentOpen } from './agent-opens';
 
 /**
  * Subscribes to the server's event channel once (in the app root) and turns events into query invalidations, so
@@ -74,6 +75,7 @@ export function useLiveEvents(): void {
                         qc.invalidateQueries({ queryKey: trpc.chats.overlaps.pathKey() });
                         qc.invalidateQueries({ queryKey: trpc.diffs.files.pathKey() });
                         qc.invalidateQueries({ queryKey: trpc.diffs.file.pathKey() });
+                        qc.invalidateQueries({ queryKey: trpc.diffs.head.pathKey() });
                         qc.invalidateQueries({ queryKey: trpc.files.tree.pathKey() });
                         // Open file tabs follow the disk (the agent's writes, other tabs, an editor): the file
                         // panel shows the unsaved text over the read while the user has edits pending.
@@ -99,6 +101,7 @@ export function useLiveEvents(): void {
                         qc.invalidateQueries({ queryKey: trpc.sync.state.queryKey({ projectId: e.projectId }) });
                         break;
                     case 'agent':
+                        if (e.openedBy) noteAgentOpen(e.openedBy, data.at);
                         qc.invalidateQueries({ queryKey: trpc.agent.info.queryKey({ projectId: e.projectId }) });
                         break;
                     case 'settings':
@@ -106,6 +109,9 @@ export function useLiveEvents(): void {
                         qc.invalidateQueries({ queryKey: trpc.settings.prices.queryKey() });
                         qc.invalidateQueries({ queryKey: trpc.models.queryKey() });
                         qc.invalidateQueries({ queryKey: trpc.meta.queryKey() });
+                        // Settings › Voice (the switch shows or hides the composer's mic).
+                        qc.invalidateQueries({ queryKey: trpc.voice.settings.queryKey() });
+                        qc.invalidateQueries({ queryKey: trpc.voice.status.queryKey() });
                         break;
                     case 'create':
                         qc.invalidateQueries({ queryKey: trpc.wizard.job.queryKey({ id: e.id }) });
