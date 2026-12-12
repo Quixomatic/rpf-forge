@@ -290,7 +290,7 @@ function ProjectPanel({ id, onBack }: { id: string; onBack: () => void }) {
                     description={
                         facts
                             ? [
-                                  facts.scope && `App ${facts.appName || facts.scope}`,
+                                  facts.scope && `App ${facts.appLabel || facts.appName || facts.scope}`,
                                   facts.updateSet && `update set “${facts.updateSet}”`,
                               ]
                                   .filter(Boolean)

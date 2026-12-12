@@ -3,9 +3,11 @@
  * application and update set it preselects, how it names the plan's counts and the template choices.
  */
 
-/** An application as the wizard lists it. */
+/** An application as the wizard lists it (the wizard goes by `id`: a global application's scope is `global`). */
 export interface PickApp {
+    id?: string;
     scope: string;
+    kind?: string;
     reactPortal?: boolean;
     current?: boolean;
 }
@@ -15,6 +17,8 @@ export interface PickSet {
     id: string;
     name: string;
     isDefault?: boolean;
+    /** false: the instance refuses writes into it (a Default set of a global application or plain Global). */
+    writable?: boolean;
     remembered?: boolean;
     /** `YYYY-MM-DD HH:MM:SS` (the instance's sys_created_on), '' when unknown. */
     createdOn?: string;
@@ -42,14 +46,29 @@ export function lastApp(): string {
 
 /**
  * Remembers the application a project was created in, for the next wizard.
- * @param scope the app's scope
+ * @param ref the app's sys_id (older wizards stored its scope name; both still match)
  */
-export function rememberApp(scope: string): void {
+export function rememberApp(ref: string): void {
     try {
-        globalThis.localStorage?.setItem(LAST_APP_KEY, scope);
+        globalThis.localStorage?.setItem(LAST_APP_KEY, ref);
     } catch {
         // No storage (private mode): the next wizard falls back to the instance's current app.
     }
+}
+
+/**
+ * An application by a reference: its sys_id, else a scope name exactly one listed app holds (`global` is never one:
+ * every global application shares it).
+ * @param apps the authoring apps
+ * @param ref a sys_id or a scope name ('' = none)
+ * @returns the app, or undefined
+ */
+export function appByRef(apps: PickApp[], ref: string): PickApp | undefined {
+    if (!ref) return undefined;
+    const byId = apps.find((a) => a.id === ref);
+    if (byId) return byId;
+    const byScope = ref === 'global' ? [] : apps.filter((a) => a.scope === ref);
+    return byScope.length === 1 ? byScope[0] : undefined;
 }
 
 /**
@@ -57,13 +76,13 @@ export function rememberApp(scope: string): void {
  * only when nothing else applies: its records belong to React Portal), else the one last picked here, else the first
  * that isn't React Portal. Never just the first alphabetical while a better guess exists.
  * @param apps the authoring apps
- * @param projectScope the open project's app ('' when none)
- * @param last the app last picked in the wizard ('' when none)
+ * @param projectApp the open project's app: its sys_id, or an older project's scope ('' when none)
+ * @param last the app last picked in the wizard: sys_id or an older wizard's scope ('' when none)
  */
-export function pickApp(apps: PickApp[], projectScope: string, last: string): PickApp | undefined {
-    const by = (scope: string) => (scope ? apps.find((a) => a.scope === scope) : undefined);
+export function pickApp(apps: PickApp[], projectApp: string, last: string): PickApp | undefined {
+    const by = (ref: string) => appByRef(apps, ref);
     return (
-        by(projectScope) ||
+        by(projectApp) ||
         apps.find((a) => a.current && !a.reactPortal) ||
         by(last) ||
         apps.find((a) => !a.reactPortal) ||
@@ -72,9 +91,22 @@ export function pickApp(apps: PickApp[], projectScope: string, last: string): Pi
 }
 
 /**
+ * The update sets the wizard offers for an app: every in-progress set, except Default sets of a global application or
+ * plain Global (they have no Default of their own, and Global Default is refused) and sets marked not writable.
+ * @param sets the app's in-progress sets
+ * @param kind the app's kind
+ * @returns the sets to offer
+ */
+export function offeredSets(sets: PickSet[], kind: string | undefined): PickSet[] {
+    const global = kind === 'global-app' || kind === 'global';
+    return sets.filter((s) => s.writable !== false && !(global && s.isDefault));
+}
+
+/**
  * The update set the wizard preselects: the set named like the new set the user typed earlier (it was just created),
  * the one the user's picker remembers, the newest named set (a set made for this work beats the platform's catch-all
- * "Default"), then the default, then the first.
+ * "Default"), then the default, then the first. Pass only offered sets (offeredSets): a global application's list
+ * then holds no Default to fall back to.
  * @param sets the app's in-progress sets
  * @param typedName the "A new set" name in the draft ('' when none)
  */

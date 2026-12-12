@@ -318,6 +318,10 @@ export const router = t.router({
                     folder: z.string(),
                     updateSet: z.union([z.string(), z.object({ create: z.string().min(1).max(80) })]),
                     extras: Extras,
+                    namespace: z
+                        .string()
+                        .regex(/^[a-z][a-z0-9_-]{0,39}$/)
+                        .optional(),
                 })
             )
             .mutation(({ ctx, input }) =>

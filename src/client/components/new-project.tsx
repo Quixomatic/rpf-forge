@@ -18,7 +18,8 @@ import { useTRPC } from '@/lib/trpc';
 import { setUi, useUi } from '@/lib/ui-state';
 import { cn } from '@/lib/utils';
 import { useOpenSettings } from '@/lib/settings-nav';
-import { countLabel, lastApp, pickApp, pickSet, rememberApp, templateOptions } from '@/lib/wizard-picks';
+import { countLabel, lastApp, offeredSets, pickApp, pickSet, rememberApp, templateOptions } from '@/lib/wizard-picks';
+import { kindBadge, namespaceProblemFor, suggestNamespace, type AppKind } from '@quixomatic/rpf-core/apps.ts';
 import { Button } from './ui/button';
 import { Checkbox, Field, Input, RADIO, Select, Textarea } from './ui/form';
 import { Badge, DialogRoot } from './ui/primitives';
@@ -52,6 +53,8 @@ interface WizardPortal {
     /** The owning application's scope ('' when unknown). */
     app: string;
     appName: string;
+    /** Its display label (never a bare `global`). */
+    appLabel?: string;
     active: boolean;
     isTemplate: boolean;
     isDefaultTemplate: boolean;
@@ -60,11 +63,20 @@ interface WizardPortal {
     reactPortal: boolean;
 }
 
-/** An authoring application (server/create-shapes.ts normalizeApps). */
+/**
+ * An authoring application (server/create-shapes.ts normalizeApps). The wizard picks by `id`: every global application
+ * has the scope name `global`.
+ */
 interface WizardApp {
     id: string;
     scope: string;
     name: string;
+    /** scoped, global-app, global (plain Global) or react-portal. */
+    kind: string;
+    /** The display label ("HR Portal · Global app", "Global (no application)"). */
+    label: string;
+    /** 'Global app', 'Global', 'React Portal' or '' (scoped). */
+    badge: string;
     reactPortal: boolean;
     current: boolean;
 }
@@ -74,6 +86,7 @@ interface WizardSet {
     id: string;
     name: string;
     isDefault: boolean;
+    writable?: boolean;
     remembered: boolean;
 }
 
@@ -95,10 +108,29 @@ function componentFolder(scope: string): string {
     return `${base}-components`;
 }
 
+/**
+ * An application's option in the picker: its label, the kind badge for the Global kinds and React Portal, the scope
+ * name for scoped apps, and "current".
+ * @param a the application row
+ * @returns the option text
+ */
+function appOptionLabel(a: WizardApp): string {
+    const badge = a.badge || kindBadge((a.kind || 'scoped') as AppKind);
+    const hint = a.kind === 'scoped' || !a.kind ? a.scope : a.reactPortal ? 'React Portal itself' : badge;
+    const label = a.kind === 'global-app' ? a.name || a.label : a.label || a.name;
+    return `${label}${hint ? ` · ${hint}` : ''}${a.current ? ' · current' : ''}`;
+}
+
 interface Draft {
     start: Start;
     profile: string;
+    /** The owning application's sys_id (`global` for plain Global). */
     app: string;
+    /** The application's display label, for the steps that only show it (filled when the app is picked). */
+    appText: string;
+    /** The workspace's component namespace (required for global applications and plain Global). */
+    namespace: string;
+    namespaceTouched: boolean;
     setMode: 'existing' | 'new';
     setId: string;
     setName: string;
@@ -133,6 +165,9 @@ const EMPTY: Draft = {
     start: 'new',
     profile: '',
     app: '',
+    appText: '',
+    namespace: '',
+    namespaceTouched: false,
     setMode: 'existing',
     setId: '',
     setName: '',
@@ -211,13 +246,14 @@ const FIXES: Record<string, string> = {
     forbidden: 'Ask for the React Portal designer or developer role.',
     incompatible: 'Upgrade React Portal on the instance.',
     helper_missing: 'Install or upgrade React Portal Global Helpers on the instance.',
-    no_apps: 'You need author access to a scoped application.',
+    no_apps: 'You need author access to an application.',
 };
 
 /** The answers object rpf init takes (forge-core InitAnswers) for New and Copy. */
 function answersOf(d: Draft): Record<string, any> {
     const a: Record<string, any> = {
         app: d.app,
+        ...(d.namespace.trim() ? { namespace: d.namespace.trim() } : {}),
         // A new set left unnamed gets the house name from the portal name (rpf init's default).
         updateSet: d.setMode === 'new' ? { create: d.setName.trim() || newSetName(d.name) } : d.setId,
         name: d.name.trim(),
@@ -276,6 +312,7 @@ const ANSWER_KEYS: (keyof Draft)[] = [
     'name',
     'description',
     'setName',
+    'namespaceTouched',
     'slugTouched',
     'folderTouched',
     'portal',
@@ -362,7 +399,7 @@ function Wizard({ preset, guard }: { preset?: Start; guard: React.MutableRefObje
     const sets = useQuery({
         ...trpc.wizard.updateSets.queryOptions({
             profile: d.profile,
-            appId: pre.data?.apps.find((a: any) => a.scope === d.app)?.id || '',
+            appId: d.app,
         }),
         enabled: enabled && !!d.app && !!pre.data,
     });
@@ -376,18 +413,21 @@ function Wizard({ preset, guard }: { preset?: Start; guard: React.MutableRefObje
     const projectInfo = useQuery({
         ...trpc.projects.info.queryOptions({ id: projectId || '' }),
         enabled: !!projectId,
-    }) as unknown as { data?: { facts?: { scope?: string } | null }; isLoading: boolean };
-    const projectScope = projectInfo.data?.facts?.scope || '';
+    }) as unknown as { data?: { facts?: { scope?: string; appId?: string } | null }; isLoading: boolean };
+    // By id: a global application's scope (`global`) is shared. Older hosts give the scope only.
+    const projectScope = projectInfo.data?.facts?.appId || projectInfo.data?.facts?.scope || '';
 
     // Pick the app (pickApp) once the list and the open project's app are known.
     React.useEffect(() => {
         if (!pre.data || d.app || (projectId && projectInfo.isLoading)) return;
         const cur = pickApp(pre.data.apps as WizardApp[], projectScope, lastApp());
-        if (cur) set({ app: cur.scope });
+        if (cur) set({ app: cur.id || '' });
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [pre.data, projectScope, projectInfo.isLoading]);
     React.useEffect(() => {
-        const list = (sets.data || []) as WizardSet[];
+        // Both Global kinds: Default sets are never offered (nor preselected).
+        const kind = (pre.data?.apps || []).find((a: any) => a.id === d.app)?.kind;
+        const list = offeredSets((sets.data || []) as WizardSet[], kind) as WizardSet[];
         if (!list.length) return;
         // The "new" set exists now (a create made it, then stopped): use it instead of creating it twice.
         const typed = d.setMode === 'new' ? d.setName.trim() || newSetName(d.name) : '';
@@ -405,7 +445,16 @@ function Wizard({ preset, guard }: { preset?: Start; guard: React.MutableRefObje
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [at, d.setMode]);
 
-    const appRow = pre.data?.apps.find((a: any) => a.scope === d.app);
+    const appRow = pre.data?.apps.find((a: any) => a.id === d.app) as WizardApp | undefined;
+    const globalKind = appRow?.kind === 'global-app' || appRow?.kind === 'global';
+    // A global application's namespace is suggested from its name until edited; plain Global has no suggestion.
+    React.useEffect(() => {
+        if (!appRow) return;
+        const text = appRow.kind === 'scoped' ? `${appRow.label} (${appRow.scope})` : appRow.label;
+        if (d.namespaceTouched) set({ appText: text });
+        else set({ appText: text, namespace: appRow.kind === 'global-app' ? suggestNamespace(appRow) : '' });
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [appRow?.id]);
     const componentsQ = useQuery({
         ...trpc.wizard.components.queryOptions({ profile: d.profile, appId: appRow?.id || '' }),
         enabled: enabled && d.start === 'component' && !!appRow && !appRow.reactPortal,
@@ -417,7 +466,12 @@ function Wizard({ preset, guard }: { preset?: Start; guard: React.MutableRefObje
     };
 
     // The slug follows the name until the user edits it; the folder follows the slug until edited.
-    const slug = d.start === 'pull' ? d.portal : d.start === 'component' ? componentFolder(d.app) : d.slug;
+    const slug =
+        d.start === 'pull'
+            ? d.portal
+            : d.start === 'component'
+              ? componentFolder(d.namespace || (globalKind ? '' : appRow?.scope || ''))
+              : d.slug;
     const folderQ = useQuery({
         ...trpc.wizard.folder.queryOptions(
             d.folderTouched && d.folder ? { path: d.folder } : { slug: slug || 'portal' }
@@ -472,7 +526,13 @@ function Wizard({ preset, guard }: { preset?: Start; guard: React.MutableRefObje
                     ? 'Pick an application'
                     : d.setMode === 'existing' && !d.setId
                       ? 'Pick an update set'
-                      : '';
+                      : globalKind && d.start !== 'pull' && !d.namespace.trim()
+                        ? 'Pick a component namespace'
+                        : d.namespace.trim() &&
+                            appRow &&
+                            namespaceProblemFor(d.namespace.trim(), appRow, pre.data?.apps || [])
+                          ? 'Fix the namespace'
+                          : '';
             case 'portal':
                 if (d.start === 'pull') return d.portal ? '' : 'Pick a portal';
                 if (d.start === 'copy' && !d.portal) return 'Pick a portal to copy';
@@ -514,12 +574,13 @@ function Wizard({ preset, guard }: { preset?: Start; guard: React.MutableRefObje
             const r = await compMut.mutateAsync({
                 profile: d.profile,
                 app: appRow?.id || d.app,
+                ...(d.namespace.trim() ? { namespace: d.namespace.trim() } : {}),
                 components: d.components,
                 newComponent: d.newId ? { id: d.newId, kind: d.newKind } : null,
                 folder: d.folder,
                 updateSet:
                     d.setMode === 'new'
-                        ? { create: d.setName.trim() || `${appRow?.name || d.app} components (rpf)` }
+                        ? { create: d.setName.trim() || `${appRow?.name || appRow?.label || d.app} components (rpf)` }
                         : d.setId,
                 extras: d.extras,
             });
@@ -573,7 +634,7 @@ function Wizard({ preset, guard }: { preset?: Start; guard: React.MutableRefObje
         }
         return true;
     };
-    const reactPortalApp = pre.data?.apps.find((a: any) => a.scope === d.app)?.reactPortal;
+    const reactPortalApp = appRow?.reactPortal;
 
     return (
         <D.Portal>
@@ -976,7 +1037,11 @@ function AppStep({
     loadingSets: boolean;
     canCreateSets: boolean;
 }) {
-    const app = apps.find((a) => a.scope === d.app);
+    const app = apps.find((a) => a.id === d.app);
+    const globalKind = app?.kind === 'global-app' || app?.kind === 'global';
+    // Both Global kinds: no Default set is offered (a global app has none; Global Default is refused for writes).
+    const offered = offeredSets(sets, app?.kind) as WizardSet[];
+    const nsProblem = d.namespace.trim() && app ? namespaceProblemFor(d.namespace.trim(), app, apps) : '';
     // The instance refuses a new update set in React Portal itself (create_update_set, authoring.ts), so don't offer one.
     const newSetOk = canCreateSets && !app?.reactPortal;
     return (
@@ -995,15 +1060,38 @@ function AppStep({
                             set({
                                 app: v,
                                 setId: '',
-                                ...(apps.find((a) => a.scope === v)?.reactPortal ? { setMode: 'existing' } : {}),
+                                namespaceTouched: false,
+                                ...(apps.find((a) => a.id === v)?.reactPortal ? { setMode: 'existing' } : {}),
                             })
                         }
                         options={apps.map((a) => ({
-                            value: a.scope,
-                            label: `${a.name} (${a.scope})${a.reactPortal ? ' · React Portal itself' : a.current ? ' · current' : ''}`,
+                            value: a.id,
+                            label: appOptionLabel(a),
                         }))}
                     />
                 </Field>
+                {globalKind && d.start !== 'pull' && (
+                    <Field label="Component namespace">
+                        <Input
+                            size="compact"
+                            className="w-80"
+                            aria-label="Component namespace"
+                            placeholder={app?.kind === 'global' ? 'hr-portal' : suggestNamespace(app!) || 'hr-portal'}
+                            value={d.namespace}
+                            maxLength={40}
+                            onChange={(e) => set({ namespace: e.target.value.trim(), namespaceTouched: true })}
+                        />
+                        <span
+                            className={cn(
+                                'text-xs',
+                                nsProblem ? 'text-destructive-foreground' : 'text-muted-foreground'
+                            )}
+                        >
+                            {nsProblem ||
+                                `${app?.label} has no unique scope name: new components are <namespace>/<key>. Server scripts here run as ES5.`}
+                        </span>
+                    </Field>
+                )}
                 {app?.reactPortal && (
                     <p className="flex gap-2 text-xs text-warning-foreground">
                         <TriangleAlertIcon className="size-4 shrink-0" />
@@ -1029,7 +1117,7 @@ function AppStep({
                             value={d.setId}
                             onChange={(v) => set({ setId: v })}
                             placeholder={loadingSets ? 'Loading…' : 'Choose a set'}
-                            options={sets.map((s) => ({
+                            options={offered.map((s) => ({
                                 value: s.id,
                                 label: `${s.name}${s.isDefault ? ' (default)' : ''}${s.remembered ? ' · yours' : ''}`,
                             }))}
@@ -1176,8 +1264,8 @@ function PortalStep({
                         <span className="w-32 shrink-0 truncate font-mono text-xs">{p.slug}</span>
                         <span className="min-w-0 flex-1 truncate text-sm">{p.name}</span>
                         <span className="shrink-0 text-xs text-muted-foreground" title={p.appName || undefined}>
-                            {p.app || 'no application'} · {p.isTemplate ? 'template' : p.active ? 'live' : 'draft'} ·{' '}
-                            {p.pageCount} pages
+                            {p.appLabel || p.app || 'no application'} ·{' '}
+                            {p.isTemplate ? 'template' : p.active ? 'live' : 'draft'} · {p.pageCount} pages
                         </span>
                         {p.reactPortal && <Badge variant="info">React Portal</Badge>}
                     </label>
@@ -1470,8 +1558,8 @@ function ComponentsStep({
     return (
         <>
             <StepTitle title="Components">
-                Pull existing components of {d.app || 'the application'}, start a new one, or both. More can be added
-                later (rpf pull --component, rpf new component).
+                Pull existing components of {d.appText || d.app || 'the application'}, start a new one, or both. More
+                can be added later (rpf pull --component, rpf new component).
             </StepTitle>
             <div className="grid gap-1.5">
                 <span className="text-xs font-medium">Existing components</span>
@@ -1507,7 +1595,7 @@ function ComponentsStep({
                     <Input
                         mono
                         value={d.newId}
-                        placeholder={`${d.app || 'x_acme_app'}/my-widget`}
+                        placeholder={`${d.namespace || 'x_acme_app'}/my-widget`}
                         onChange={(e) => set({ newId: e.target.value.trim() })}
                         aria-label="New component id"
                     />
@@ -1529,11 +1617,14 @@ function ComponentsStep({
 function ComponentReview({ d, sets }: { d: Draft; sets: WizardSet[] }) {
     const setName =
         d.setMode === 'new'
-            ? d.setName.trim() || `${d.app} components (rpf)`
+            ? d.setName.trim() || `${d.appText || d.app} components (rpf)`
             : sets.find((s) => s.id === d.setId)?.name;
+    const app = d.appText || d.app;
     const items: string[] = [];
-    if (d.setMode === 'new') items.push(`Create the update set "${setName}" in ${d.app}`);
-    items.push(`A component workspace for ${d.app} in ${d.folder}; pushes write into "${setName}"`);
+    if (d.setMode === 'new') items.push(`Create the update set "${setName}" in ${app}`);
+    items.push(
+        `A component workspace for ${app} in ${d.folder}${d.namespace ? ` (namespace ${d.namespace})` : ''}; pushes write into "${setName}"`
+    );
     if (d.components.length) items.push(`Pull ${d.components.join(', ')}`);
     if (d.newId) items.push(`Scaffold ${d.newId} (${d.newKind}); rpf push creates it on the instance`);
     items.push("The preview shows the component stage: options, URL params, any portal's theme, light / dark, widths");
@@ -1631,7 +1722,7 @@ function ReviewStep({
                     <dt className="text-muted-foreground">Portal</dt>
                     <dd className="font-mono">{d.portal}</dd>
                     <dt className="text-muted-foreground">App</dt>
-                    <dd>{d.app}</dd>
+                    <dd>{d.appText || d.app}</dd>
                     <dt className="text-muted-foreground">Pushes go to</dt>
                     <dd>update set “{sets.find((s) => s.id === d.setId)?.name || d.setId}”</dd>
                     <dt className="text-muted-foreground">Folder</dt>
@@ -1669,8 +1760,18 @@ function ReviewStep({
                     <dl className="grid grid-cols-[8rem_minmax(0,1fr)] gap-x-4 gap-y-1.5">
                         <dt className="text-muted-foreground">Application</dt>
                         <dd>
-                            {plan.app?.name} ({plan.app?.scope})
+                            {plan.app?.label || plan.app?.name}
+                            {plan.app?.kind === 'scoped' && ` (${plan.app?.scope})`}
+                            {plan.namespace && (
+                                <span className="text-muted-foreground"> · namespace {plan.namespace}</span>
+                            )}
                         </dd>
+                        {plan.dependency && (
+                            <>
+                                <dt className="text-muted-foreground">Dependency</dt>
+                                <dd>{plan.dependency}</dd>
+                            </>
+                        )}
                         <dt className="text-muted-foreground">Update set</dt>
                         <dd>
                             “{plan.updateSet?.name}” {plan.updateSet?.isNew && <Badge variant="warning">new</Badge>}

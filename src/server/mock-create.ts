@@ -1,6 +1,15 @@
 import { existsSync, mkdirSync, readdirSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import type { CreateApi, CreateExtras } from './core.ts';
+import {
+    ambiguousMessage,
+    findApp,
+    isGlobalKind,
+    manifestApp,
+    setRefusal,
+    suggestNamespace,
+    withKind,
+} from '@quixomatic/rpf-core/apps.ts';
 
 /**
  * A scripted stand-in for the new-project wizard's instance side (`ForgeCore.create`), for building and testing the
@@ -14,6 +23,10 @@ import type { CreateApi, CreateExtras } from './core.ts';
  *
  * Scripted cases: the profile `off` is refused as Forge-off, `noaccess` without design access; a portal name
  * containing "fail pull" makes the first pull fail (the draft exists, Retry pull works).
+ *
+ * Every kind of owner is listed, as a newer instance sends them (`kind` and `label` on each row): scoped apps, React
+ * Portal, two global applications that share the scope name `global` (pick by id), and plain Global (`global`). The
+ * Global kinds' Default sets come back `writable: false`, and their plans carry the dependency on React Portal.
  */
 
 const delay = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -47,7 +60,36 @@ const APPS = [
         current: false,
         canAuthor: true,
     },
-];
+    // Two global applications: the same scope name `global`, told apart by sys_id.
+    {
+        id: 'g1',
+        scope: 'global',
+        name: 'HR Portal',
+        version: '1.0.0',
+        reactPortal: false,
+        current: false,
+        canAuthor: true,
+    },
+    {
+        id: 'g2',
+        scope: 'global',
+        name: 'Facilities',
+        version: '1.0.0',
+        reactPortal: false,
+        current: false,
+        canAuthor: true,
+    },
+    // Plain Global: no application (id `global`).
+    {
+        id: 'global',
+        scope: 'global',
+        name: 'Global',
+        version: '',
+        reactPortal: false,
+        current: false,
+        canAuthor: true,
+    },
+].map((a) => withKind(a));
 
 /** The `{ id, scope, name }` a record's owning application comes as (security/scope.ts appOf). */
 function appRef(id: string): { id: string; scope: string; name: string } {
@@ -57,7 +99,25 @@ function appRef(id: string): { id: string; scope: string; name: string } {
 
 /** A `GET /update-sets` row (forge/authoring.ts UpdateSetRow). */
 function setRow(id: string, name: string, isDefault: boolean, createdBy: string, remembered = false) {
-    return { id, name, isDefault, createdBy, createdOn: '2026-11-02 14:20:11', current: false, remembered };
+    return {
+        id,
+        name,
+        isDefault,
+        writable: true,
+        createdBy,
+        createdOn: '2026-11-02 14:20:11',
+        current: false,
+        remembered,
+    };
+}
+
+/**
+ * Global Default as the instance lists it for both Global kinds: a Default set marked not writable.
+ * @param id the row id
+ * @returns the set row
+ */
+function globalDefault(id: string) {
+    return { ...setRow(id, 'Default', true, 'system', true), writable: false };
 }
 
 const SETS: Record<string, ReturnType<typeof setRow>[]> = {
@@ -67,7 +127,20 @@ const SETS: Record<string, ReturnType<typeof setRow>[]> = {
     ],
     a2: [setRow('s3', 'Default', true, 'system')],
     a3: [setRow('s4', 'Default', true, 'system')],
+    g1: [globalDefault('s5'), setRow('s6', 'HR Portal work', false, 'dana.reyes')],
+    g2: [globalDefault('s7')],
+    global: [globalDefault('s8'), setRow('s9', 'Global portal work', false, 'dana.reyes')],
 };
+
+/**
+ * The dependency on React Portal a create plans for an app (none for plain Global and React Portal itself).
+ * @param app the owning app
+ * @returns the planned dependency, or undefined
+ */
+function plannedDependencyFor(app: (typeof APPS)[number]) {
+    if (app.kind !== 'scoped' && app.kind !== 'global-app') return undefined;
+    return { action: 'create', appId: app.id, appLabel: app.label, minVersion: '1.95.0' };
+}
 
 /** A `GET /portals` row (registry/catalog.ts listPortals): `app` is an object, and there is no `reactPortal`. */
 function portalRow(
@@ -195,7 +268,8 @@ function writeWorkspace(
     name: string,
     app: (typeof APPS)[number],
     set: { id: string; name: string },
-    extras: CreateExtras
+    extras: CreateExtras,
+    namespace?: string
 ): string[] {
     mkdirSync(join(folder, 'components', slug, 'hero'), { recursive: true });
     const url = 'https://mock.service-now.com';
@@ -206,10 +280,11 @@ function writeWorkspace(
                 format: 1,
                 ignore: [],
                 images: [],
+                ...(namespace ? { namespace } : {}),
                 instances: {
                     'mock.service-now.com': {
                         url,
-                        app: { scope: app.scope, id: app.id, name: app.name },
+                        app: manifestApp(app),
                         updateSet: set,
                         portal: { slug, id: `p-${slug}` },
                         reactPortal: '1.69.0',
@@ -344,11 +419,19 @@ export function mockCreateEngine(o: { stepMs?: number } = {}): CreateApi {
                     code: 'folder_not_empty',
                 });
             await delay(stepMs);
-            const app = APPS.find((x) => x.scope === a.app || x.id === a.app);
+            const found = findApp(APPS, String(a.app || ''));
+            if (found.ambiguous)
+                throw Object.assign(new Error(ambiguousMessage(a.app, found.ambiguous)), { code: 'ambiguous_app' });
+            const app = found.app;
             if (!app)
                 throw Object.assign(new Error(`${a.app} is not an application you can author in`), {
                     code: 'bad_answers',
                 });
+            if (isGlobalKind(app) && !String(a.namespace || '').trim())
+                throw Object.assign(
+                    new Error(`${app.label} has no unique scope name: pick a component namespace for the workspace`),
+                    { code: 'bad_answers' }
+                );
             const slug = a.slug || slugFromName(a.name);
             const isNew = typeof a.updateSet === 'object';
             // create_update_set refuses React Portal itself (forge/authoring.ts authoringApp(…, false)).
@@ -359,6 +442,8 @@ export function mockCreateEngine(o: { stepMs?: number } = {}): CreateApi {
             const set = isNew
                 ? { id: '', name: a.updateSet.create, isNew: true }
                 : { ...(SETS[app.id] || []).find((s) => s.id === a.updateSet || s.name === a.updateSet), isNew: false };
+            if (!isNew && setRefusal(set as { isDefault?: boolean; name?: string }, app))
+                throw Object.assign(new Error(setRefusal(set as { name?: string }, app)), { code: 'bad_answers' });
             const kind = a.source?.kind || 'template';
             const pages =
                 kind === 'empty'
@@ -400,10 +485,20 @@ export function mockCreateEngine(o: { stepMs?: number } = {}): CreateApi {
             if (opt.extras.readme) local.push('write README.md');
             if (opt.extras.git) local.push('git init');
             if (opt.extras.skills) local.push('install the agent skills (.claude/skills)');
+            const dependency = plannedDependencyFor(app);
             return {
                 instance: 'https://mock.service-now.com',
-                app: { id: app.id, scope: app.scope, name: app.name, reactPortal: !!app.reactPortal },
+                app: {
+                    id: app.id,
+                    scope: app.scope,
+                    name: app.name,
+                    kind: app.kind,
+                    label: app.label,
+                    reactPortal: !!app.reactPortal,
+                },
+                namespace: String(a.namespace || ''),
                 updateSet: set,
+                ...(dependency ? { dependency } : {}),
                 plan: {
                     op: 'create_portal',
                     summary: `Create portal ${slug} ("${a.name}") as an inactive draft in ${app.name}`,
@@ -413,6 +508,7 @@ export function mockCreateEngine(o: { stepMs?: number } = {}): CreateApi {
                     warnings,
                     hash: `7c19e0a4b2d3f581${slug.length.toString(16)}`.slice(0, 16),
                     target: { app: appRef(app.id), updateSet: { id: set.id || 's-preview', name: set.name } },
+                    ...(dependency ? { dependency } : {}),
                 },
                 counts: Object.entries(counts),
                 updateSetPlan: isNew
@@ -431,7 +527,7 @@ export function mockCreateEngine(o: { stepMs?: number } = {}): CreateApi {
         },
         create: async (profile, a, opt, step) => {
             gate(profile);
-            const app = APPS.find((x) => x.scope === a.app || x.id === a.app)!;
+            const app = findApp(APPS, String(a.app || '')).app!;
             const slug = a.slug || slugFromName(a.name);
             let set: { id: string; name: string };
             if (typeof a.updateSet === 'object') {
@@ -478,7 +574,7 @@ export function mockCreateEngine(o: { stepMs?: number } = {}): CreateApi {
                 };
             }
             mkdirSync(dirname(opt.folder), { recursive: true });
-            const files = writeWorkspace(opt.folder, slug, a.name, app, set, opt.extras);
+            const files = writeWorkspace(opt.folder, slug, a.name, app, set, opt.extras, a.namespace);
             for (const f of files) step(`wrote ${f}`);
             return {
                 slug,
@@ -514,7 +610,8 @@ export function mockCreateEngine(o: { stepMs?: number } = {}): CreateApi {
         components: async (_p, appId) => {
             const app = APPS.find((x) => x.id === appId);
             if (!app) return [];
-            const ns = app.scope;
+            // A global application's components use a namespace of their own (its scope name `global` is restricted).
+            const ns = isGlobalKind(app) ? suggestNamespace(app) || 'globalns' : app.scope;
             return [
                 { uniqueId: `${ns}/order-card`, name: 'Order card', kind: 'widget' },
                 { uniqueId: `${ns}/status-pill`, name: 'Status pill', kind: 'primitive' },
@@ -526,13 +623,15 @@ export function mockCreateEngine(o: { stepMs?: number } = {}): CreateApi {
                 throw Object.assign(new Error(`${opt.folder} is not empty: pick an empty or new folder`), {
                     code: 'folder_not_empty',
                 });
-            const app = APPS.find((x) => x.id === opt.app || x.scope === opt.app);
+            const app = findApp(APPS, opt.app).app;
             if (!app || app.reactPortal)
+                throw Object.assign(new Error('Component workspaces need an application other than React Portal'), {
+                    code: 'workspace_refused',
+                });
+            if (isGlobalKind(app) && !opt.namespace)
                 throw Object.assign(
-                    new Error('Component workspaces need a scoped application other than React Portal'),
-                    {
-                        code: 'workspace_refused',
-                    }
+                    new Error(`${app.label} has no unique scope name: pick a component namespace for the workspace`),
+                    { code: 'bad_answers' }
                 );
             let set: { id: string; name: string };
             if (typeof opt.updateSet === 'object') {
@@ -556,10 +655,11 @@ export function mockCreateEngine(o: { stepMs?: number } = {}): CreateApi {
                         kind: 'component',
                         ignore: [],
                         images: [],
+                        ...(opt.namespace ? { namespace: opt.namespace } : {}),
                         instances: {
                             'mock.service-now.com': {
                                 url: 'https://mock.service-now.com',
-                                app: { scope: app.scope, id: app.id, name: app.name },
+                                app: manifestApp(app),
                                 updateSet: set,
                                 portal: { slug: '', id: '' },
                                 components: uids.slice().sort(),

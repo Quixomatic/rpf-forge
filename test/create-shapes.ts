@@ -16,6 +16,7 @@ import { join } from 'node:path';
 import { startForge, type ForgeCore } from '#src/server/index.ts';
 import {
     appFields,
+    normalizeApps,
     normalizePlan,
     normalizePortals,
     normalizeSlug,
@@ -191,7 +192,63 @@ function createPortalDry(body: any) {
 
 ok(
     'appFields: the API object',
-    JSON.stringify(appFields(CRM)) === JSON.stringify({ app: 'x_saw_crm', appId: CRM.id, appName: CRM.name })
+    JSON.stringify(appFields(CRM)) ===
+        JSON.stringify({ app: 'x_saw_crm', appId: CRM.id, appName: CRM.name, appLabel: CRM.name })
+);
+ok(
+    'appFields: a global app is labeled, never a bare global',
+    appFields({ id: 'a'.repeat(32), scope: 'global', name: 'HR Portal' }).appLabel === 'HR Portal · Global app' &&
+        appFields({ id: 'global', scope: 'global', name: 'Global' }).appLabel === 'Global (no application)'
+);
+{
+    // An older instance's rows (no kind): two global apps sharing the scope name, plain Global, React Portal, scoped.
+    const rows = normalizeApps([
+        { id: 'a'.repeat(32), scope: 'global', name: 'HR Portal' },
+        { id: 'b'.repeat(32), scope: 'global', name: 'Facilities' },
+        { id: 'global', scope: 'global', name: 'Global' },
+        RP,
+        CRM,
+    ]);
+    const by = (id: string) => rows.find((r) => r.id === id)!;
+    ok(
+        'apps: kinds derived on older instances',
+        by('a'.repeat(32)).kind === 'global-app' &&
+            by('b'.repeat(32)).kind === 'global-app' &&
+            by('global').kind === 'global' &&
+            by(RP.id).kind === 'react-portal' &&
+            by(RP.id).reactPortal === true &&
+            by(CRM.id).kind === 'scoped'
+    );
+    ok(
+        'apps: labels and badges',
+        by('b'.repeat(32)).label === 'Facilities · Global app' &&
+            by('b'.repeat(32)).badge === 'Global app' &&
+            by('global').badge === 'Global' &&
+            by(CRM.id).badge === ''
+    );
+    ok(
+        'apps: sorted by label',
+        rows.map((r) => r.label).join() ===
+            rows
+                .map((r) => r.label)
+                .sort()
+                .join()
+    );
+    ok(
+        'apps: a switched-off kind keeps its reason',
+        normalizeApps([{ id: 'x', scope: 'global', name: 'X', allowed: false, reason: 'off' }])[0]!.allowed === false
+    );
+}
+ok(
+    'update sets: writable false is kept',
+    normalizeUpdateSets([{ id: 's', name: 'Default', isDefault: true, writable: false }])[0]!.writable === false
+);
+ok(
+    'plan: the dependency becomes one line',
+    /gets a dependency on React Portal 1\.95\.0/.test(
+        normalizePlan({ app: CRM, plan: {}, dependency: { action: 'create', appLabel: 'X', minVersion: '1.95.0' } })
+            .dependency
+    ) && normalizePlan({ app: CRM, plan: {} }).dependency === ''
 );
 ok('appFields: a scope string (old mock)', appFields('x_a').app === 'x_a');
 ok('appFields: null (no sys_scope)', appFields(null).app === '' && appFields(undefined).appName === '');

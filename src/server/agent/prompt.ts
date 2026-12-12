@@ -156,7 +156,10 @@ export function systemPrompt(root: string, facts: WorkspaceFacts | null, guide: 
         if (facts.instances.length) lines.push(`Instances: ${facts.instances.join(', ')}`);
     } else if (facts) {
         if (facts.portal) lines.push(`Portal: ${facts.portal}`);
-        if (facts.scope) lines.push(`App scope: ${facts.scope}`);
+        if (facts.appLabel || facts.scope)
+            lines.push(
+                `App: ${facts.appLabel || facts.scope}${facts.scope && facts.scope !== 'global' && facts.appLabel ? ` (${facts.scope})` : ''}`
+            );
         if (facts.instances.length) lines.push(`Instances: ${facts.instances.join(', ')}`);
     } else lines.push('This folder is not a React Portal workspace (no forge.workspace.json).');
     layers.push('# Project\n\n' + lines.join('\n'));

@@ -1,4 +1,5 @@
 import type { CreateApi } from './core.ts';
+import { appKind, appLabel, dependencyLine, kindBadge, plannedDependency } from '@quixomatic/rpf-core/apps.ts';
 
 /**
  * The one place the new-project wizard's instance data gets a stable shape, whichever engine answered (rpf's
@@ -8,7 +9,9 @@ import type { CreateApi } from './core.ts';
  * (registry/catalog.ts listPortals → appOf) and has no `reactPortal` field.
  *
  * What the client can rely on after this:
- * - `app` is always the scope string ('' when unknown), with `appId` and `appName` beside it;
+ * - `app` is always the scope string ('' when unknown), with `appId` and `appName` beside it (and `appLabel`, the
+ *   display label: a global application's scope is `global` like every other's, so the wizard goes by `appId`);
+ * - application rows carry `kind` (scoped, global-app, global, react-portal) and `label`, derived on older instances;
  * - portals carry `reactPortal`: true when React Portal itself owns the portal (scope x_312987_portal);
  * - lists are arrays, and the fields the wizard renders are strings, numbers or booleans.
  */
@@ -34,14 +37,26 @@ function list(v: unknown): Rec[] {
  * a record without a scope; the old mock sent the scope string. Both come out the same.
  * @param v the `app` value from the instance
  */
-export function appFields(v: unknown): { app: string; appId: string; appName: string } {
-    if (typeof v === 'string') return { app: v, appId: '', appName: '' };
+export function appFields(v: unknown): { app: string; appId: string; appName: string; appLabel: string } {
+    if (typeof v === 'string') return { app: v, appId: '', appName: '', appLabel: v };
     if (v && typeof v === 'object') {
         const a = v as Rec;
         // appOf falls back to { id, scope: '', name: id } for an application it can't read.
-        return { app: text(a.scope), appId: text(a.id), appName: text(a.name) || text(a.scope) };
+        const row = {
+            id: text(a.id),
+            scope: text(a.scope),
+            name: text(a.name),
+            kind: text(a.kind),
+            label: text(a.label),
+        };
+        return {
+            app: row.scope,
+            appId: row.id,
+            appName: row.name || row.scope,
+            appLabel: row.scope || row.id ? appLabel(row) : '',
+        };
     }
-    return { app: '', appId: '', appName: '' };
+    return { app: '', appId: '', appName: '', appLabel: '' };
 }
 
 /**
@@ -109,19 +124,39 @@ export function normalizeLayouts(v: unknown): Rec[] {
 }
 
 /**
- * `GET /apps?list=authoring` rows. `reactPortal` is the server's (by sys_id); a row without it falls back to the scope.
+ * `GET /apps?list=authoring` rows, with `kind` and `label` (the instance's, else derived: rpf-core apps.ts) and a
+ * `badge` for the Global kinds. `reactPortal` is the server's (by sys_id); a row without it falls back to the kind.
  * @param v the apps list
+ * @returns the rows, sorted by label
  */
 export function normalizeApps(v: unknown): Rec[] {
-    return list(v).map((a) => ({
-        ...a,
-        id: text(a.id),
-        scope: text(a.scope),
-        name: text(a.name) || text(a.scope),
-        version: text(a.version),
-        reactPortal: typeof a.reactPortal === 'boolean' ? a.reactPortal : text(a.scope) === REACT_PORTAL_SCOPE,
-        current: !!a.current,
-    }));
+    return list(v)
+        .map((a) => {
+            const row = {
+                id: text(a.id),
+                scope: text(a.scope),
+                name: text(a.name),
+                kind: text(a.kind),
+                label: text(a.label),
+                reactPortal: typeof a.reactPortal === 'boolean' ? a.reactPortal : undefined,
+            };
+            const kind = appKind(row);
+            return {
+                ...a,
+                id: row.id,
+                scope: row.scope,
+                name: row.name || row.scope,
+                version: text(a.version),
+                kind,
+                label: appLabel({ ...row, kind }),
+                badge: kindBadge(kind),
+                reactPortal: typeof a.reactPortal === 'boolean' ? a.reactPortal : kind === 'react-portal',
+                current: !!a.current,
+                allowed: a.allowed !== false,
+                reason: text(a.reason),
+            };
+        })
+        .sort((x, y) => x.label.localeCompare(y.label));
 }
 
 /** The preflight answer (status facts + the authoring apps), with its apps normalized. */
@@ -149,6 +184,8 @@ export function normalizeUpdateSets(v: unknown): Rec[] {
         id: text(s.id),
         name: text(s.name) || text(s.id),
         isDefault: !!s.isDefault,
+        // The instance marks sets that can't take writes (Default sets of global applications and plain Global).
+        writable: s.writable !== false,
         remembered: !!s.remembered,
         current: !!s.current,
     }));
@@ -179,6 +216,8 @@ export function normalizePlan(v: unknown): Rec {
             id: text(app.id),
             scope: text(app.scope),
             name: text(app.name) || text(app.scope),
+            kind: appKind(app),
+            label: appLabel(app),
             reactPortal: !!app.reactPortal || text(app.scope) === REACT_PORTAL_SCOPE,
         },
         plan: {
@@ -187,6 +226,9 @@ export function normalizePlan(v: unknown): Rec {
             hash: text(plan.hash),
             warnings: (Array.isArray(plan.warnings) ? plan.warnings : []).map(text).filter(Boolean),
         },
+        // The dependency on React Portal the app gets (absent for plain Global and React Portal), as one line.
+        dependency: plannedDependency(r) ? dependencyLine(plannedDependency(r)!) : '',
+        namespace: text(r.namespace),
         counts: (Array.isArray(r.counts) ? r.counts : []).filter(
             (c: unknown) => Array.isArray(c) && typeof c[0] === 'string' && typeof c[1] === 'number'
         ),

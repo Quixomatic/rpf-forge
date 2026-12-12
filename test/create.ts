@@ -84,7 +84,29 @@ try {
 
     // Preflight and refusals.
     const pre = await trpc('wizard.preflight', { profile: 'dev' });
-    ok('preflight: apps and set creation', pre.apps.length === 3 && pre.canCreateSets && pre.user === 'dana.reyes');
+    ok('preflight: apps and set creation', pre.apps.length === 6 && pre.canCreateSets && pre.user === 'dana.reyes');
+    // Every kind of owner, with a label and a badge; the two global applications share the scope name `global`.
+    const g1 = pre.apps.find((a: any) => a.id === 'g1');
+    const g2 = pre.apps.find((a: any) => a.id === 'g2');
+    const pg = pre.apps.find((a: any) => a.id === 'global');
+    ok(
+        'preflight: global apps by id, labeled and badged',
+        g1?.kind === 'global-app' &&
+            g1.label === 'HR Portal · Global app' &&
+            g1.badge === 'Global app' &&
+            g2?.scope === 'global' &&
+            g2.label === 'Facilities · Global app' &&
+            pg?.kind === 'global' &&
+            pg.label === 'Global (no application)' &&
+            !pre.apps.some((a: any) => a.label === 'global'),
+        JSON.stringify(pre.apps.map((a: any) => [a.id, a.kind, a.label]))
+    );
+    const gsets = await trpc('wizard.updateSets', { profile: 'dev', appId: 'g1' });
+    ok(
+        "update sets: a global app's Default comes marked not writable",
+        gsets.some((s: any) => s.isDefault && s.writable === false) &&
+            gsets.some((s: any) => !s.isDefault && s.writable !== false)
+    );
     const off = await call('wizard.preflight', { profile: 'off' });
     ok('preflight: Forge off comes with its code', /^forge_mcp_disabled: /.test(off.error || ''), off.error);
     const sets = await trpc('wizard.updateSets', { profile: 'dev', appId: 'a1' });
@@ -137,6 +159,57 @@ try {
     ok(
         'plan: hash, new set, counts, local steps',
         !!plan.plan.hash && plan.updateSet.isNew && plan.counts.length > 0 && plan.local[0].startsWith('pull hr-hub')
+    );
+    // Global applications and plain Global: by id, a namespace, a named set, and the planned dependency.
+    const gAnswers = { ...answers, app: 'g1', slug: 'hr-global', updateSet: 's6' };
+    const gNoNs = await call(
+        'wizard.plan',
+        { profile: 'dev', answers: gAnswers, folder: join(TMP, 'g'), extras },
+        true
+    );
+    ok(
+        'plan: a global app without a namespace is refused',
+        /^bad_answers: .*namespace/.test(gNoNs.error || ''),
+        gNoNs.error
+    );
+    const gDef = await call(
+        'wizard.plan',
+        {
+            profile: 'dev',
+            answers: { ...gAnswers, namespace: 'hr-portal', updateSet: 's5' },
+            folder: join(TMP, 'g'),
+            extras,
+        },
+        true
+    );
+    ok('plan: a Default set of a global app is refused', /Default update set/.test(gDef.error || ''), gDef.error);
+    const gPlan = await trpc(
+        'wizard.plan',
+        { profile: 'dev', answers: { ...gAnswers, namespace: 'hr-portal' }, folder: join(TMP, 'g'), extras },
+        true
+    );
+    ok(
+        'plan: a global app by id, labeled, with its namespace and dependency line',
+        gPlan.app.id === 'g1' &&
+            gPlan.app.label === 'HR Portal · Global app' &&
+            gPlan.namespace === 'hr-portal' &&
+            /HR Portal · Global app gets a dependency on React Portal 1\.95\.0/.test(gPlan.dependency),
+        JSON.stringify(gPlan).slice(0, 400)
+    );
+    const pgPlan = await trpc(
+        'wizard.plan',
+        {
+            profile: 'dev',
+            answers: { ...answers, app: 'global', slug: 'hr-plain', namespace: 'hr', updateSet: 's9' },
+            folder: join(TMP, 'pg'),
+            extras,
+        },
+        true
+    );
+    ok(
+        'plan: plain Global by `global`, no dependency',
+        pgPlan.app.kind === 'global' && pgPlan.app.label === 'Global (no application)' && !pgPlan.dependency,
+        JSON.stringify(pgPlan.app)
     );
     mkdirSync(join(TMP, 'busy'), { recursive: true });
     writeFileSync(join(TMP, 'busy', 'x.txt'), 'x');
@@ -251,6 +324,56 @@ try {
         true
     );
     ok('component: a malformed id is refused', !!bad.error);
+    // A global application: a namespace of its own is required and recorded in the manifest.
+    const cNoNs = await call(
+        'wizard.startComponents',
+        {
+            profile: 'dev',
+            app: 'g2',
+            components: [],
+            folder: join(PORTALS, 'g2-nons'),
+            updateSet: { create: 'F' },
+            extras,
+        },
+        true
+    );
+    const cNoNsJob = cNoNs.data ? await settle(cNoNs.data.jobId) : null;
+    ok(
+        'component: a global app without a namespace is refused',
+        !!cNoNs.error || (cNoNsJob && cNoNsJob.state !== 'done'),
+        JSON.stringify(cNoNsJob || cNoNs)
+    );
+    const gf = join(PORTALS, 'facilities-components');
+    const gj = await settle(
+        (
+            await trpc(
+                'wizard.startComponents',
+                {
+                    profile: 'dev',
+                    app: 'g2',
+                    namespace: 'facilities',
+                    components: [],
+                    newComponent: { id: 'facilities/desk-map', kind: 'widget' },
+                    folder: gf,
+                    updateSet: { create: 'Facilities components' },
+                    extras,
+                },
+                true
+            )
+        ).jobId
+    );
+    const gman = existsSync(join(gf, 'forge.workspace.json'))
+        ? JSON.parse(readFileSync(join(gf, 'forge.workspace.json'), 'utf8'))
+        : null;
+    const ginst: any = gman ? Object.values(gman.instances)[0] : null;
+    ok(
+        'component: a global app by id, its namespace and kind recorded',
+        gj.state === 'done' &&
+            gman?.namespace === 'facilities' &&
+            ginst?.app.id === 'g2' &&
+            ginst.app.kind === 'global-app',
+        JSON.stringify(gman)
+    );
     const again2 = await settle(
         (
             await trpc(

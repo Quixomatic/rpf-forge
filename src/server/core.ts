@@ -27,6 +27,10 @@ export interface WorkspaceFacts {
     scope?: string;
     /** The app's name. */
     appName?: string;
+    /** The app's sys_id (`global` for plain Global): what the wizard matches, since global apps share a scope. */
+    appId?: string;
+    /** The app's display label ("HR Portal · Global app", "Global (no application)"). */
+    appLabel?: string;
     /** The update set the workspace pushes into. */
     updateSet?: string;
     /** The instance URL of the first (usually only) instance state. */
@@ -254,6 +258,8 @@ export interface CreateApi {
             folder: string;
             updateSet: string | { create: string };
             extras: CreateExtras;
+            /** The workspace's component namespace (required for global applications and plain Global). */
+            namespace?: string;
         },
         step: (line: string) => void
     ): Promise<Record<string, any>>;

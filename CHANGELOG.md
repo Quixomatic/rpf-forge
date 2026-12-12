@@ -3,6 +3,20 @@
 All notable changes to @quixomatic/rpf-forge. The public rpf packages are released in lockstep:
 every release round gives all of them the same version.
 
+## 1.0.13 (unreleased)
+
+- **New project wizard: global applications and plain Global.** Applications are picked by id and shown with their
+  label and kind badge, so two global applications (both scope `global`) are told apart. For both Global kinds the
+  update set list leaves out Default sets and never pre-selects one, and the App step asks for the component
+  namespace (suggested from a global application's name; plain Global has none). The Review step shows the app's
+  label, the namespace and the dependency on React Portal the instance plans; the push dialog shows a planned
+  dependency too.
+- `create-shapes.ts`: app rows carry `kind`, `label`, `badge`, `allowed` and `reason` (derived on older instances),
+  update sets `writable`, plans `dependency` (one line) and `namespace`. The mock engine lists every kind (two global
+  applications sharing the scope name, plain Global) with not-writable Default sets and planned dependencies.
+- Workspace facts carry the app's id and label: the agent prompt and Settings name the app by label, and the wizard
+  preselects the open project's app by id.
+
 ## 1.0.12 (2026-12-11)
 
 - Settings › Voice: when voice input needs the Microsoft Visual C++ runtime, the address to install it from is a link

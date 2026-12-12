@@ -18,6 +18,7 @@ import { Button } from './ui/button';
 import { Checkbox, Input } from './ui/form';
 import { DialogContent, DialogRoot } from './ui/primitives';
 import { SkeletonRows } from './ui/loading';
+import { dependencyLine } from '@quixomatic/rpf-core/apps.ts';
 
 /**
  * The push approval dialog (design §3.6). It always runs its own dry run on the instance when it opens and shows that
@@ -405,7 +406,13 @@ export function PushDialog({ projectId }: { projectId: string }) {
                     {facts && (
                         <div className="grid grid-cols-[6.5rem_minmax(0,1fr)] gap-x-2 gap-y-1 text-xs">
                             <span className="text-muted-foreground">App</span>
-                            <span>{r?.app || facts.scope}</span>
+                            <span>{r?.app || facts.appLabel || facts.scope}</span>
+                            {r?.dependency && r.dependency.action !== 'none' && (
+                                <>
+                                    <span className="text-muted-foreground">Dependency</span>
+                                    <span>{dependencyLine(r.dependency)}</span>
+                                </>
+                            )}
                             <span className="text-muted-foreground">Update set</span>
                             <span>
                                 {r?.updateSet || facts.updateSet || '—'}

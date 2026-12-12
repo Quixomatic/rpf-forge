@@ -5,7 +5,7 @@
  *
  *   bun run test/wizard-picks.ts
  */
-import { countLabel, pickApp, pickSet, templateOptions } from '#src/client/lib/wizard-picks.ts';
+import { appByRef, countLabel, offeredSets, pickApp, pickSet, templateOptions } from '#src/client/lib/wizard-picks.ts';
 import { runsServerCode } from '#src/client/lib/server-code.ts';
 
 let failed = 0;
@@ -44,6 +44,49 @@ ok(
     pickSet([...sets, { id: 'r', name: 'Mine', remembered: true }], '')?.id === 'r'
 );
 ok('pickSet: Default when it is the only one', pickSet([sets[0]!], '')?.id === 'd');
+
+// Two global applications share the scope name `global`: the wizard goes by id.
+const gapps = [
+    { id: 'g1', scope: 'global', kind: 'global-app' },
+    { id: 'g2', scope: 'global', kind: 'global-app', current: true },
+    { id: 'global', scope: 'global', kind: 'global' },
+    { id: 's1', scope: 'x_acme_crm', kind: 'scoped' },
+];
+ok('appByRef: by id', appByRef(gapps, 'g1')?.id === 'g1');
+ok('appByRef: plain Global by its id', appByRef(gapps, 'global')?.id === 'global');
+ok('appByRef: a unique scope', appByRef(gapps, 'x_acme_crm')?.id === 's1');
+ok('appByRef: a shared scope name matches nothing', appByRef([gapps[0]!, gapps[1]!], 'global') === undefined);
+ok('pickApp: the open project app by id', pickApp(gapps, 'g1', '')?.id === 'g1');
+ok('pickApp: the current global app', pickApp(gapps, '', '')?.id === 'g2');
+ok(
+    'pickApp: last picked by id',
+    pickApp(
+        gapps.map((a) => ({ ...a, current: false })),
+        '',
+        'global'
+    )?.id === 'global'
+);
+const gsets = [
+    { id: 'gd', name: 'Default', isDefault: true, writable: false, remembered: true },
+    { id: 'gw', name: 'HR work' },
+];
+ok(
+    'offeredSets: a global app never offers Default',
+    offeredSets(gsets, 'global-app')
+        .map((s) => s.id)
+        .join() === 'gw'
+);
+ok(
+    'offeredSets: plain Global never offers Global Default',
+    offeredSets(gsets, 'global')
+        .map((s) => s.id)
+        .join() === 'gw'
+);
+ok(
+    'offeredSets: a scoped app keeps its Default',
+    offeredSets([{ id: 'd', name: 'Default', isDefault: true }, gsets[1]!], 'scoped').length === 2
+);
+ok('pickSet: never a Default of a global app', pickSet(offeredSets(gsets, 'global-app'), '')?.id === 'gw');
 
 ok('countLabel: plural', countLabel(7, 'page') === '7 pages');
 ok('countLabel: singular', countLabel(1, 'theme') === '1 theme');
