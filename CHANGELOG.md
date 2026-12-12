@@ -3,7 +3,7 @@
 All notable changes to @quixomatic/rpf-forge. The public rpf packages are released in lockstep:
 every release round gives all of them the same version.
 
-## 1.0.13 (unreleased)
+## 1.0.13 (2026-12-12)
 
 - **New project wizard: global applications and plain Global.** Applications are picked by id and shown with their
   label and kind badge, so two global applications (both scope `global`) are told apart. For both Global kinds the
