@@ -1,3 +1,4 @@
+import './lib/zod-jitless';
 import * as React from 'react';
 import { createRoot } from 'react-dom/client';
 import { QueryClient, QueryClientProvider, useQuery } from '@tanstack/react-query';

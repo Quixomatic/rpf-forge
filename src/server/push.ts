@@ -1,4 +1,4 @@
-import { execFileSync } from 'node:child_process';
+import { runGit, type GitOptions } from '@quixomatic/rpf-core/git.ts';
 import type { ForgeContext } from './context.ts';
 
 /**
@@ -168,25 +168,23 @@ export class PushManager {
  * with the user's message. Never automatic; a folder that isn't in a git repository is reported, not initialized.
  */
 export function commitProject(dir: string, message: string): { ok: boolean; message: string } {
-    const git = (args: string[]) =>
-        execFileSync('git', args, { cwd: dir, encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
-    try {
-        git(['rev-parse', '--is-inside-work-tree']);
-    } catch {
-        return { ok: false, message: 'Not a git repository: nothing committed' };
-    }
-    try {
-        git(['add', '-A', '--', '.']);
-        const staged = git(['diff', '--cached', '--name-only', '--', '.']).trim();
-        if (!staged) return { ok: true, message: 'Nothing to commit' };
-        git(['commit', '-m', message, '--', '.']);
-        return { ok: true, message: `Committed ${staged.split('\n').length} file(s)` };
-    } catch (e: any) {
+    /** One git call in the folder; its message when it fails. */
+    const git = (args: string[], o: Omit<GitOptions, 'cwd'> = {}): { out: string; failed?: string } => {
+        const r = runGit(args, { cwd: dir, ...o });
         return {
-            ok: false,
-            message: String(e?.stderr || e?.message || e)
-                .trim()
-                .slice(0, 300),
+            out: r.stdout.toString('utf8').trim(),
+            ...(r.status === 0 ? {} : { failed: (r.stderr || 'git failed').slice(0, 300) }),
         };
-    }
+    };
+    if (git(['rev-parse', '--is-inside-work-tree']).failed)
+        return { ok: false, message: 'Not a git repository: nothing committed' };
+    const added = git(['add', '-A', '--', '.'], { writes: true, timeoutMs: 120_000 });
+    if (added.failed) return { ok: false, message: added.failed };
+    const staged = git(['diff', '--cached', '--name-only', '--', '.']);
+    if (staged.failed) return { ok: false, message: staged.failed };
+    if (!staged.out) return { ok: true, message: 'Nothing to commit' };
+    // The person's own commit: its hooks run and it is signed, as in their terminal. Hooks can take a while.
+    const done = git(['commit', '-m', message, '--', '.'], { writes: true, hooks: 'project', timeoutMs: 600_000 });
+    if (done.failed) return { ok: false, message: done.failed };
+    return { ok: true, message: `Committed ${staged.out.split('\n').length} file(s)` };
 }

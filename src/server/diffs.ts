@@ -1,4 +1,4 @@
-import { execFileSync } from 'node:child_process';
+import { runGit } from '@quixomatic/rpf-core/git.ts';
 import { existsSync, readdirSync, readFileSync, statSync, watch, type FSWatcher } from 'node:fs';
 import { join, relative, sep } from 'node:path';
 import type { ForgeContext } from './context.ts';
@@ -69,17 +69,8 @@ function readCurrent(root: string, rel: string): string | null {
 
 /** The file as git HEAD has it (null when untracked or no repository). */
 function gitHead(root: string, rel: string): string | null {
-    try {
-        return execFileSync('git', ['show', `HEAD:${rel}`], {
-            cwd: root,
-            encoding: 'utf8',
-            windowsHide: true,
-            maxBuffer: 8 * 1024 * 1024,
-            stdio: ['ignore', 'pipe', 'ignore'],
-        });
-    } catch {
-        return null;
-    }
+    const r = runGit(['show', `HEAD:${rel}`], { cwd: root, maxBuffer: 8 * 1024 * 1024 });
+    return r.status === 0 ? r.stdout.toString('utf8') : null;
 }
 
 /**

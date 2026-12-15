@@ -1,14 +1,11 @@
-import { execFile } from 'node:child_process';
 import { existsSync, readdirSync, statSync } from 'node:fs';
 import { join } from 'node:path';
-import { promisify } from 'node:util';
+import { runGitAsync } from '@quixomatic/rpf-core/git.ts';
 
 /**
  * Local facts about a project folder for the projects table and the workspace bar (design §3.1, §2): git branch and
  * changes, the newest activity, and a lazy file listing with git badges. Instance-side checks come later and lazily.
  */
-
-const run = promisify(execFile);
 
 export interface GitInfo {
     /** false when the folder isn't a git repository (or git isn't installed). */
@@ -29,15 +26,14 @@ export interface GitInfo {
  * @param dir the project folder
  */
 export async function gitInfo(dir: string): Promise<GitInfo> {
-    try {
-        const { stdout } = await run('git', ['status', '--porcelain=v1', '-b', '-uall'], {
-            cwd: dir,
-            timeout: 5000,
-            windowsHide: true,
-            maxBuffer: 4 * 1024 * 1024,
-            // git's messages are matched below: keep them in English.
-            env: { ...process.env, LC_ALL: 'C' },
-        });
+    const r = await runGitAsync(['status', '--porcelain=v1', '-b', '-uall'], {
+        cwd: dir,
+        timeoutMs: 5000,
+        maxBuffer: 4 * 1024 * 1024,
+        background: true,
+    });
+    if (r.status === 0) {
+        const stdout = r.stdout.toString('utf8');
         const lines = stdout.split('\n').filter(Boolean);
         const head = lines[0]?.startsWith('## ') ? lines.shift()!.slice(3) : '';
         // "main...origin/main [ahead 2, behind 1]" or "No commits yet on main" or "HEAD (no branch)"
@@ -58,18 +54,12 @@ export async function gitInfo(dir: string): Promise<GitInfo> {
             behind: Number(/behind (\d+)/.exec(flags)?.[1] || 0),
             changes,
         };
-    } catch (e) {
-        const err = e as { code?: unknown; killed?: boolean; stderr?: string };
-        const said = String(err.stderr || '').trim();
-        if (/not a git repository/i.test(said)) return { repo: false, changes: {} };
-        const problem =
-            err.code === 'ENOENT'
-                ? 'git is not installed, or not on the PATH.'
-                : err.killed
-                  ? 'git took too long to answer.'
-                  : said.split('\n')[0] || 'git did not answer.';
-        return { repo: false, problem, changes: {} };
     }
+    if (/not a git repository/i.test(r.stderr)) return { repo: false, changes: {} };
+    const problem = /ENOENT/.test(r.stderr)
+        ? 'git is not installed, or not on the PATH.'
+        : r.stderr.split('\n')[0] || 'git did not answer.';
+    return { repo: false, problem, changes: {} };
 }
 
 /** Folders the file tree hides (noise, or the engine's own). */

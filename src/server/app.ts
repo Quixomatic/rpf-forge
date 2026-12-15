@@ -8,6 +8,7 @@ import { CSRF_COOKIE, RUN_COOKIE, guard, safeEqual, type Keys } from './security
 import { router } from './trpc.ts';
 import { blobMediaType, readBlob } from './agent/mcp.ts';
 import { resolveInRoot } from './agent/sandbox.ts';
+import { contentSecurityPolicy } from './csp.ts';
 import { AttachmentError, readAttachment, saveAttachment } from './attachments.ts';
 import { HandoffError, handleHandoff, type HandoffRequest } from './host.ts';
 import { transcribeRequest } from './speech/index.ts';
@@ -289,7 +290,12 @@ export function createApp(ctx: ForgeContext, keys: Keys, appDir: string, port: (
         const type = MIME[extname(target)] || 'application/octet-stream';
         // Hashed assets are immutable; index.html is never cached so a new build shows up on reload.
         const cache = rel.startsWith('assets/') ? 'public, max-age=31536000, immutable' : 'no-store';
-        return c.body(readFileSync(target), 200, { 'Content-Type': type, 'Cache-Control': cache });
+        const body = readFileSync(target);
+        if (type === MIME['.html']) {
+            c.header('Content-Security-Policy', contentSecurityPolicy(body.toString('utf8'), c.req.header('host')!));
+            c.header('X-Frame-Options', 'DENY');
+        }
+        return c.body(body, 200, { 'Content-Type': type, 'Cache-Control': cache });
     });
     return app;
 }

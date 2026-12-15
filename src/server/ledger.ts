@@ -1,4 +1,4 @@
-import { execFileSync } from 'node:child_process';
+import { runGit } from '@quixomatic/rpf-core/git.ts';
 import { createHash, randomUUID } from 'node:crypto';
 import {
     appendFileSync,
@@ -241,15 +241,10 @@ export function mergeText(
         writeFileSync(o!, ours);
         writeFileSync(b!, base);
         writeFileSync(t!, theirs);
-        try {
-            const text = execFileSync('git', ['merge-file', '-p', o!, b!, t!], { encoding: 'utf8', windowsHide: true });
-            return { text, conflict: false };
-        } catch (e: any) {
-            // git merge-file exits with the number of conflicts (> 0) and still prints the merge.
-            if (typeof e?.status === 'number' && e.status > 0 && typeof e.stdout === 'string')
-                return { text: e.stdout, conflict: true };
-            return null;
-        }
+        // git merge-file exits with the number of conflicts (> 0, at most 127) and still prints the merge.
+        const r = runGit(['merge-file', '-p', o!, b!, t!], { cwd: dir });
+        if (r.status === null || r.status > 127) return null;
+        return { text: r.stdout.toString('utf8'), conflict: r.status > 0 };
     } finally {
         rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
     }

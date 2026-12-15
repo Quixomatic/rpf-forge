@@ -3,6 +3,16 @@
 All notable changes to @quixomatic/rpf-forge. The public rpf packages are released in lockstep:
 every release round gives all of them the same version.
 
+## 1.0.15 (unreleased)
+
+- **Forge's page has a Content-Security-Policy**, in the desktop app and in a browser: only Forge's own scripts run and
+  it talks only to its own server. An image of another site in a chat answer is now a link to it.
+- **Git runs nothing a project's own settings name** (rpf-core): the branch and changes in the bar, the diffs, the
+  background check, the git pull and the commit after a push. Your own git settings, signing and credentials apply, and
+  your repository's hooks run on the commits you make. The background check never opens a sign-in window; a pull you
+  start still can.
+- A workspace whose Prettier configuration is a script is formatted in React Portal's style, and the push dialog says so.
+
 ## 1.0.14 (2026-12-15)
 
 - **Opening a project runs nothing from its `portal.mjs`**: the preview, the behind check and the route picker read the

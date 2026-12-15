@@ -9,7 +9,8 @@ import { codeThemeName, getSyntaxHighlighter } from '@/lib/syntax-highlighting';
 
 /**
  * Assistant markdown (GFM). Links open in a new tab; raw HTML is not rendered (react-markdown's default), so model
- * output can't inject markup. Fenced code gets the reference app's code block frame (CodeBlock).
+ * output can't inject markup. An image of another site is a link: loading it would tell that site whatever its address
+ * carries, and the page's policy doesn't allow it (server/csp.ts). Fenced code gets the reference app's code block frame (CodeBlock).
  */
 export const Markdown = React.memo(function Markdown({
     text,
@@ -26,6 +27,7 @@ export const Markdown = React.memo(function Markdown({
                 remarkPlugins={[remarkGfm]}
                 components={{
                     a: ({ node: _n, ...p }) => <a {...p} target="_blank" rel="noreferrer noopener" />,
+                    img: MarkdownImage,
                     pre: ({ node: _n, children }) => <CodeBlock>{children}</CodeBlock>,
                     ...headings,
                 }}
@@ -35,6 +37,21 @@ export const Markdown = React.memo(function Markdown({
         </div>
     );
 });
+
+/**
+ * An image in Markdown: Forge's own (a path, or data in the address) as an image, another site's as a link to it.
+ * @param p.src the address
+ * @param p.alt its description
+ */
+function MarkdownImage({ src, alt }: { src?: string | Blob; alt?: string }) {
+    const url = typeof src === 'string' ? src : '';
+    if (!/^(?:https?:)?\/\//i.test(url)) return <img src={url} alt={alt} />;
+    return (
+        <a href={url} target="_blank" rel="noreferrer noopener">
+            {alt || url}
+        </a>
+    );
+}
 
 /**
  * Heading renderers that move every level down by `offset` (capped at h6); none for an offset of 0.
