@@ -787,7 +787,7 @@ export const router = t.router({
                 const p = projectOr404(ctx, input.projectId);
                 let annotation: Record<string, any>;
                 try {
-                    annotation = saveAnnotation(p.path, input.annotation) as unknown as Record<string, any>;
+                    annotation = saveAnnotation(p.path, input.annotation, 'forge') as unknown as Record<string, any>;
                 } catch (e: any) {
                     throw new TRPCError({ code: 'BAD_REQUEST', message: String(e?.message || e) });
                 }

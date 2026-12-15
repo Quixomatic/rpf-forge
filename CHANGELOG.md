@@ -3,6 +3,13 @@
 All notable changes to @quixomatic/rpf-forge. The public rpf packages are released in lockstep:
 every release round gives all of them the same version.
 
+## 1.0.14 (unreleased)
+
+- **Opening a project runs nothing from its `portal.mjs`**: the preview, the behind check and the route picker read the
+  file as data (rpf-core). A file with code in it shows its line and column in the Preview.
+- Annotations sent from the Preview are saved as the user's own (rpf-core keeps them apart from what the preview page
+  saves by itself).
+
 ## 1.0.13 (2026-12-12)
 
 - **New project wizard: global applications and plain Global.** Applications are picked by id and shown with their
