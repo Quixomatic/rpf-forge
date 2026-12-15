@@ -3,7 +3,7 @@
 All notable changes to @quixomatic/rpf-forge. The public rpf packages are released in lockstep:
 every release round gives all of them the same version.
 
-## 1.0.14 (unreleased)
+## 1.0.14 (2026-12-15)
 
 - **Opening a project runs nothing from its `portal.mjs`**: the preview, the behind check and the route picker read the
   file as data (rpf-core). A file with code in it shows its line and column in the Preview.
