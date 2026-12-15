@@ -3,7 +3,7 @@
 All notable changes to @quixomatic/rpf-forge. The public rpf packages are released in lockstep:
 every release round gives all of them the same version.
 
-## 1.0.15 (unreleased)
+## 1.0.15 (2026-12-15)
 
 - **Forge's page has a Content-Security-Policy**, in the desktop app and in a browser: only Forge's own scripts run and
   it talks only to its own server. An image of another site in a chat answer is now a link to it.
