@@ -12,7 +12,16 @@ import { Tip } from './ui/primitives';
  */
 export function useDevServer(projectId: string) {
     const trpc = useTRPC();
-    const status = useQuery({ ...trpc.dev.status.queryOptions({ projectId }), refetchInterval: false });
+    const status = useQuery({
+        ...trpc.dev.status.queryOptions({ projectId }),
+        // Events carry every change, but one that comes while the page still loads is missed, and the answer fetched
+        // before it stays (a portal.mjs refused at once, right after a link opened the project). So the page asks again
+        // until the start has an outcome; a project on screen is never idle for long.
+        refetchInterval: (q) => {
+            const state = q.state.data?.state;
+            return !state || state === 'idle' || state === 'starting' ? 2000 : false;
+        },
+    });
     const ensure = useMutation(trpc.dev.ensure.mutationOptions());
     const touch = useMutation(trpc.dev.touch.mutationOptions());
     const restart = useMutation(trpc.dev.restart.mutationOptions());

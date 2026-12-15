@@ -7,6 +7,7 @@ every release round gives all of them the same version.
 
 - **Opening a project runs nothing from its `portal.mjs`**: the preview, the behind check and the route picker read the
   file as data (rpf-core). A file with code in it shows its line and column in the Preview.
+- The Preview no longer stays on "Starting the dev server…" when a start fails while the page is still loading.
 - Annotations sent from the Preview are saved as the user's own (rpf-core keeps them apart from what the preview page
   saves by itself).
 
