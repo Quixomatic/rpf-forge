@@ -268,7 +268,9 @@ export function describe(p: ToolPart): RowView {
                 ),
                 meta:
                     p.state === 'output-denied'
-                        ? p.approval?.reason || 'declined'
+                        ? p.approval?.reason
+                            ? `declined: ${p.approval.reason}`
+                            : 'declined'
                         : o.timedOut
                           ? 'timed out'
                           : typeof o.exitCode === 'number'
@@ -860,7 +862,15 @@ function RowLine({
                         <span className="flex min-w-0 items-baseline gap-1.5">
                             <span className={cn('min-w-0 truncate', live && 'live-tool-shine')}>{label}</span>
                             {stat && <DiffStat {...stat} />}
-                            {meta && <span className="shrink-0 text-xs text-muted-foreground">{meta}</span>}
+                            {meta && (
+                                // Gives way to the label: a long meta (a decline's feedback) truncates, the label stays.
+                                <span
+                                    className="max-w-[55%] min-w-0 shrink truncate text-xs text-muted-foreground"
+                                    title={typeof meta === 'string' ? meta : undefined}
+                                >
+                                    {meta}
+                                </span>
+                            )}
                         </span>
                     </div>
                 </div>

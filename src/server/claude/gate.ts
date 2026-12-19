@@ -1,6 +1,7 @@
 import { classifyCommand, commandPrefix, prefixAllows, prefixGrantable } from '#src/server/agent/commands.ts';
 import { REF_WRITE_TOOLS, classifyMcpTool, type McpEffect, type Safety } from '#src/server/agent/mcp.ts';
 import { resolveInRoot, resolveReadable, writeRefusal } from '#src/server/agent/sandbox.ts';
+import { declineMessage } from '#src/shared/decline.ts';
 import type { PermissionResult } from '@anthropic-ai/claude-agent-sdk';
 import { normalizeOwns, ownershipRefusal } from '@quixomatic/rpf-core/ownership.ts';
 
@@ -128,6 +129,8 @@ export interface GateContext {
     }): Promise<{
         approved: boolean;
         always?: boolean;
+        /** What the person sent to decline and redirect (goes to Claude with the refusal). */
+        feedback?: string;
     }>;
     /** Called when the user chose "Always allow" for a command prefix. */
     remember(prefix: string): void;
@@ -243,7 +246,7 @@ export function makeGate(g: GateContext) {
                 reason: `${v.kind}: ${v.reason}`,
             });
             if (a.approved && a.always && v.kind === 'command' && prefixGrantable(cmd)) g.remember(commandPrefix(cmd));
-            return a.approved ? allow(input) : deny('The user declined this command');
+            return a.approved ? allow(input) : deny(declineMessage(a.feedback, 'The user declined this command'));
         }
 
         if (toolName.startsWith(`mcp__${FORGE_SERVER}__`)) return allow(input);
@@ -284,7 +287,7 @@ export function makeGate(g: GateContext) {
                     kind: 'capture',
                     reason: `capture: ${String(input.url || '')} at ${widths}`,
                 });
-                return a.approved ? allow(pinned) : deny('The user declined this capture');
+                return a.approved ? allow(pinned) : deny(declineMessage(a.feedback, 'The user declined this capture'));
             }
             // Local creates (scaffold_component) are like write_file: new files only, recorded in the ledger by the hook.
             if (effect === 'read' || effect === 'local-write') return allow(pinned);
@@ -301,7 +304,7 @@ export function makeGate(g: GateContext) {
                     ? 'workspace: Changes the local workspace; the instance is untouched until a push'
                     : 'instance: Writes to the instance',
             });
-            return a.approved ? allow(pinned) : deny('The user declined this change');
+            return a.approved ? allow(pinned) : deny(declineMessage(a.feedback, 'The user declined this change'));
         }
 
         return deny(`${toolName} isn't available in Forge`);

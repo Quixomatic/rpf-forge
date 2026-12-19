@@ -9,6 +9,17 @@ every release round gives all of them the same version.
   covers only that one plain command, never a line that chains, pipes or redirects, and commands that start with a
   variable, a script keyword or a delete are never remembered. In Claude subscription chats the choice now applies to
   the next command right away, not only after the chat reopened.
+- **Decline with your words.** A message sent while a Claude approval waits declines it and goes to Claude as the
+  decline's feedback ("The user declined this tool call and said: …"), so Claude reads a redirect instead of a bare
+  no; the declined row keeps the words. The composer says "Send feedback to decline this request". An approval that
+  arrives while you're typing waits until typing pauses, so finishing a sentence can't decline a request you never saw.
+- **Honest Claude API errors.** A failed Claude call shows its HTTP status, its error code and what the code means,
+  in place of Claude Code's guess at a cause (a 403 `oauth_org_not_allowed` no longer reads "your plan has ended or a
+  payment is past due").
+- **Images the agent looks at show in the chat.** Images in Claude tool results (dev screenshots, reference views,
+  image files it reads) are saved and shown on their rows, up to 8 per row, as in API-key chats.
+- rpf's MCP server reaches Claude Code over stdin when its version allows (`mcpServersDelivery`), so its environment
+  is no longer on Claude Code's command line; an older Claude Code keeps the command line.
 
 ## 1.0.15 (2026-12-15)
 

@@ -14,6 +14,7 @@ import {
     CircleCheckIcon,
 } from 'lucide-react';
 import { useTRPC } from '@/lib/trpc';
+import { useTypingGuard } from '@/lib/use-typing-guard';
 import { setUi, useUi } from '@/lib/ui-state';
 import { cn, csrfToken, isMac } from '@/lib/utils';
 import { isDesktop } from '@/lib/desktop';
@@ -393,13 +394,21 @@ function ChatInner({
         if (!last || last.role !== 'assistant') return null;
         return (last.parts as any[]).find((p) => p.state === 'approval-requested') as ToolPart | undefined;
     }, [c.messages]);
-    const pending: PendingApproval | null = pendingPart?.approval
-        ? {
-              id: pendingPart.approval.id,
-              summary: approvalSummary(pendingPart),
-              always: toolName(pendingPart) === 'shell' && /^command:/.test(pendingPart.approval.requestReason || ''),
-          }
-        : null;
+    // The typing guard (lib/typing-guard.ts): an approval that arrives while the person types stays out of the
+    // composer until typing pauses, so finishing a sentence can't decline a request they never saw.
+    const pendingId: string = pendingPart?.approval?.id || '';
+    const guard = useTypingGuard(chatId, pendingId ? [pendingId] : []);
+    const pending: PendingApproval | null =
+        pendingPart?.approval && !guard.held.has(pendingId)
+            ? {
+                  id: pendingPart.approval.id,
+                  summary: approvalSummary(pendingPart),
+                  always:
+                      toolName(pendingPart) === 'shell' && /^command:/.test(pendingPart.approval.requestReason || ''),
+                  // Claude approvals take a sent message as the decline's feedback ("decline and redirect").
+                  feedback: String(pendingPart.approval.id).startsWith('sdk:'),
+              }
+            : null;
 
     // A Claude answer nobody is waiting for (the turn ended, or Forge restarted) settles on the server; show that.
     const sdkAnswer = useMutation(
@@ -415,10 +424,17 @@ function ChatInner({
      * subscription turns (approval ids `sdk:…`) are still running, parked in Forge's gate: the answer goes to the
      * server directly and the stream carries on, instead of re-sending the message as AI SDK approvals do.
      */
-    const answer = (approvalId: string, approved: boolean, always?: boolean) => {
+    const answer = (approvalId: string, approved: boolean, always?: boolean, feedback?: string) => {
         setError(undefined);
         if (approvalId.startsWith('sdk:')) {
-            sdkAnswer.mutate({ chatId, projectId, approvalId, approved, always: !!always });
+            sdkAnswer.mutate({
+                chatId,
+                projectId,
+                approvalId,
+                approved,
+                always: !!always,
+                ...(feedback ? { feedback } : {}),
+            });
             return;
         }
         setRunStarted(Date.now());
@@ -536,7 +552,17 @@ function ChatInner({
             setEditing(null);
             return;
         }
-        if (pending) answer(pending.id, false);
+        guard.onSent();
+        if (pending) {
+            // A Claude approval: the message is the decline's feedback, so Claude gets the refusal and the redirect
+            // together and carries on in the same turn (no separate steer). Attachments can't ride with a refusal,
+            // so a message with files declines plainly and goes as a steer, as before.
+            if (pending.feedback && text.trim() && !files.length) {
+                answer(pending.id, false, false, text.trim());
+                return;
+            }
+            answer(pending.id, false);
+        }
         const mode = dispatchMode({ running: busy || !!pending, canSteer, behavior: ui.followUpBehavior, alternate });
         if (mode === 'queue') {
             enqueue(chatId, text, files);
@@ -707,6 +733,8 @@ function ChatInner({
                         setModelMut.mutate({ projectId, chatId, model: m });
                     }}
                     onSend={onComposerSend}
+                    onTyped={guard.onTyped}
+                    onFocusChange={(focused) => (focused ? guard.onFocus() : guard.onBlur())}
                     followUp={{ canSteer, behavior: ui.followUpBehavior }}
                     loadText={loadText}
                     editingQueued={!!editing}

@@ -668,6 +668,8 @@ export const router = t.router({
                     always: z.boolean().optional(),
                     toolCallId: z.string().optional(),
                     answer: z.string().max(2000).optional(),
+                    /** A decline's redirect (the message the person sent while the approval waited). */
+                    feedback: z.string().max(20_000).optional(),
                 })
             )
             .mutation(({ ctx, input }) => {
@@ -675,6 +677,7 @@ export const router = t.router({
                     ? ctx.claude.answer(input.chatId, input.approvalId, {
                           approved: !!input.approved,
                           always: !!input.always,
+                          ...(!input.approved && input.feedback?.trim() ? { feedback: input.feedback.trim() } : {}),
                       })
                     : input.toolCallId && input.answer !== undefined
                       ? ctx.claude.answer(input.chatId, `ask:${input.toolCallId}`, {

@@ -117,6 +117,20 @@ const waitIdle = async (chatId: string) => {
 const pid = (await trpc('projects.list'))[0].id;
 
 try {
+    // MCP servers reach Claude Code over stdin when its version allows, else on the command line, set explicitly.
+    {
+        const { ClaudeProvider } = await import('#src/server/claude/provider.ts');
+        const prov = new ClaudeProvider({ host: {} } as any);
+        ok('delivery: the bundled build gets the servers over stdin', (await prov.mcpDelivery()) === 'initialize');
+        ok(
+            'delivery: a binary whose version is unknown keeps the command line',
+            (await prov.mcpDelivery({
+                id: 'x',
+                kind: 'claude-subscription',
+                binaryPath: join(TMP, 'no-such-claude'),
+            } as any)) === 'argv'
+        );
+    }
     // "Always allow" applies to the very next call of the same session (the gate reads the chat's grants per call),
     // and never covers a chained line.
     {
@@ -919,6 +933,63 @@ try {
     rec = await trpc('chats.get', { projectId: pid, chatId: c.id });
     const cp = rec.compactions?.[0];
     ok('compaction: divider recorded with token counts', cp?.before === 27445 && cp.after === 1192, JSON.stringify(cp));
+
+    // redirect: a message sent while an approval waits declines it with the message as feedback (the replay checks
+    // the deny text Claude gets), and an image in a tool result shows on the row as a saved screenshot.
+    use('redirect');
+    c = await trpc('chats.create', { projectId: pid }, true);
+    await trpc('chats.setModel', { projectId: pid, chatId: c.id, model: sel }, true);
+    r = await send(pid, c.id, 'Look at the preview', async (ch) => {
+        if (ch.type !== 'tool-approval-request') return;
+        await trpc(
+            'chats.answerSdk',
+            {
+                chatId: c.id,
+                approvalId: ch.approvalId,
+                approved: false,
+                feedback: 'use the existing date picker instead',
+            },
+            true
+        );
+    });
+    ok(
+        'redirect: no replay mismatch (the deny message carries the words)',
+        !r.chunks.some((x) => x.type === 'error'),
+        JSON.stringify(r.chunks.filter((x) => x.type === 'error'))
+    );
+    ok(
+        'redirect: the declined row keeps the words',
+        r.chunks.some(
+            (x) =>
+                x.type === 'tool-approval-response' &&
+                x.approved === false &&
+                x.reason === 'use the existing date picker instead'
+        ),
+        JSON.stringify(r.chunks.filter((x) => x.type === 'tool-approval-response'))
+    );
+    const shot = r.chunks.find((x) => x.type === 'tool-output-available' && Array.isArray(x.output?.screenshots));
+    ok(
+        'redirect: the image the agent saw shows on its row, placeholders gone',
+        shot?.output.screenshots.length === 1 &&
+            /^[0-9a-f]{64}\.png$/.test(shot.output.screenshots[0]) &&
+            !JSON.stringify(shot.output).includes('Image: source'),
+        JSON.stringify(shot?.output)
+    );
+    await waitIdle(c.id);
+
+    // api_error: the status, the code and its meaning replace Claude Code's guess at a cause.
+    use('api_error');
+    c = await trpc('chats.create', { projectId: pid }, true);
+    await trpc('chats.setModel', { projectId: pid, chatId: c.id, model: sel }, true);
+    r = await send(pid, c.id, 'Say hello');
+    const ae = r.chunks.find((x) => x.type === 'error');
+    ok(
+        'api error: HTTP 403 and oauth_org_not_allowed named, no guess shown',
+        /HTTP 403 · oauth_org_not_allowed/.test(ae?.errorText || '') &&
+            !r.chunks.some((x) => JSON.stringify(x).includes('plan has ended')),
+        JSON.stringify(r.chunks.filter((x) => x.type === 'error' || x.type === 'text-delta'))
+    );
+    await waitIdle(c.id);
 
     // result_error: success subtype with is_error and a 401.
     use('result_error');

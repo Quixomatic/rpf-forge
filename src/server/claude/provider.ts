@@ -62,7 +62,7 @@ export interface ClaudeStatus {
 /** A parked `canUseTool` call. */
 interface Parked {
     chatId: string;
-    resolve: (a: { approved: boolean; always?: boolean; answer?: string }) => void;
+    resolve: (a: ParkedAnswer) => void;
 }
 
 /** An open query session for a chat. */
@@ -121,6 +121,17 @@ function signedIn(a: SDKControlInitializeResponse['account']): boolean {
         !!a.email ||
         !!a.subscriptionType
     );
+}
+
+/** The UI's answer to a parked call. */
+export interface ParkedAnswer {
+    approved: boolean;
+    /** "Always allow" for a command prefix. */
+    always?: boolean;
+    /** The agent's question's answer (`ask:` ids). */
+    answer?: string;
+    /** A decline's redirect: what the person sent instead of pressing Decline. */
+    feedback?: string;
 }
 
 /** The Agent SDK's own version and the Claude Code build it bundles. */
@@ -261,6 +272,31 @@ export class ClaudeProvider {
      */
     binary(c?: Connection): string {
         return expandBinaryPath(c?.binaryPath) || this.ctx.host?.claudeBinary || '';
+    }
+
+    /** `--version` of each Claude Code binary, read once per process (a session start shouldn't wait on it twice). */
+    private readonly binaryVersions = new Map<string, Promise<string>>();
+
+    /**
+     * How a connection's Claude Code gets the MCP servers (the SDK's `mcpServersDelivery`). Over stdin
+     * ('initialize'), the rpf server's env stays off Claude Code's command line, where other users of the machine can
+     * read it; the SDK deprecates the command line and will make stdin its default. Stdin needs a Claude Code at least
+     * as new as the SDK's bundled build, so an older binary keeps the command line ('argv'), set explicitly so it keeps
+     * working when the default changes.
+     * @param c the connection
+     * @returns the delivery to pass to the query
+     */
+    async mcpDelivery(c?: Connection): Promise<'initialize' | 'argv'> {
+        const bin = this.binary(c);
+        if (!bin) return 'initialize';
+        let pending = this.binaryVersions.get(bin);
+        if (!pending) {
+            pending = binaryVersion(bin);
+            this.binaryVersions.set(bin, pending);
+        }
+        const version = await pending;
+        const needed = bundledVersions().claude;
+        return version && needed && compareVersions(version, needed) >= 0 ? 'initialize' : 'argv';
     }
 
     /**
@@ -557,13 +593,9 @@ export class ClaudeProvider {
      * Parks a `canUseTool` call until the UI answers.
      * @returns the user's answer (an abort answers "declined")
      */
-    park(
-        id: string,
-        chatId: string,
-        signal?: AbortSignal
-    ): Promise<{ approved: boolean; always?: boolean; answer?: string }> {
+    park(id: string, chatId: string, signal?: AbortSignal): Promise<ParkedAnswer> {
         return new Promise((resolve) => {
-            const done = (a: { approved: boolean; always?: boolean; answer?: string }) => {
+            const done = (a: ParkedAnswer) => {
                 this.parked.delete(id);
                 resolve(a);
             };
@@ -576,7 +608,7 @@ export class ClaudeProvider {
      * Answers a parked call from the UI.
      * @returns false when nothing with that id is waiting for this chat
      */
-    answer(chatId: string, id: string, a: { approved: boolean; always?: boolean; answer?: string }): boolean {
+    answer(chatId: string, id: string, a: ParkedAnswer): boolean {
         const p = this.parked.get(id);
         if (!p || p.chatId !== chatId) return false;
         p.resolve(a);

@@ -38,7 +38,7 @@ import type { SubagentStatus } from '#src/server/store.ts';
 import { PLAN_CAPTURED, checkPlanText, notePlanWrite, saveCapturedPlan } from '#src/server/plans.ts';
 import { problemsText } from '@quixomatic/rpf-core/plans.ts';
 import { BROWSER_START_MS } from '#src/server/agent/browser.ts';
-import { LOCAL_CREATE_TOOLS, recordCreated, rpfEnv } from '#src/server/agent/mcp.ts';
+import { LOCAL_CREATE_TOOLS, recordCreated, rpfEnv, saveBlob } from '#src/server/agent/mcp.ts';
 import { compileEffort } from './model-catalog.ts';
 import { LiveSave, stampStarted } from './live-save.ts';
 import { expandSkillsForClaude, listSkills } from '#src/server/skills.ts';
@@ -47,6 +47,7 @@ import { STEER_PART, type SteerData } from '#src/shared/steers.ts';
 import { behindWarning } from '#src/server/sync.ts';
 import {
     addTokens,
+    apiErrorText,
     contextTokens,
     echoedUuids,
     estimateCost,
@@ -201,6 +202,8 @@ interface TurnState {
     /** Plans captured from ExitPlanMode (toolUseID → the saved path); their denied results show as captured. */
     captured: Map<string, string>;
     limit: UsageLimit | null;
+    /** The error code of a failed API call (the assistant message's `error`), for the outcome's honest text. */
+    apiError?: string;
     /** Steers sent into this turn (their uuid → the data-steer part's data). */
     steers: Map<string, SteerData>;
     /** Set the moment the turn stops reading the session: a steer after that must become the next turn. */
@@ -245,6 +248,44 @@ function resultText(content: unknown): string {
             .filter(Boolean)
             .join('\n');
     return content == null ? '' : JSON.stringify(content);
+}
+
+/** The most images one tool row keeps. */
+export const MAX_TOOL_IMAGES = 8;
+
+/**
+ * The images of a tool_result (a dev screenshot, a reference view, an image file read), saved as project blobs so the
+ * row shows what the agent saw, as BYOK runs' results do (agent/mcp.ts `convert`). Takes both shapes Claude Code
+ * passes on: the Messages API's `{ type: 'image', source: { type: 'base64', media_type, data } }` and MCP's
+ * `{ type: 'image', data, mimeType }`.
+ * @param content the tool_result's content
+ * @param save stores one image and returns its blob id
+ * @returns the blob ids, in order, at most MAX_TOOL_IMAGES
+ */
+export function toolResultImages(content: unknown, save: (base64: string, mime: string) => string): string[] {
+    if (!Array.isArray(content)) return [];
+    const ids: string[] = [];
+    for (const c of content as any[]) {
+        if (ids.length >= MAX_TOOL_IMAGES) break;
+        if (c?.type !== 'image') continue;
+        const data = c.source?.type === 'base64' ? c.source.data : c.data;
+        const mime = c.source?.media_type || c.mimeType || 'image/png';
+        if (typeof data === 'string' && data) ids.push(save(data, String(mime)));
+    }
+    return ids;
+}
+
+/**
+ * A result's text without the placeholders that stand for its images (`[image]`, and Claude Code's
+ * `[Image: source: <its tool-results file>]` line), for a row that shows the images themselves.
+ * @param text the result text
+ */
+export function withoutImagePlaceholders(text: string): string {
+    return text
+        .split('\n')
+        .filter((l) => l !== '[image]' && !/^\[Image: source: [^\]]*\]$/.test(l))
+        .join('\n')
+        .trim();
 }
 
 /**
@@ -455,6 +496,7 @@ export function runClaudeTurn(
         });
         const effort = compileEffort(selection.model, selection.effort);
         const mcp = rpfServer(browser);
+        const mcpServersDelivery = mcp ? await provider.mcpDelivery(conn) : undefined;
         cs.session = provider.runner().open({
             cwd: project.path,
             model: selection.model,
@@ -474,6 +516,8 @@ export function runClaudeTurn(
             settingSources: [],
             strictMcpConfig: true,
             mcpServers: mcp ? { [RPF_SERVER]: mcp } : {},
+            // The rpf server's env off Claude Code's command line where its version allows (provider.mcpDelivery).
+            ...(mcpServersDelivery ? { mcpServersDelivery } : {}),
             permissionMode: planMode ? 'plan' : 'default',
             includePartialMessages: true,
             disallowedTools: [...DISALLOWED_TOOLS, ...hidden],
@@ -766,7 +810,8 @@ export function runClaudeTurn(
             type: 'tool-approval-response',
             approvalId,
             approved: a.approved,
-            ...(a.always ? { reason: 'always' } : {}),
+            // A decline sent as a message keeps the person's words on the row (work-rows shows the reason).
+            ...(a.always ? { reason: 'always' } : a.feedback ? { reason: a.feedback } : {}),
         });
         if (!a.approved) turn.declined.add(id);
         return a;
@@ -791,7 +836,8 @@ export function runClaudeTurn(
         kid.transcript.approvalResponse(id, a.approved);
         if (!a.approved) turn.declined.add(id);
         updateSubagent(ctx, project.id, chat.id, kid.taskId, { status: 'running', progress: undefined });
-        return { approved: a.approved };
+        // A redirect sent while the child waited goes to the child with its refusal, as for the parent's own calls.
+        return { approved: a.approved, ...(a.feedback ? { feedback: a.feedback } : {}) };
     };
 
     /**
@@ -1205,7 +1251,13 @@ export function runClaudeTurn(
                     }
                     if (m.type === 'assistant') {
                         const id = m.message?.id || '';
-                        for (const block of (m.message?.content || []) as any[]) {
+                        const apiError: string | undefined = (m as any).error;
+                        if (apiError) turn.apiError = apiError;
+                        // Claude Code's synthetic message for a failed call guesses at a cause ("your plan has ended"
+                        // for a 403 oauth_org_not_allowed): when the code is one the outcome explains, the turn's error
+                        // shows the status, the code and its meaning in place of that text.
+                        const replaced = m.message?.model === '<synthetic>' && !!apiErrorText(apiError, null);
+                        for (const block of (replaced ? [] : m.message?.content || []) as any[]) {
                             if (block.type === 'tool_use') {
                                 ensureTool(
                                     turn,
@@ -1281,10 +1333,17 @@ export function runClaudeTurn(
                                 });
                                 continue;
                             }
+                            // Images the agent looked at show on the row (a dev screenshot, a reference
+                            // view), saved as project blobs.
+                            const shots = toolResultImages(block.content, (data, mime) =>
+                                saveBlob(ctx.core.home, project.id, data, mime)
+                            );
+                            const shown = shots.length ? withoutImagePlaceholders(text) : text;
+                            const out = toolOutput(t.name, t.input, shown, turn.edits.get(block.tool_use_id));
                             writer.write({
                                 type: 'tool-output-available',
                                 toolCallId: block.tool_use_id,
-                                output: toolOutput(t.name, t.input, text, turn.edits.get(block.tool_use_id)),
+                                output: shots.length ? { ...out, screenshots: shots } : out,
                             });
                         }
                         if (stepOpen) {
@@ -1371,7 +1430,7 @@ export function runClaudeTurn(
                             live &&
                             steerPending() &&
                             echoedUuids(r).length > 0 &&
-                            outcomeOf(r, turn.limit).state === 'completed';
+                            outcomeOf(r, turn.limit, turn.apiError).state === 'completed';
                         if (unread) {
                             held = r;
                             continue;
@@ -1408,7 +1467,12 @@ export function runClaudeTurn(
             }
             // Steers Claude never read go back to the composer, which sends them next. Without echoes (an older
             // CLI) a completed turn leaves them pending: shown, not sent again.
-            if (!result || holdTimedOut || abort.signal.aborted || outcomeOf(result, turn.limit).state !== 'completed')
+            if (
+                !result ||
+                holdTimedOut ||
+                abort.signal.aborted ||
+                outcomeOf(result, turn.limit, turn.apiError).state !== 'completed'
+            )
                 for (const id of turn.steers.keys()) settleSteer(id, 'dropped');
             if (stepOpen) writer.write({ type: 'finish-step' });
             if (silent) {
@@ -1456,7 +1520,7 @@ export function runClaudeTurn(
                 });
                 return;
             }
-            const outcome = outcomeOf(result, turn.limit);
+            const outcome = outcomeOf(result, turn.limit, turn.apiError);
             if (!outcome.usageLimited && provider.limitFor(conn.id)?.blocked) provider.setLimit(conn.id, null);
             const tokens = segments ? addTokens(segments, turnTokens(result)) : turnTokens(result);
             const costTotal = Number((result as any).total_cost_usd || 0);

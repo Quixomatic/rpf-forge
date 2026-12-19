@@ -188,6 +188,9 @@ def result(n=1, cost=0.0123, **kw):
 
 EXIT = {'type': 'runtime_exit', 'status': 'success'}
 
+# A 1x1 PNG, for tool results that carry an image.
+PNG_1PX = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=='
+
 # Forge's tool list for Claude (built-ins that apply; the one shell depends on the platform, so it isn't listed) and the rpf tools left out of it while Safe.
 OPEN_RPF = {
     'type': 'query.open',
@@ -739,6 +742,69 @@ SCENARIOS = {
         steer('One more thing'),
         result(1, cost=0.02, user_message_uuid='$UUID1', user_message_uuids=['$UUID1']),
         {'type': 'stall', 'label': 'Claude never starts the steer'},
+    ],
+    # Decline and redirect: the message sent while the approval waited reaches Claude as the deny's feedback (the
+    # permission answer's message is checked exactly), and an image in a tool result shows on its row.
+    'redirect': [
+        start('redirect', ['Look at the preview']),
+        out('query.open', OPEN),
+        prompt(1, 'Look at the preview'),
+        init(),
+        *tool_call('msg_rd1', 'toolu_rd1', 'Bash', {'command': 'npm install left-pad'}),
+        *deny_with(
+            'Bash',
+            {'command': 'npm install left-pad'},
+            'toolu_rd1',
+            'The user declined this tool call and said:\nuse the existing date picker instead',
+        ),
+        tool_result('toolu_rd1', 'The user declined this tool call and said:\nuse the existing date picker instead', True),
+        *tool_call('msg_rd2', 'toolu_rd2', 'ToolSearch', {'query': 'peek'}),
+        tool_result(
+            'toolu_rd2',
+            [
+                {'type': 'text', 'text': '{"ok":true}'},
+                {'type': 'image', 'source': {'type': 'base64', 'media_type': 'image/png', 'data': PNG_1PX}},
+                {'type': 'text', 'text': '[Image: source: C:\\x\\tool-results\\peek.png]'},
+            ],
+        ),
+        *text_message('msg_rd3', 'I will use the existing date picker.'),
+        result(1),
+        EXIT,
+    ],
+    # A failed API call: Claude Code's synthetic message guesses at a cause; Forge shows the status and the code.
+    'api_error': [
+        start('api_error', ['Say hello']),
+        out('query.open', OPEN),
+        prompt(1, 'Say hello'),
+        init(),
+        emit(
+            'assistant:synthetic',
+            {
+                'type': 'assistant',
+                'message': {
+                    'id': 'msg_ae1',
+                    'role': 'assistant',
+                    'model': '<synthetic>',
+                    'content': [
+                        {
+                            'type': 'text',
+                            'text': "Claude Code can't use your Claude subscription, usually because your plan has ended or a payment is past due.",
+                        }
+                    ],
+                },
+                'error': 'oauth_org_not_allowed',
+                'parent_tool_use_id': None,
+                'session_id': SID,
+            },
+        ),
+        result(
+            1,
+            is_error=True,
+            api_error_status=403,
+            terminal_reason='api_error',
+            result="Claude Code can't use your Claude subscription, usually because your plan has ended or a payment is past due.",
+        ),
+        EXIT,
     ],
     # A result that fails although its subtype is success (an expired sign-in).
     'result_error': [

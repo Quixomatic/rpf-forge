@@ -150,6 +150,7 @@ export const PromptEditor = React.forwardRef<
         onCaret?: (caret: number) => void;
         onKeyDown?: (e: React.KeyboardEvent<HTMLDivElement>) => void;
         onBlur?: () => void;
+        onFocus?: () => void;
         placeholder?: string;
         autoFocus?: boolean;
         skills?: ReadonlyMap<string, string>;
@@ -353,6 +354,7 @@ export const PromptEditor = React.forwardRef<
                 onInput={onInput}
                 onKeyDown={props.onKeyDown}
                 onBlur={props.onBlur}
+                onFocus={props.onFocus}
                 onPaste={(e) => {
                     // Plain text only, inserted where the caret is (no markup from other apps).
                     e.preventDefault();

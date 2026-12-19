@@ -226,6 +226,39 @@ const TERMINAL_TEXT: Record<string, string> = {
     api_error: 'Claude stopped: the API returned an error.',
 };
 
+/**
+ * What each API error code of Claude Code's assistant message means, in our words. Claude Code's own synthetic text
+ * guesses at a cause for some codes (a 403 `oauth_org_not_allowed` reads "your plan has ended or a payment is past
+ * due"), so the chat shows the status and the code with what the code itself means instead.
+ */
+const API_ERROR_TEXT: Record<string, string> = {
+    oauth_org_not_allowed:
+        "The account's organization doesn't allow its Claude subscription to be used through Claude Code here. Use another Claude connection, or ask the organization's admin.",
+    authentication_failed:
+        "Claude Code is not signed in for this connection, or its sign-in expired. Run `claude auth login` with the connection's config folder and try again.",
+    account_on_hold: 'Anthropic has put this account on hold. claude.ai shows the details.',
+    verification_required: 'This account needs to be verified at claude.ai before it can be used.',
+    billing_error: 'Anthropic reported a billing problem on this account. claude.ai/settings/billing shows it.',
+    cloud_credential_error: "The cloud provider refused this connection's credentials.",
+    model_not_found: "This model isn't available to this account. Pick another model.",
+    invalid_request: 'The API refused the request as invalid.',
+    server_error: 'The API had an internal error. Send the message again.',
+    overloaded: 'The API is overloaded. Send the message again in a moment.',
+    unknown: 'The API returned an error without a known cause.',
+};
+
+/**
+ * The chat's text for a failed API call: the HTTP status and Claude Code's error code, then what the code means.
+ * @param code the assistant message's `error` (the SDK's SDKAssistantMessageError)
+ * @param status the result's `api_error_status` (null or absent without an HTTP response)
+ * @returns the text, or '' for codes this doesn't explain (usage limits and output limits have their own text)
+ */
+export function apiErrorText(code: string | undefined, status: number | null | undefined): string {
+    if (!code || !(code in API_ERROR_TEXT)) return '';
+    const head = [status ? `HTTP ${status}` : '', code].filter(Boolean).join(' · ');
+    return `Claude's API returned an error (${head}). ${API_ERROR_TEXT[code]}`;
+}
+
 /** The outcome of a turn. */
 export interface TurnOutcome {
     state: 'completed' | 'interrupted' | 'failed';
@@ -238,8 +271,10 @@ export interface TurnOutcome {
  * Classifies a result message.
  * @param r the SDK result
  * @param limit the latest rate-limit state seen this turn
+ * @param apiError the error code of the turn's assistant message, when an API call failed (`authentication_failed`,
+ *   `oauth_org_not_allowed`, …)
  */
-export function outcomeOf(r: SDKResultMessage, limit: UsageLimit | null): TurnOutcome {
+export function outcomeOf(r: SDKResultMessage, limit: UsageLimit | null, apiError?: string): TurnOutcome {
     const a: any = r;
     const reason: string = a.terminal_reason || '';
     if (reason === 'aborted_tools' || reason === 'aborted_streaming') return { state: 'interrupted' };
@@ -248,6 +283,8 @@ export function outcomeOf(r: SDKResultMessage, limit: UsageLimit | null): TurnOu
     if (r.subtype === 'success') {
         const status = a.api_error_status;
         if (r.is_error || status === 429 || status === 529 || (reason && TERMINAL_TEXT[reason])) {
+            const honest = apiErrorText(apiError, status);
+            if (honest) return { state: 'failed', error: honest };
             if (status === 401)
                 return {
                     state: 'failed',

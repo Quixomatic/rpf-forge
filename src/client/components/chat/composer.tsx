@@ -90,6 +90,8 @@ export interface PendingApproval {
     summary: string;
     /** "Always allow this session" is available (an ordinary command, not an instance-reaching one). */
     always?: boolean;
+    /** A sent message declines with the message as feedback (Claude approvals), rather than declining plainly. */
+    feedback?: boolean;
 }
 
 /** A compact chip in the composer's footer and strip (h-6, muted until hover). */
@@ -424,6 +426,8 @@ function Switch({ on }: { on: boolean }) {
  */
 export function Composer({
     onSend,
+    onTyped,
+    onFocusChange,
     onStop,
     running,
     model,
@@ -456,6 +460,10 @@ export function Composer({
      * says Ctrl/Cmd was held (the other follow-up action than the default, lib/follow-ups.ts).
      */
     onSend: (text: string, files: AttachmentFilePart[], alternate?: boolean) => void;
+    /** Each edit of the draft (the typing guard, lib/typing-guard.ts). */
+    onTyped?: () => void;
+    /** The message field gained or lost focus (the typing guard). */
+    onFocusChange?: (focused: boolean) => void;
     onStop?: () => void;
     running?: boolean;
     model: ModelChoice | null;
@@ -824,9 +832,14 @@ export function Composer({
                             onChange={(t, at) => {
                                 setText(t);
                                 triggers.edited(detectTrigger(t, at));
+                                onTyped?.();
                             }}
                             onCaret={(at) => triggers.caretMoved(detectTrigger(text, at))}
-                            onBlur={() => triggers.reset(null)}
+                            onBlur={() => {
+                                triggers.reset(null);
+                                onFocusChange?.(false);
+                            }}
+                            onFocus={() => onFocusChange?.(true)}
                             onKeyDown={onKeyDown}
                             menuOpen={menuOpen}
                             ariaControls={listId}
@@ -845,7 +858,13 @@ export function Composer({
                                 attachments.add([new File([pasted], name, { type: 'text/plain' })], 'pasted-text');
                                 return true;
                             }}
-                            placeholder={pending ? 'Send a message to decline and redirect the agent' : placeholder}
+                            placeholder={
+                                pending
+                                    ? pending.feedback
+                                        ? 'Send feedback to decline this request'
+                                        : 'Send a message to decline and redirect the agent'
+                                    : placeholder
+                            }
                             className="block max-h-52 min-h-[2lh] w-full overflow-y-auto bg-transparent text-sm leading-relaxed break-words whitespace-pre-wrap text-foreground outline-none data-[empty]:before:pointer-events-none data-[empty]:before:text-muted-foreground data-[empty]:before:content-[attr(data-placeholder)]"
                         />
                     </div>
