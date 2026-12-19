@@ -25,6 +25,9 @@ every release round gives all of them the same version.
   records which tool definitions each Claude session was given; when they differ at the next message, it starts a new
   session that carries the conversation over and tells the agent which tools changed, with one row in the chat
   ("Tools changed since this chat started: session restarted"). Unchanged tools keep resuming as before.
+- **Finished plans send nothing; later builds send one phase.** Approve or Build on a plan whose phases are all
+  ticked marks it completed and says "Every phase is done" instead of sending "phase 1" again. Auto-continue and
+  Build phase N send the plan path and that phase's section, not the whole plan each time.
 
 ## 1.0.15 (2026-12-15)
 

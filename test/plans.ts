@@ -237,6 +237,26 @@ try {
     ok('the last phase completes the plan', next.action === 'done', next);
     p = (await trpc('plans.list', { projectId: pid, chatId: c.id })).find((x: any) => x.id === second.id);
     ok('completed', p.status === 'completed');
+    // R8: a later build carries only its phase's section; a plan with every phase ticked sends nothing.
+    ok(
+        'Build phase 2 sends that phase section and the path, not the whole plan again',
+        resume.text.includes("Phase 2's section of .plans/second.md") &&
+            /### Phase 2/.test(resume.text) &&
+            !/### Phase 1/.test(resume.text),
+        resume.text
+    );
+    const doneAgain = await trpc('plans.approve', { projectId: pid, chatId: c.id, planId: second.id }, true);
+    ok(
+        'Approve on a plan whose phases are all ticked sends nothing and says so',
+        doneAgain.done === 'Every phase is done' && doneAgain.text === '',
+        doneAgain
+    );
+    const buildDone = await trpc('plans.buildPhase', { projectId: pid, chatId: c.id, planId: second.id }, true);
+    ok(
+        'Build on it sends nothing either',
+        buildDone.done === 'Every phase is done' && buildDone.text === '',
+        buildDone
+    );
 
     // 6b. A phase's workspace_check (B9 run A): records pointing at pages a later phase creates don't stop the build;
     // any other problem does, and the card then offers the next unfinished phase, not the finished one.

@@ -8,7 +8,9 @@ import { resolveInRoot } from './agent/sandbox.ts';
 import {
     checkGate,
     checkPlan,
+    allPhasesDone,
     implementPrompt,
+    phaseSection,
     isPlanMarkdown,
     isPlanPath,
     parityGate,
@@ -374,6 +376,9 @@ export function changedSinceApproval(rec: PlanRecord, content: string): boolean 
     return !progressOnly(rec.approvedContent, content);
 }
 
+/** What Approve and Build answer for a plan whose phases are all ticked (no message is sent). */
+export const EVERY_PHASE_DONE = 'Every phase is done';
+
 /** Thrown for a refused plan action (the API turns it into a readable error). */
 export class PlanError extends Error {
     constructor(
@@ -395,7 +400,8 @@ export class PlanError extends Error {
  * @param chatId the chat the plan is on
  * @param id the plan record id
  * @param o anyway: approve despite errors; newChat: build in a new chat
- * @returns the chat to send in and the message to send
+ * @returns the chat to send in and the message to send; for a plan whose phases are all ticked, `done` and no
+ *   message (the plan is marked completed)
  */
 export async function approvePlan(
     ctx: ForgeContext,
@@ -403,7 +409,7 @@ export async function approvePlan(
     chatId: string,
     id: string,
     o: { anyway?: boolean; newChat?: boolean } = {}
-): Promise<{ chatId: string; text: string; planId: string; phase: string | null }> {
+): Promise<{ chatId: string; text: string; planId: string; phase: string | null; done?: string }> {
     if (ctx.runs.has(chatId)) throw new PlanError('running', 'Wait for the run to finish, then approve');
     const chat = ctx.store.chat(project.id, chatId);
     const rec = chat?.plans?.find((p) => p.id === id);
@@ -420,8 +426,26 @@ export async function approvePlan(
             errors
         );
     const plan = parsePlan(content);
-    const phase = plan.phases.find((p) => !phaseDone(p)) || plan.phases[0];
     const now = new Date().toISOString();
+    // A plan whose phases are all ticked has nothing to build: Approve records the approval and the card shows it
+    // completed, with no message (a build message here would send "phase 1" of a finished plan).
+    if (allPhasesDone(plan)) {
+        Object.assign(rec, {
+            status: 'completed',
+            approvedHash: planHash(content),
+            approvedContent: content,
+            approvedAt: now,
+            updatedAt: now,
+        });
+        delete rec.stopped;
+        delete rec.handedTo;
+        if (o.anyway && errors.length) rec.approvedAnyway = errors;
+        else delete rec.approvedAnyway;
+        ctx.store.saveChat(project.id, chat);
+        ctx.bus.emit({ type: 'chats', projectId: project.id });
+        return { chatId, planId: rec.id, phase: null, text: '', done: EVERY_PHASE_DONE };
+    }
+    const phase = plan.phases.find((p) => !phaseDone(p)) || plan.phases[0];
     const approved: Partial<PlanRecord> = {
         status: 'implementing',
         approvedHash: planHash(content),
@@ -628,7 +652,7 @@ export function nextPhase(ctx: ForgeContext, project: { id: string; path: string
         action: 'continue',
         planId: rec.id,
         phase: next.id,
-        text: implementPrompt(rec.path, content, next.id, 'continue'),
+        text: implementPrompt(rec.path, content, next.id, 'continue', phaseSection(content, next.id)),
     };
 }
 
@@ -647,7 +671,7 @@ export function buildPhase(
     chatId: string,
     id: string,
     phase?: string
-): { text: string; phase: string | null } {
+): { text: string; phase: string | null; done?: string } {
     if (ctx.runs.has(chatId)) throw new PlanError('running', 'Wait for the run to finish');
     const chat = ctx.store.chat(project.id, chatId);
     const rec = chat?.plans?.find((p) => p.id === id);
@@ -658,6 +682,14 @@ export function buildPhase(
     if (changedSinceApproval(rec, content))
         throw new PlanError('changed', 'The plan changed since approval: approve it again first');
     const plan = parsePlan(content);
+    // Every phase ticked: nothing to build, so nothing is sent (the plan is marked completed).
+    if (allPhasesDone(plan)) {
+        rec.status = 'completed';
+        delete rec.stopped;
+        ctx.store.saveChat(project.id, chat);
+        ctx.bus.emit({ type: 'chats', projectId: project.id });
+        return { text: '', phase: null, done: EVERY_PHASE_DONE };
+    }
     // An explicit phase is built as asked; otherwise the record's phase, or the next unfinished one when the record
     // still points at a phase that was finished before the build stopped.
     const ph = (phase && plan.phases.find((p) => p.id === phase)) || resumePhase(plan, rec.phase);
@@ -667,5 +699,8 @@ export function buildPhase(
     chat.interactionMode = 'build';
     ctx.store.saveChat(project.id, chat);
     ctx.bus.emit({ type: 'chats', projectId: project.id });
-    return { text: implementPrompt(rec.path, content, ph?.id, 'again'), phase: ph?.id ?? null };
+    return {
+        text: implementPrompt(rec.path, content, ph?.id, 'again', ph ? phaseSection(content, ph.id) : null),
+        phase: ph?.id ?? null,
+    };
 }

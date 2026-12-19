@@ -110,7 +110,9 @@ export function ProposedPlanCard({
     const doApprove = async (o: { anyway?: boolean; newChat?: boolean } = {}) => {
         try {
             const r = await approve.mutateAsync({ projectId, chatId: plan.chatId, planId: plan.id, ...o });
-            onBuild({ chatId: r.chatId, text: r.text });
+            // Every phase already ticked: approved and completed, nothing to send.
+            if (r.done) toast.success(r.done);
+            else onBuild({ chatId: r.chatId, text: r.text });
         } catch (e) {
             toast.error('Not approved', { description: (e as Error).message });
         }
@@ -119,7 +121,8 @@ export function ProposedPlanCard({
     const doBuild = async () => {
         try {
             const r = await build.mutateAsync({ projectId, chatId: plan.chatId, planId: plan.id });
-            onBuild({ chatId: plan.chatId, text: r.text });
+            if (r.done) toast.success(r.done);
+            else onBuild({ chatId: plan.chatId, text: r.text });
         } catch (e) {
             toast.error('Can’t build yet', { description: (e as Error).message });
         }
