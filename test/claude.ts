@@ -14,6 +14,15 @@ import { claudeTools, makeGate } from '#src/server/claude/gate.ts';
 import { outcomeOf, readRateLimit, turnCost, turnTokens } from '#src/server/claude/usage.ts';
 import { compileEffort } from '#src/server/claude/model-catalog.ts';
 import { replayRunner, subsetMatches } from '#src/server/claude/query-runner.ts';
+import {
+    conversationHandoff,
+    planSession,
+    toolDiff,
+    toolFingerprint,
+    toolsChangedNote,
+} from '#src/server/claude/tool-fingerprint.ts';
+import { withNote } from '#src/server/claude/turn.ts';
+import { toolsChangedLabel } from '#src/shared/tools-changed.ts';
 import { expandBinaryPath, expandHomePath, resolveUserPath } from '#src/server/home-path.ts';
 import { readUsage } from '#src/server/usage.ts';
 
@@ -117,6 +126,124 @@ const waitIdle = async (chatId: string) => {
 const pid = (await trpc('projects.list'))[0].id;
 
 try {
+    // A session's tool fingerprint: key order, whitespace and tool order don't change it; a definition does.
+    {
+        const defA = {
+            name: 'create_page',
+            description: 'Creates a page.\n  Kinds: list,  form.',
+            inputSchema: {
+                type: 'object',
+                properties: { kind: { type: 'string', enum: ['list', 'form'] }, route: { type: 'string' } },
+                required: ['kind', 'route'],
+            },
+        };
+        const defB = { name: 'list_portals', description: 'Lists portals', inputSchema: { type: 'object' } };
+        const reordered = {
+            inputSchema: {
+                required: ['route', 'kind'],
+                properties: { route: { type: 'string' }, kind: { enum: ['list', 'form'], type: 'string' } },
+                type: 'object',
+            },
+            description: 'Creates a page. Kinds: list, form.',
+            name: 'create_page',
+        };
+        const fp = (tools: any[], v = '1.0.15') => toolFingerprint([{ server: 'rpf', tools }], v);
+        const base = fp([defA, defB]);
+        ok(
+            'fingerprint: stable across key order, whitespace and tool order; the rpf version alone changes nothing',
+            fp([defB, reordered]).hash === base.hash && fp([defA, defB], '1.0.16').hash === base.hash
+        );
+        const schemaed = fp([
+            {
+                ...defA,
+                inputSchema: {
+                    ...defA.inputSchema,
+                    properties: {
+                        ...defA.inputSchema.properties,
+                        kind: { type: 'string', enum: ['list', 'form', 'kanban'] },
+                    },
+                },
+            },
+            defB,
+        ]);
+        const described = fp([{ ...defA, description: 'Creates a page. Kinds: list, form, kanban.' }, defB]);
+        const grown = fp([defA, defB, { name: 'where_used', description: 'Where used', inputSchema: {} }]);
+        ok(
+            'fingerprint: a changed description, schema or a new tool differs',
+            described.hash !== base.hash && schemaed.hash !== base.hash && grown.hash !== base.hash
+        );
+        const diff = toolDiff(base, fp([{ ...defA, description: 'Changed' }, { name: 'where_used' }], '1.0.16'));
+        ok(
+            'fingerprint: the diff names what was added, changed and removed, and the versions',
+            diff.added.join() === 'where_used' &&
+                diff.changed.join() === 'create_page' &&
+                diff.removed.join() === 'list_portals' &&
+                diff.from === '1.0.15' &&
+                diff.to === '1.0.16',
+            JSON.stringify(diff)
+        );
+        const restartPlan = planSession({ resume: 's', stored: base, now: schemaed });
+        ok(
+            'plan: new without a session, resume on the same fingerprint or unknown tools, restart on a change, record for old chats',
+            planSession({ now: base }).kind === 'new' &&
+                planSession({ resume: 's', stored: base, now: fp([defB, reordered]) }).kind === 'resume' &&
+                planSession({ resume: 's', stored: base, now: null }).kind === 'resume' &&
+                restartPlan.kind === 'restart' &&
+                restartPlan.changed.changed.join() === 'create_page' &&
+                JSON.stringify(planSession({ resume: 's', now: base })) ===
+                    JSON.stringify({ kind: 'resume', record: true }),
+            JSON.stringify(restartPlan)
+        );
+        ok(
+            'row and note: the label counts what changed; the note is one line naming the tools',
+            toolsChangedLabel({ added: ['a', 'b'], changed: ['c'], removed: [] }) ===
+                'Tools changed since this chat started: session restarted (2 added, 1 changed)' &&
+                !toolsChangedNote({ added: ['x'], changed: [], removed: [] }).includes('\n') &&
+                toolsChangedNote({ added: ['x'], changed: ['y'], removed: [] }).includes('added x; changed y')
+        );
+        const hist: any[] = [
+            { id: 'u1', role: 'user', parts: [{ type: 'text', text: 'Build the cases page' }] },
+            {
+                id: 'a1',
+                role: 'assistant',
+                parts: [
+                    { type: 'reasoning', text: 'secret thoughts' },
+                    {
+                        type: 'tool-create_page',
+                        state: 'output-available',
+                        input: { route: 'cases' },
+                        output: { ok: true, big: 'x'.repeat(2000) },
+                    },
+                    { type: 'text', text: 'Built it.' },
+                ],
+            },
+        ];
+        const ho = conversationHandoff(hist);
+        ok(
+            'handoff: the conversation in order, tool calls shortened, reasoning left out',
+            ho.indexOf('User: Build the cases page') < ho.indexOf('Built it.') &&
+                ho.includes('[tool create_page {"route":"cases"}') &&
+                !ho.includes('secret thoughts') &&
+                ho.length < 1500,
+            ho
+        );
+        const many = Array.from({ length: 50 }, (_, i) => ({
+            id: `m${i}`,
+            role: i % 2 ? 'assistant' : 'user',
+            parts: [{ type: 'text', text: `message ${i} ${'y'.repeat(200)}` }],
+        })) as any[];
+        const capped = conversationHandoff(many, [], 2000);
+        ok(
+            'handoff: over the limit the newest messages stay, with a count of the rest',
+            capped.includes('message 49') && !capped.includes('message 0 ') && /earlier messages left out/.test(capped)
+        );
+        ok(
+            'note: goes before the text, after images',
+            withNote<string>('hi', 'N') === 'N\n\nhi' &&
+                JSON.stringify(withNote([{ type: 'image' }, 'hi'] as any, 'N')) ===
+                    JSON.stringify([{ type: 'image' }, 'N', 'hi'])
+        );
+    }
     // MCP servers reach Claude Code over stdin when its version allows, else on the command line, set explicitly.
     {
         const { ClaudeProvider } = await import('#src/server/claude/provider.ts');
@@ -990,6 +1117,133 @@ try {
         JSON.stringify(r.chunks.filter((x) => x.type === 'error' || x.type === 'text-delta'))
     );
     await waitIdle(c.id);
+
+    // tools_restart: a session records the rpf tool definitions it was given. The next turn resumes while they match;
+    // once a definition changes, the turn starts a fresh session that carries the conversation over, tells the agent
+    // which tools changed, and shows one row. The listing is swapped per step; the MCP server never starts (replay).
+    {
+        const claude = srv.ctx.claude;
+        const realListing = srv.ctx.mcp.listing.bind(srv.ctx.mcp);
+        const realDefs = srv.ctx.mcp.definitions.bind(srv.ctx.mcp);
+        const v1 = [
+            { name: 'create_page', description: 'Creates a page: list, form', inputSchema: { type: 'object' } },
+            { name: 'list_portals', description: 'Lists portals', inputSchema: { type: 'object' } },
+        ];
+        let listed: any[] = v1;
+        srv.ctx.mcp.listing = async () => listed;
+        srv.ctx.mcp.definitions = async () =>
+            listed.map((d) => ({ name: d.name, readOnly: true, effect: 'read' as const, pinned: false }));
+        core.profileFor = () => 'dev';
+        const opened: any[] = [];
+        const offered: any[] = [];
+        claude.setRunner({
+            get kind() {
+                return `replay:${process.env.FORGE_CLAUDE_REPLAY}`;
+            },
+            open(o: any) {
+                opened.push(o);
+                const q = replayRunner(process.env.FORGE_CLAUDE_REPLAY!, { delayMs: 0 }).open(o);
+                const offer = q.offer.bind(q);
+                q.offer = (text: any, opts: any) => {
+                    offered.push(text);
+                    offer(text, opts);
+                };
+                return q;
+            },
+        } as any);
+        const tc = await trpc('chats.create', { projectId: pid }, true);
+        await trpc('chats.setModel', { projectId: pid, chatId: tc.id, model: sel }, true);
+        use('tools_s1');
+        const t1 = await send(pid, tc.id, 'Build the cases page');
+        await waitIdle(tc.id);
+        let rec = await trpc('chats.get', { projectId: pid, chatId: tc.id });
+        ok(
+            'tools: the first turn records the fingerprint with the session, MCP servers over stdin',
+            opened.length === 1 &&
+                !opened[0].resume &&
+                opened[0].mcpServersDelivery === 'initialize' &&
+                rec.sdkSessionId === '1a1a1a1a-0000-4000-8000-000000000001' &&
+                !!rec.sdkTools?.hash &&
+                !t1.chunks.some((x) => x.type === 'data-tools-changed'),
+            JSON.stringify({ n: opened.length, s: rec.sdkSessionId, t: rec.sdkTools, d: opened[0]?.mcpServersDelivery })
+        );
+        // Same definitions, listed in another order with other formatting: the session resumes.
+        claude.closeSession(tc.id);
+        listed = [
+            { inputSchema: { type: 'object' }, description: 'Lists  portals', name: 'list_portals' },
+            { name: 'create_page', description: 'Creates a page:\n list, form', inputSchema: { type: 'object' } },
+        ];
+        use('tools_s1');
+        const t2 = await send(pid, tc.id, 'And the title');
+        await waitIdle(tc.id);
+        ok(
+            'tools: unchanged definitions resume the session, with no row and no carried history',
+            opened.length === 2 &&
+                opened[1].resume === '1a1a1a1a-0000-4000-8000-000000000001' &&
+                !t2.chunks.some((x) => x.type === 'data-tools-changed') &&
+                JSON.stringify(offered[1]) === JSON.stringify('And the title'),
+            JSON.stringify({ resume: opened[1]?.resume, offered: offered[1] })
+        );
+        // create_page gains a kind and where_used appears, while the session is still open: it restarts.
+        listed = [
+            { name: 'create_page', description: 'Creates a page: list, form, kanban', inputSchema: { type: 'object' } },
+            { name: 'list_portals', description: 'Lists portals', inputSchema: { type: 'object' } },
+            { name: 'where_used', description: 'Where a component is used', inputSchema: { type: 'object' } },
+        ];
+        use('tools_s2');
+        const t3 = await send(pid, tc.id, 'Now add a kanban');
+        await waitIdle(tc.id);
+        rec = await trpc('chats.get', { projectId: pid, chatId: tc.id });
+        const row = t3.chunks.find((x) => x.type === 'data-tools-changed');
+        const first = String(offered[2] || '');
+        ok(
+            'tools: a changed definition starts a fresh session (no resume)',
+            opened.length === 3 && !opened[2].resume && !!opened[2].sessionId,
+            JSON.stringify({ n: opened.length, resume: opened[2]?.resume })
+        );
+        ok(
+            'tools: one row naming the added and changed tools',
+            t3.chunks.filter((x) => x.type === 'data-tools-changed').length === 1 &&
+                row?.data.added.join() === 'where_used' &&
+                row?.data.changed.join() === 'create_page',
+            JSON.stringify(row)
+        );
+        ok(
+            'tools: the first prompt carries the conversation, then the note, then the message',
+            first.includes('<previous_conversation>') &&
+                first.indexOf('User: Build the cases page') < first.indexOf('Answer from the first session.') &&
+                first.includes('User: And the title') &&
+                first.indexOf('added where_used') > first.indexOf('</previous_conversation>') &&
+                first.endsWith('Now add a kanban'),
+            first.slice(0, 600)
+        );
+        ok(
+            'tools: the chat keeps its history and records the new session and fingerprint',
+            rec.messages.length === 6 &&
+                rec.sdkSessionId === '2b2b2b2b-0000-4000-8000-000000000002' &&
+                rec.sdkTools?.hash !== undefined &&
+                rec.messages[5].parts.some((p: any) => p.type === 'data-tools-changed'),
+            JSON.stringify({ n: rec.messages.length, s: rec.sdkSessionId })
+        );
+        // The next turn with the same definitions resumes the new session: no second restart.
+        claude.closeSession(tc.id);
+        use('tools_s2');
+        const t4 = await send(pid, tc.id, 'Thanks');
+        await waitIdle(tc.id);
+        ok(
+            'tools: after the restart, the same tools resume the new session',
+            opened.length === 4 &&
+                opened[3].resume === '2b2b2b2b-0000-4000-8000-000000000002' &&
+                !t4.chunks.some((x) => x.type === 'data-tools-changed') &&
+                JSON.stringify(offered[3]) === JSON.stringify('Thanks'),
+            JSON.stringify({ resume: opened[3]?.resume, offered: offered[3] })
+        );
+        claude.closeSession(tc.id);
+        claude.setRunner(null);
+        srv.ctx.mcp.listing = realListing;
+        srv.ctx.mcp.definitions = realDefs;
+        delete core.profileFor;
+    }
 
     // result_error: success subtype with is_error and a 401.
     use('result_error');

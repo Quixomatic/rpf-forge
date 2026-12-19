@@ -291,6 +291,25 @@ export class McpManager {
     }
 
     /**
+     * The MCP tools exactly as the server lists them (name, description, input schema), for the Claude path's tool
+     * fingerprint (claude/tool-fingerprint.ts): Claude Code starts its own child from the same command, so it lists the
+     * same definitions.
+     * @param projectId the project
+     * @returns null when the MCP server can't start
+     */
+    async listing(projectId: string): Promise<{ name: string; description?: string; inputSchema?: unknown }[] | null> {
+        try {
+            return (await this.entry(projectId)).defs.map((d) => ({
+                name: d.name,
+                description: d.description,
+                inputSchema: d.inputSchema,
+            }));
+        } catch {
+            return null;
+        }
+    }
+
+    /**
      * The rpf tools as Forge classifies them, for the Claude subscription path (Claude Code runs its own `rpf mcp`
      * child; this list comes from Forge's, which is the same CLI entry and so lists the same tools): each tool's
      * effect class and whether it takes the `workspace` argument Forge pins.

@@ -19,6 +19,8 @@ import {
     type QuerySession,
 } from './query-runner.ts';
 import type { UsageLimit } from './usage.ts';
+import type { ToolFingerprint } from './tool-fingerprint.ts';
+import type { ToolsChangedData } from '#src/shared/tools-changed.ts';
 
 /**
  * The Claude provider (design §10a), as the reference app structures its Claude driver:
@@ -87,6 +89,16 @@ export interface ChatSession {
      * to another connection reopens the session with that connection's environment.
      */
     connectionId?: string;
+    /**
+     * The fingerprint of the MCP tool definitions the session was given (claude/tool-fingerprint.ts): an open session
+     * whose tools differ from the current ones is closed and the turn plans its session again.
+     */
+    tools?: ToolFingerprint;
+    /**
+     * A fresh session replacing one whose tools changed: the first prompt carries the conversation and the note, and
+     * the turn shows the row. Cleared once that prompt is offered.
+     */
+    restart?: ToolsChangedData;
     /** The last result's `total_cost_usd`: the SDK reports it cumulative for the session (turn cost = the difference). */
     costTotal?: number;
     /** The session's Claude sub-agents (claude/turn.ts NativeRegistry): its gate and hooks outlive a turn. */

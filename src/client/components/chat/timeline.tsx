@@ -1,6 +1,13 @@
 import * as React from 'react';
 import type { UIMessage } from 'ai';
-import { ArrowRightIcon, ChevronDownIcon, ChevronRightIcon, Minimize2Icon, RotateCcwIcon } from 'lucide-react';
+import {
+    ArrowRightIcon,
+    ChevronDownIcon,
+    ChevronRightIcon,
+    Minimize2Icon,
+    RefreshCwIcon,
+    RotateCcwIcon,
+} from 'lucide-react';
 import { ActivityShimmerOverlay } from '#src/client/components/ui/activity';
 import { cn, clock, duration } from '@/lib/utils';
 import { useParams } from '@tanstack/react-router';
@@ -33,6 +40,7 @@ import { PlanRevisedRow, ProposedPlanCard } from './plan-card';
 import { MessageAttachments, messageAttachments } from './message-attachments';
 import { SubagentResultsRow, SubagentRows, isSubagentPart } from './subagents';
 import { splitSteers } from '#src/shared/steers';
+import { TOOLS_CHANGED_PART, toolsChangedLabel, type ToolsChangedData } from '#src/shared/tools-changed';
 import { parseBuildMessage } from '@quixomatic/rpf-core/build-message.ts';
 
 /**
@@ -57,7 +65,9 @@ export type Block =
     | { kind: 'tool'; key: string; part: ToolPart }
     | { kind: 'group'; key: string; parts: ToolPart[] }
     /** Consecutive sub-agent launches: one lifecycle row, or the reference app's V2SubagentGroup. */
-    | { kind: 'subagents'; key: string; parts: ToolPart[] };
+    | { kind: 'subagents'; key: string; parts: ToolPart[] }
+    /** The Claude session restarted at this turn because the agent's tools changed (shared/tools-changed.ts). */
+    | { kind: 'restart'; key: string; data: ToolsChangedData };
 
 /**
  * Turns an assistant message's parts into blocks: text, reasoning, tool rows, and groups of consecutive reads.
@@ -101,6 +111,9 @@ export function blocks(m: ForgeMessage, streaming: boolean): Block[] {
             if (!p.text.trim()) return;
             flush();
             out.push({ kind: 'reasoning', key: `r${i}`, text: p.text, live: streaming && p.state === 'streaming' });
+        } else if (p.type === TOOLS_CHANGED_PART && p.data) {
+            flush();
+            out.push({ kind: 'restart', key: `s${i}`, data: p.data as ToolsChangedData });
         }
     });
     flush();
@@ -349,6 +362,8 @@ function AssistantMessage({
                 return <ToolGroup key={b.key} parts={b.parts} at={at} />;
             case 'subagents':
                 return <SubagentRows key={b.key} parts={b.parts} />;
+            case 'restart':
+                return <ToolsChangedRow key={b.key} data={b.data} />;
         }
     };
 
@@ -462,6 +477,49 @@ export function fmtTokens(n: number): string {
           : n >= 1000
             ? `${(n / 1000).toFixed(1)}k`
             : String(n);
+}
+
+/**
+ * The small row a turn shows when Forge restarted its Claude session because the agent's tools changed: one line,
+ * and the tool names behind a toggle (on hover the names show as the row's title too).
+ * @param data what changed
+ */
+function ToolsChangedRow({ data }: { data: ToolsChangedData }) {
+    const [open, setOpen] = React.useState(false);
+    const groups = (
+        [
+            ['Added', data.added],
+            ['Changed', data.changed],
+            ['Removed', data.removed],
+        ] as const
+    ).filter(([, names]) => names.length);
+    const title = groups.map(([label, names]) => `${label}: ${names.join(', ')}`).join('\n');
+    return (
+        <div className="px-1 pb-2" data-tools-changed>
+            <div className="flex items-center gap-1.5 text-xs text-muted-foreground" title={title || undefined}>
+                <RefreshCwIcon aria-hidden className="size-3 shrink-0" />
+                <span className="min-w-0">{toolsChangedLabel(data)}</span>
+                {groups.length > 0 && (
+                    <button
+                        onClick={() => setOpen(!open)}
+                        aria-expanded={open}
+                        className="shrink-0 underline-offset-4 hover:text-foreground hover:underline"
+                    >
+                        {open ? 'Hide tools' : 'Show tools'}
+                    </button>
+                )}
+            </div>
+            {open && (
+                <div className="mt-1 ml-4.5 space-y-0.5 text-xs text-muted-foreground">
+                    {groups.map(([label, names]) => (
+                        <div key={label}>
+                            <span className="text-foreground/80">{label}:</span> {names.join(', ')}
+                        </div>
+                    ))}
+                </div>
+            )}
+        </div>
+    );
 }
 
 /** "$0.06", "$0.003", "<$0.001" for costs. */

@@ -4,7 +4,7 @@
 
 /** The block shapes the rule looks at (a subset of the timeline's blocks). */
 export type FoldBlock =
-    | { kind: 'text' | 'reasoning' }
+    | { kind: 'text' | 'reasoning' | 'restart' }
     | { kind: 'tool'; part: { type: string; state?: string; output?: any } }
     | { kind: 'group' | 'subagents'; parts: { type: string; state?: string; output?: any }[] };
 
@@ -39,6 +39,7 @@ export function foldPlan(list: FoldBlock[], o: { streaming: boolean; finished: b
     list.forEach((b, i) => {
         if (i === lastText) return;
         if (b.kind === 'tool' && name(b.part) === 'ask') return; // answered questions stay in view
+        if (b.kind === 'restart') return; // a session restart (tools changed) stays in view
         if (i > lastText && b.kind === 'tool' && failed(b.part)) return; // trailing failures stay in view
         if (i > lastText && b.kind === 'group' && b.parts.some(failed)) return;
         hidden.add(i);

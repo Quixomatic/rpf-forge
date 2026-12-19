@@ -188,6 +188,11 @@ def result(n=1, cost=0.0123, **kw):
 
 EXIT = {'type': 'runtime_exit', 'status': 'success'}
 
+
+def with_session(frames, sid):
+    """The frames with another session id (scenarios that stand for a second Claude session)."""
+    return json.loads(json.dumps(frames).replace(SID, sid))
+
 # A 1x1 PNG, for tool results that carry an image.
 PNG_1PX = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=='
 
@@ -806,6 +811,31 @@ SCENARIOS = {
         ),
         EXIT,
     ],
+    # The tool-change restart (claude/tool-fingerprint.ts): two sessions with their own ids; any prompt ('*').
+    'tools_s1': with_session(
+        [
+            start('tools_s1', ['*']),
+            out('query.open', OPEN),
+            prompt(1, '*'),
+            init(),
+            *text_message('msg_t1', 'Answer from the first session.'),
+            result(1, cost=0.01),
+            EXIT,
+        ],
+        '1a1a1a1a-0000-4000-8000-000000000001',
+    ),
+    'tools_s2': with_session(
+        [
+            start('tools_s2', ['*']),
+            out('query.open', OPEN),
+            prompt(1, '*'),
+            init(),
+            *text_message('msg_t2', 'Answer from the restarted session.'),
+            result(1, cost=0.01),
+            EXIT,
+        ],
+        '2b2b2b2b-0000-4000-8000-000000000002',
+    ),
     # A result that fails although its subtype is success (an expired sign-in).
     'result_error': [
         start('result_error', ['Say hello']),

@@ -279,8 +279,10 @@ export function readTranscript(file: string): TranscriptFrame[] {
 /**
  * True when every key of `want` matches `got` (deeply; arrays by position and length). `{ "$includes": [...] }`
  * matches an array that contains each listed value (for lists whose rest depends on the run, like disallowedTools).
+ * The string `"*"` matches any value that is present (a prompt whose text a test checks on its own).
  */
 export function subsetMatches(want: unknown, got: unknown): boolean {
+    if (want === '*') return got !== undefined;
     if (want === null || typeof want !== 'object') return want === got;
     if (!Array.isArray(want) && Array.isArray((want as any).$includes))
         return Array.isArray(got) && (want as any).$includes.every((w: unknown) => got.includes(w));

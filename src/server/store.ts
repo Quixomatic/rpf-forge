@@ -4,6 +4,7 @@ import { randomUUID } from 'node:crypto';
 import type { UIMessage } from 'ai';
 import type { ModelSelection } from './settings.ts';
 import { projectDir, projectId, projectsRoot, readJson, writeJson } from './paths.ts';
+import type { ToolFingerprint } from './claude/tool-fingerprint.ts';
 
 /**
  * Projects and chats on disk (design §4), all under the rpf home. Nothing here writes into a project folder.
@@ -200,6 +201,11 @@ export interface ChatRecord {
      * session restores that total, so the next turn's cost is the difference from this (claude/usage.ts turnCost).
      */
     sdkCostTotal?: number;
+    /**
+     * Claude subscription: the fingerprint of the MCP tool definitions the chat's Claude session was given. A turn
+     * whose current definitions differ starts a fresh session instead of resuming (claude/tool-fingerprint.ts).
+     */
+    sdkTools?: ToolFingerprint;
     /** Compactions, oldest first (the model sees the latest summary and the messages after its `upTo`). */
     compactions?: Compaction[];
     /** BYOK runs: cleared outputs and loaded tools (absent = none). */

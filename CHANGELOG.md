@@ -20,6 +20,11 @@ every release round gives all of them the same version.
   image files it reads) are saved and shown on their rows, up to 8 per row, as in API-key chats.
 - rpf's MCP server reaches Claude Code over stdin when its version allows (`mcpServersDelivery`), so its environment
   is no longer on Claude Code's command line; an older Claude Code keeps the command line.
+- **A Claude chat whose rpf tools changed starts a fresh session.** Claude Code keeps the tool definitions a session
+  loaded, so after an rpf update a resumed chat still read the old ones (new options looked missing). Forge now
+  records which tool definitions each Claude session was given; when they differ at the next message, it starts a new
+  session that carries the conversation over and tells the agent which tools changed, with one row in the chat
+  ("Tools changed since this chat started: session restarted"). Unchanged tools keep resuming as before.
 
 ## 1.0.15 (2026-12-15)
 

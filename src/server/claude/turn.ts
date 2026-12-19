@@ -38,12 +38,14 @@ import type { SubagentStatus } from '#src/server/store.ts';
 import { PLAN_CAPTURED, checkPlanText, notePlanWrite, saveCapturedPlan } from '#src/server/plans.ts';
 import { problemsText } from '@quixomatic/rpf-core/plans.ts';
 import { BROWSER_START_MS } from '#src/server/agent/browser.ts';
-import { LOCAL_CREATE_TOOLS, recordCreated, rpfEnv, saveBlob } from '#src/server/agent/mcp.ts';
+import { LOCAL_CREATE_TOOLS, classifyMcpTool, recordCreated, rpfEnv, saveBlob } from '#src/server/agent/mcp.ts';
 import { compileEffort } from './model-catalog.ts';
 import { LiveSave, stampStarted } from './live-save.ts';
 import { expandSkillsForClaude, listSkills } from '#src/server/skills.ts';
 import type { ChatSession } from './provider.ts';
 import { STEER_PART, type SteerData } from '#src/shared/steers.ts';
+import { TOOLS_CHANGED_PART } from '#src/shared/tools-changed.ts';
+import { conversationHandoff, planSession, toolFingerprint, toolsChangedNote } from './tool-fingerprint.ts';
 import { behindWarning } from '#src/server/sync.ts';
 import {
     addTokens,
@@ -289,6 +291,21 @@ export function withoutImagePlaceholders(text: string): string {
 }
 
 /**
+ * A prompt with a line before its text (after any images, which have to come first).
+ * @param prompt the shaped prompt: text, or content blocks and text
+ * @param note the line ('' for none)
+ * @returns the prompt
+ */
+export function withNote<T>(prompt: T, note: string): T {
+    if (!note) return prompt;
+    if (typeof prompt === 'string') return `${note}\n\n${prompt}` as T;
+    if (!Array.isArray(prompt)) return prompt;
+    const at = prompt.findIndex((p) => typeof p === 'string');
+    if (at < 0) return [...prompt, note] as T;
+    return [...prompt.slice(0, at), note, ...prompt.slice(at)] as T;
+}
+
+/**
  * The tool output Forge's rows read, from a tool_result.
  * @param name Forge's tool name
  * @param input the (Forge-shaped) input
@@ -432,10 +449,28 @@ export function runClaudeTurn(
         // change reopens the session, resuming the same conversation (the reference app restores the mode from plan
         // the same way, before the next turn).
         const safetyKey = `${safety.remoteWrites ? 1 : 0}${safety.browserWrites ? 1 : 0}${planMode ? 'p' : 'b'}`;
+        // The rpf tool definitions the session gets, fingerprinted (tool-fingerprint.ts): the listing is Forge's
+        // cached one, so this costs nothing per turn. null: unknown (the server didn't answer), never a restart.
+        // Tools never offered are left out; tools Safety hides are in (a Safety change reopens and resumes).
+        const hasMcp = !!(ctx.core.profileFor ? ctx.core.profileFor(project.path) : '') || !!process.env.RP_INSTANCE;
+        const listed = hasMcp ? await withTimeout(ctx.mcp.listing(project.id), BROWSER_START_MS + 20_000, null) : [];
+        const toolsNow = listed
+            ? toolFingerprint(
+                  [
+                      {
+                          server: RPF_SERVER,
+                          tools: listed.filter((t) => classifyMcpTool(t.name, true) !== 'never'),
+                      },
+                  ],
+                  ctx.core.version
+              )
+            : null;
         const open = provider.sessions.get(chat.id);
         // A session runs with one connection's environment: another connection (even one sharing the config folder)
-        // reopens it, resuming the same conversation.
-        if (open && open.safetyKey === safetyKey && open.connectionId === conn.id) return open;
+        // reopens it, resuming the same conversation. An open session whose tools changed closes, and the plan below
+        // restarts it.
+        const sameTools = !toolsNow || !open?.tools || open.tools.hash === toolsNow.hash;
+        if (open && open.safetyKey === safetyKey && open.connectionId === conn.id && sameTools) return open;
         if (open) provider.closeSession(chat.id);
         // rpf's tools as Forge classifies them (the same CLI entry Claude Code starts below lists the same tools).
         // Forge's own child waits for the agent browser, so the browser's launch counts toward its time.
@@ -455,7 +490,20 @@ export function runClaudeTurn(
             .filter((d) => d.effect === 'never' || (d.effect === 'remote-write' && !safety.remoteWrites))
             .map((d) => `mcp__${RPF_SERVER}__${d.name}`);
         const browser = await withTimeout(launching, BROWSER_START_MS + 5_000, '');
-        const resume = (chat as any).sdkSessionId as string | undefined;
+        // Resume, or start over when the saved session was given other tool definitions than the current ones: a
+        // resumed session keeps the definitions it loaded, so only a fresh one sees the change. The fresh session's
+        // first prompt carries the conversation (cs.restart, at the offer below).
+        const plan = planSession({ resume: (chat as any).sdkSessionId, stored: chat.sdkTools, now: toolsNow });
+        const resume = plan.kind === 'resume' ? ((chat as any).sdkSessionId as string) : undefined;
+        // A chat from before the fingerprint existed: its session's tools are taken to be the current ones.
+        if (plan.kind === 'resume' && plan.record && toolsNow) {
+            chat.sdkTools = toolsNow;
+            const c = ctx.store.chat(project.id, chat.id);
+            if (c) {
+                c.sdkTools = toolsNow;
+                ctx.store.saveChat(project.id, c);
+            }
+        }
         // The session (new or resumed) lives in this connection's config folder; run.ts refused a turn whose chat
         // resumes from another folder, so recording the key here also covers chats saved before the key existed.
         chat.sdkContinuationKey = provider.continuationKey(conn);
@@ -468,6 +516,9 @@ export function runClaudeTurn(
             turn: null,
             safetyKey,
             connectionId: conn.id,
+            // A new session's fingerprint reaches the chat with its session id (the stream's first frame).
+            tools: toolsNow ?? chat.sdkTools,
+            ...(plan.kind === 'restart' ? { restart: plan.changed } : {}),
             // A resumed session restores Claude's running cost total, so turn costs count from the chat's last total.
             costTotal: resume ? ctx.store.chat(project.id, chat.id)?.sdkCostTotal : undefined,
         };
@@ -1101,7 +1152,18 @@ export function runClaudeTurn(
                 messageId: assistantId,
                 messageMetadata: { model: selection, createdAt: startedAt, runner: 'claude' },
             });
-            cs.session.offer(shapePrompt(last), { uuid: randomUUID() });
+            // A session restarted for changed tools: the row in the chat, then the conversation so far and one line
+            // naming the change, before the user's message (only in this first prompt; the session keeps it).
+            const restart = cs.restart;
+            cs.restart = undefined;
+            let lead = '';
+            if (restart) {
+                writer.write({ type: TOOLS_CHANGED_PART, id: randomUUID(), data: restart } as any);
+                lead = [conversationHandoff(chat.messages.slice(0, -1), chat.compactions), toolsChangedNote(restart)]
+                    .filter(Boolean)
+                    .join('\n\n');
+            }
+            cs.session.offer(withNote(shapePrompt(last), lead), { uuid: randomUUID() });
 
             /**
              * Marks a steer delivered or dropped (once; a later update of the same part replaces its data).
@@ -1207,6 +1269,9 @@ export function runClaudeTurn(
                         (chat as any).sdkSessionId = m.session_id;
                         chat.sdkContinuationKey = provider.continuationKey(conn);
                         cs.sessionId = m.session_id;
+                        // The new session's tools, recorded only once it exists: a restart that fails before this
+                        // keeps the old id and fingerprint, so the next turn restarts again instead of resuming.
+                        chat.sdkTools = cs.tools;
                     }
                     // A sub-agent's frames (§8.2): routed by parent_tool_use_id into its own chat.
                     if ((m.type === 'assistant' || m.type === 'user') && m.parent_tool_use_id) {
@@ -1552,6 +1617,7 @@ export function runClaudeTurn(
             persist(msgs, (c) => {
                 (c as any).sdkSessionId = (chat as any).sdkSessionId;
                 c.sdkContinuationKey = chat.sdkContinuationKey;
+                c.sdkTools = chat.sdkTools;
                 if (chat.compactions) c.compactions = chat.compactions;
                 if (costAfter !== undefined) c.sdkCostTotal = costAfter;
             });
