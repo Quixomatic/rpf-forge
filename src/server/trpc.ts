@@ -53,6 +53,7 @@ import {
     voiceCall,
 } from './speech/index.ts';
 import { VoiceSettingsPatch } from './speech/settings.ts';
+import { removeGrant } from '#src/server/agent/grants.ts';
 
 /** A Claude turn's approval or question whose waiting turn is gone (it ended, or Forge restarted). */
 export const SDK_ANSWER_EXPIRED =
@@ -575,6 +576,27 @@ export const router = t.router({
                 return c.safety;
             }),
         /**
+         * The chat's approval mode (shared/approval-modes.ts): Ask, Workspace (the default) or Full access. The gates
+         * read it on every call, so it applies to the next call, even mid-turn.
+         */
+        setApprovalMode: proc
+            .input(z.object({ projectId: z.string(), chatId: z.string(), mode: z.enum(['ask', 'workspace', 'full']) }))
+            .mutation(({ ctx, input }) => {
+                const c = ctx.store.chat(input.projectId, input.chatId);
+                if (!c) throw new TRPCError({ code: 'NOT_FOUND' });
+                c.approvalMode = input.mode;
+                ctx.store.saveChat(input.projectId, c);
+                ctx.bus.emit({ type: 'chats', projectId: input.projectId });
+                return { mode: c.approvalMode };
+            }),
+        /** Removes one "Allow for this chat" grant (`key`), or all of them (no key). */
+        revokeGrant: proc
+            .input(z.object({ projectId: z.string(), chatId: z.string(), key: z.string().max(400).optional() }))
+            .mutation(({ ctx, input }) => {
+                if (!ctx.store.chat(input.projectId, input.chatId)) throw new TRPCError({ code: 'NOT_FOUND' });
+                return { grants: removeGrant(ctx, input.projectId, input.chatId, input.key) };
+            }),
+        /**
          * Rewind to before a user message: undo the edits of that turn and every later one (newest first), and fork the
          * chat there. The original keeps all its turns, marked as rewound; the fork continues from the earlier point.
          */
@@ -608,7 +630,9 @@ export const router = t.router({
                 fork.title = c.title;
                 fork.messages = c.messages.slice(0, at);
                 fork.safety = c.safety;
-                fork.allowPrefixes = c.allowPrefixes;
+                // A fork keeps the chat's mode and grants (they are the user's choices for this conversation).
+                fork.approvalMode = c.approvalMode;
+                fork.grants = c.grants;
                 ctx.store.saveChat(p.id, fork);
                 (c as any).rewoundAt = input.messageId;
                 (c as any).rewoundTo = fork.id;
@@ -656,7 +680,7 @@ export const router = t.router({
             }),
         /**
          * Answers a parked call of a running Claude subscription turn: an approval (`sdk:<id>`, with "always" for a
-         * command prefix) or the agent's question (`toolCallId` + `answer`). The turn continues in its open stream.
+         * rule the card offered) or the agent's question (`toolCallId` + `answer`). The turn continues in its open stream.
          */
         answerSdk: proc
             .input(

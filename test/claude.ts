@@ -258,35 +258,45 @@ try {
             } as any)) === 'argv'
         );
     }
-    // "Always allow" applies to the very next call of the same session (the gate reads the chat's grants per call),
-    // and never covers a chained line.
+    // "Allow for this chat" grants a rule, read on every call: it applies to the next call of the same session at
+    // once. A never-automatic command (an install, a write outside the project) asks every time and offers no grant,
+    // whatever else is granted or whichever mode the chat is in; the mode itself is also read per call.
     {
         const grants: string[] = [];
-        let asks = 0;
+        let mode: 'ask' | 'workspace' | 'full' = 'ask';
+        const reasons: string[] = [];
         const g = makeGate({
             root: PROJ,
             hosts: [],
             safety: { remoteWrites: false, browserWrites: false },
-            allowPrefixes: () => grants,
+            mode: () => mode,
+            grants: () => grants,
+            grant: (k) => grants.push(k),
             mcpReadOnly: () => true,
             mcpPinned: () => false,
-            ask: async () => {
-                asks++;
+            ask: async (r) => {
+                reasons.push(r.reason);
                 return { approved: true, always: true };
             },
-            remember: (p) => grants.push(p),
         });
-        await g('PowerShell', { command: 'npm install left-pad' });
-        const second = await g('PowerShell', { command: 'npm install other' });
-        const chained = await g('PowerShell', { command: 'npm install x; Remove-Item -Recurse C:/tmp/x' });
-        await g('PowerShell', { command: 'Remove-Item -Recurse build' });
+        const sh = process.platform === 'win32' ? 'PowerShell' : 'Bash';
+        await g(sh, { command: 'git commit -m one' });
+        const second = await g(sh, { command: 'git add README.md' });
+        const chained = await g(sh, { command: 'git add README.md; Remove-Item -Recurse C:/tmp/x' });
+        await g(sh, { command: 'npm install left-pad' });
+        const asksBefore = reasons.length;
+        mode = 'workspace';
+        const edit = await g(sh, { command: 'git stash' });
         ok(
-            'gate: Always allow applies to the next call at once, chained lines still ask, deletes are never remembered',
+            'gate: Allow for this chat grants a rule that applies at once; never-automatic lines ask with no grant',
             second.behavior === 'allow' &&
                 chained.behavior === 'allow' &&
-                asks === 3 &&
-                [...new Set(grants)].join() === 'npm install',
-            JSON.stringify({ asks, grants })
+                reasons.length === asksBefore &&
+                grants.join() === 'shell:edit' &&
+                /^\[grant=shell:edit\] command: /.test(reasons[0]!) &&
+                reasons.slice(1).every((r) => !r.startsWith('[grant=')) &&
+                edit.behavior === 'allow',
+            JSON.stringify({ reasons, grants })
         );
     }
     // Pure parts first: the gate, usage, limits, effort, the replay matcher.
@@ -297,7 +307,8 @@ try {
             root: PROJ,
             hosts: ['acme.service-now.com'],
             safety: { remoteWrites: false, browserWrites: false },
-            allowPrefixes: ['npm test'],
+            mode: () => 'ask',
+            grants: () => ['shell:build'],
             mcpReadOnly: (n) => (n === 'create_component' || n === 'workspace_rename' ? false : true),
             mcpPinned: (n) => n.startsWith('workspace_'),
             ask: async (r) => {
@@ -305,7 +316,6 @@ try {
                 reasons.push(r.reason);
                 return { approved: true };
             },
-            remember: () => {},
         });
         ok(
             'gate: read inside the project',
@@ -330,7 +340,7 @@ try {
             (await gate('Bash', { command: 'git status' })).behavior === 'allow' && !asked.length
         );
         ok(
-            'gate: allowed prefix runs',
+            'gate: a granted rule runs (the project’s build tools)',
             (await gate('Bash', { command: 'npm test -- --watch=false' })).behavior === 'allow' && !asked.length
         );
         await gate('Bash', { command: 'npm install x' });
@@ -341,7 +351,9 @@ try {
         ok(
             'gate: a workspace write asks as a local workspace change, not an instance one',
             asked[asked.length - 1] === 'workspace' &&
-                /^workspace: .*instance is untouched/.test(reasons[reasons.length - 1]!),
+                /^\[grant=tool:workspace_rename\] workspace: .*instance is untouched/.test(
+                    reasons[reasons.length - 1]!
+                ),
             reasons.join(' | ')
         );
         const pinned: any = await gate('mcp__rpf__workspace_status', { workspace: '/elsewhere' });
@@ -382,14 +394,12 @@ try {
                 const g = makeGate({
                     root: PROJ,
                     hosts: [],
-                    allowPrefixes: [],
                     mcpReadOnly: (n) => n !== 'workspace_check',
                     mcpPinned: (n) => n.startsWith('workspace_'),
                     ask: async (r) => {
                         asked.push(r.kind);
                         return { approved: true };
                     },
-                    remember: () => {},
                     ...m,
                 });
                 answers.push(await g('mcp__rpf__workspace_check', { tsc: true }));
@@ -404,11 +414,9 @@ try {
                 root: PROJ,
                 hosts: [],
                 safety: { remoteWrites: false, browserWrites: false },
-                allowPrefixes: [],
                 mcpReadOnly: () => true,
                 mcpPinned: () => true,
                 ask: async () => ({ approved: true }),
-                remember: () => {},
                 child: () => ({ role: 'build', owns: ['components/@x/card/**'], pageKey: 'agent:k' }),
             });
             ok(

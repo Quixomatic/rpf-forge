@@ -5,10 +5,25 @@ every release round gives all of them the same version.
 
 ## 1.0.16 (unreleased)
 
-- **Security: "Always allow this session" on a command is narrower and applies at once.** A remembered command now
-  covers only that one plain command, never a line that chains, pipes or redirects, and commands that start with a
-  variable, a script keyword or a delete are never remembered. In Claude subscription chats the choice now applies to
-  the next command right away, not only after the chat reopened.
+- **Security: approvals no longer remember command prefixes.** "Always allow this session" used to remember the start
+  of a command line, which could cover more than the command that was approved, and in Claude subscription chats it
+  only took effect when the chat reopened. Both are fixed: an approval now grants a rule, and it applies to the next
+  call at once.
+- **Approval modes per chat: Ask, Workspace (the default) and Full access**, in a chip next to Build / Plan and
+  Safety. Workspace runs work inside the project without asking (reads, file changes, local git, workspace changes,
+  deleting a file Undo can restore); the project's scripts and build tools, folder deletes, reading outside the
+  project, other programs, requests to this machine and dev-instance writes ask once per chat. Full access runs those
+  too; looking at other programs on this machine still asks once per chat. The chip lists what is "Allowed in this
+  chat", each with a remove button and Clear all. Forks keep the mode and grants; sub-agents follow their parent.
+- **"Allow for this chat" grants a rule, not text**: file changes inside this project, the project's build tools, one
+  named program on project files, a given rpf tool on the dev instance. Commands are read with PowerShell's own
+  parser on Windows (a POSIX reader elsewhere) and judged command by command, so a line runs without asking only when
+  every command in it may, and the card says which command needs the answer.
+- **Always a card, in every mode** (Approve and Decline only): instance writes on a production instance (by the
+  instance's own verdict; unknown counts as production), the instance and credentials through the shell, requests
+  beyond the instance and this machine, installs, writes or deletes outside the project, stopping programs, captures
+  of other sites, and anything the gate can't read. `rpf push` stays with the push dialog, and a browser's debugging
+  port is refused (use the dev_* tools). rpf tools' reads and dry runs run.
 - **Decline with your words.** A message sent while a Claude approval waits declines it and goes to Claude as the
   decline's feedback ("The user declined this tool call and said: …"), so Claude reads a redirect instead of a bare
   no; the declined row keeps the words. The composer says "Send feedback to decline this request". An approval that

@@ -173,11 +173,9 @@ try {
             root: PROJ,
             hosts: [],
             safety: { remoteWrites: false, browserWrites: false },
-            allowPrefixes: [],
             mcpReadOnly: (n) => (n === 'create_component' ? false : n === 'workspace_pull' ? false : true),
             mcpPinned: (n) => n.startsWith('workspace_') || n === 'scaffold_component' || n.startsWith('dev_'),
             ask: async () => ({ approved: true }),
-            remember: () => {},
             child: (agentID) => (agentID ? kids[agentID] || { role: 'research', pageKey: 'agent:unknown' } : null),
             launch: (input) => {
                 launches.push(String(input.subagent_type));
@@ -455,6 +453,8 @@ try {
 
         // Approval bubbling: a builder's delete waits; the parent row shows Approval; the parent answers; the wake.
         const c4 = await trpc('chats.create', { projectId: pid }, true);
+        // In Ask mode a file delete asks (Workspace mode runs it: Undo restores a file); the child follows its parent.
+        await trpc('chats.setApprovalMode', { projectId: pid, chatId: c4.id, mode: 'ask' }, true);
         await send(pid, c4.id, 'delegate deleter');
         await until(async () => (await trpc('chats.childApprovals', { projectId: pid, chatId: c4.id })).length > 0);
         const approvals = await trpc('chats.childApprovals', { projectId: pid, chatId: c4.id });

@@ -30,6 +30,7 @@ import { reapTree, snapshotTree, withDeadline } from './shutdown.ts';
 import { BROWSER_HOST, type ForgeHost } from './host.ts';
 import { closeSpeech, handleVoiceSocket } from './speech/index.ts';
 import { SPEECH_STREAM_PATH } from '#src/shared/speech.ts';
+import { stopPsParser } from './agent/ps-parser.ts';
 
 /**
  * The Forge server entry: `rpf forge` imports this file (assets/forge-app/server.mjs) and calls startForge.
@@ -244,6 +245,8 @@ export async function startForge(o: ForgeOptions): Promise<ForgeServer> {
             ctx.writes.closeAll();
             ctx.ptys.closeAll();
             ctx.watch.closeAll();
+            // The shell rules' PowerShell parser (agent/ps-parser.ts), if a command was ever judged.
+            stopPsParser();
             wss.close();
             // Each bounded: one stuck close would keep this process alive, and an update's helper waits for it to exit.
             if (!(await withDeadline(ctx.mcp.closeAll(true), CLOSE_STEP_MS)).done) ctx.mcp.killAll();

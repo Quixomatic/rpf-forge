@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 import { useTRPC } from '@/lib/trpc';
 import { useTypingGuard } from '@/lib/use-typing-guard';
+import { DEFAULT_APPROVAL_MODE, parseReason, type ApprovalMode, type ChatGrant } from '#src/shared/approval-modes';
 import { setUi, useUi } from '@/lib/ui-state';
 import { cn, csrfToken, isMac } from '@/lib/utils';
 import { isDesktop } from '@/lib/desktop';
@@ -26,7 +27,7 @@ import { Composer, type InteractionMode, type ModelChoice, type PendingApproval,
 import { Timeline, fmtTokens, fmtUsd, type ForgeMessage } from './timeline';
 import { BrowserWrites } from './browser-writes';
 import { ChildApprovals } from './subagents';
-import { ChatContext, describe, toolName, type ToolPart } from './work-rows';
+import { ChatContext, describe, type ToolPart } from './work-rows';
 import type { AttachmentFilePart } from '@/lib/attachments';
 import { approvalDetail } from '@/lib/approval-detail';
 import { useAgentOpens } from '@/lib/agent-opens';
@@ -144,6 +145,8 @@ export function ChatView({ projectId, chatId }: { projectId: string; chatId: str
             initial={chat.data!.messages as ForgeMessage[]}
             initialModel={chat.data!.model}
             initialSafety={chat.data!.safety}
+            initialApprovalMode={chat.data!.approvalMode || DEFAULT_APPROVAL_MODE}
+            grants={chat.data!.grants || []}
             initialMode={chat.data!.interactionMode || 'build'}
             serverRunning={chat.data!.running}
             onDone={() => {
@@ -162,6 +165,8 @@ function ChatInner({
     initial,
     initialModel,
     initialSafety,
+    initialApprovalMode,
+    grants,
     initialMode,
     serverRunning,
     onDone,
@@ -173,6 +178,10 @@ function ChatInner({
     initial: ForgeMessage[];
     initialModel: ModelChoice | null;
     initialSafety?: SafetyState;
+    /** The chat's approval mode (shared/approval-modes.ts). */
+    initialApprovalMode: ApprovalMode;
+    /** The chat's "Allow for this chat" grants (refetched with the chat, so grants given mid-turn show). */
+    grants: ChatGrant[];
     initialMode: InteractionMode;
     serverRunning: boolean;
     onDone: () => void;
@@ -194,6 +203,14 @@ function ChatInner({
     });
     const [safety, setSafety] = React.useState<SafetyState | undefined>(initialSafety);
     const safetyMut = useMutation(trpc.chats.setSafety.mutationOptions());
+    // The approval mode applies to the agent's next call (the gates read it per call), even mid-turn.
+    const [approvalMode, setApprovalMode] = React.useState<ApprovalMode>(initialApprovalMode);
+    const approvalMut = useMutation(trpc.chats.setApprovalMode.mutationOptions());
+    const revokeMut = useMutation(
+        trpc.chats.revokeGrant.mutationOptions({
+            onSuccess: () => qc.invalidateQueries({ queryKey: trpc.chats.get.queryKey({ projectId, chatId }) }),
+        })
+    );
     // Build / Plan (the reference app's interaction mode): saved on the chat before the next send.
     const [mode, setMode] = React.useState<InteractionMode>(initialMode);
     const modeMut = useMutation(trpc.chats.setInteractionMode.mutationOptions());
@@ -403,8 +420,8 @@ function ChatInner({
             ? {
                   id: pendingPart.approval.id,
                   summary: approvalSummary(pendingPart),
-                  always:
-                      toolName(pendingPart) === 'shell' && /^command:/.test(pendingPart.approval.requestReason || ''),
+                  // "Allow for this chat" when the gate offered a grant (the reason names it).
+                  always: parseReason(pendingPart.approval.requestReason).grant || undefined,
                   // Claude approvals take a sent message as the decline's feedback ("decline and redirect").
                   feedback: String(pendingPart.approval.id).startsWith('sdk:'),
               }
@@ -749,6 +766,12 @@ function ChatInner({
                     }}
                     initialText={prefill}
                     safety={safety}
+                    approval={{ mode: approvalMode, grants }}
+                    onApprovalMode={(m) => {
+                        setApprovalMode(m);
+                        approvalMut.mutate({ projectId, chatId, mode: m });
+                    }}
+                    onRevokeGrant={(key) => revokeMut.mutate({ projectId, chatId, ...(key ? { key } : {}) })}
                     onSafety={(s) => {
                         setSafety(s);
                         safetyMut.mutate({ projectId, chatId, safety: s });

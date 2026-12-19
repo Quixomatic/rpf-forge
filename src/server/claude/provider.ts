@@ -138,7 +138,7 @@ function signedIn(a: SDKControlInitializeResponse['account']): boolean {
 /** The UI's answer to a parked call. */
 export interface ParkedAnswer {
     approved: boolean;
-    /** "Always allow" for a command prefix. */
+    /** "Allow for this chat": the gate records the rule the card offered. */
     always?: boolean;
     /** The agent's question's answer (`ask:` ids). */
     answer?: string;

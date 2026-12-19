@@ -459,6 +459,9 @@ export async function approvePlan(
         target = ctx.store.createChat(project.id, chat.model);
         target.title = plan.title ? `Build: ${plan.title}`.slice(0, 60) : chat.title;
         if (chat.safety) target.safety = chat.safety;
+        // The build chat keeps the planning chat's approval mode and its "Allow for this chat" grants.
+        if (chat.approvalMode) target.approvalMode = chat.approvalMode;
+        if (chat.grants?.length) target.grants = [...chat.grants];
         target.plans = [
             {
                 ...rec,

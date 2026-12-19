@@ -33,6 +33,7 @@ import { AttachmentStrip } from './attachment-strip';
 import { useComposerAttachments, type AttachmentFilePart } from '@/lib/attachments';
 import { dispatchMode, modKey, type FollowUpBehavior } from '@/lib/follow-ups';
 import { MAX_INPUT_CHARS, foldsPaste, nextPastedTextName } from '#src/shared/attachments';
+import { APPROVAL_MODES, grantLabel, modeInfo, type ApprovalMode, type ChatGrant } from '#src/shared/approval-modes';
 import {
     ComposerMenu,
     optionId,
@@ -88,8 +89,8 @@ export interface ModelChoice {
 export interface PendingApproval {
     id: string;
     summary: string;
-    /** "Always allow this session" is available (an ordinary command, not an instance-reaching one). */
-    always?: boolean;
+    /** "Allow for this chat" is offered: the rule it grants (absent: Approve and Decline only). */
+    always?: string;
     /** A sent message declines with the message as feedback (Claude approvals), rather than declining plainly. */
     feedback?: boolean;
 }
@@ -319,8 +320,8 @@ function SafetyChip({ value, onChange }: { value?: SafetyState; onChange?: (s: S
             <MenuContent side="top" align="start" className="w-80">
                 <MenuLabel>Safety for this chat</MenuLabel>
                 <div className="px-2 pb-2 text-xs leading-normal text-muted-foreground">
-                    File edits in the project run and can be undone. Deletes, commands outside the read-only list and
-                    every instance change wait for your approval.
+                    Which tools the agent has. What runs without asking follows the approval mode next to this chip;
+                    production writes always wait for your approval.
                 </div>
                 <MenuSeparator />
                 <MenuItem
@@ -355,6 +356,92 @@ function SafetyChip({ value, onChange }: { value?: SafetyState; onChange?: (s: S
                     <div className="px-2 pt-1 pb-1.5 text-xs text-muted-foreground">
                         Send a first message to change these for the chat.
                     </div>
+                )}
+            </MenuContent>
+        </MenuRoot>
+    );
+}
+
+/** The chat's approval mode and grants, as the strip shows them. */
+export interface ApprovalState {
+    mode: ApprovalMode;
+    grants: ChatGrant[];
+}
+
+/**
+ * The approval chip: the chat's mode (Ask / Workspace / Full access; Full access in the warning color) and the
+ * "Allowed in this chat" list, each grant with a remove button and Clear all. Changes apply to the agent's next call.
+ * @param props.value the chat's mode and grants
+ * @param props.onMode switches the mode (absent: the chat doesn't exist yet)
+ * @param props.onRevoke removes one grant, or all (no key)
+ */
+function ApprovalChip({
+    value,
+    onMode,
+    onRevoke,
+}: {
+    value: ApprovalState;
+    onMode?: (m: ApprovalMode) => void;
+    onRevoke?: (key?: string) => void;
+}) {
+    const info = modeInfo(value.mode);
+    const full = info.id === 'full';
+    return (
+        <MenuRoot>
+            <MenuTrigger
+                className={cn(chip, 'shrink-0', full && '!text-warning-foreground')}
+                aria-label={`Approvals: ${info.label}`}
+                title={`Approvals: ${info.label}${value.grants.length ? ` · ${value.grants.length} allowed in this chat` : ''}`}
+            >
+                {full ? <ShieldAlertIcon className="!text-warning-foreground" /> : <ShieldIcon />}
+                <span className={stripLabel}>{info.label}</span>
+                {value.grants.length > 0 && <span className="tabular-nums opacity-70">+{value.grants.length}</span>}
+                <ChevronDownIcon className="!size-3 opacity-60 @max-[18rem]/strip:hidden" />
+            </MenuTrigger>
+            <MenuContent side="top" align="start" className="w-88">
+                <MenuLabel>Approvals for this chat</MenuLabel>
+                {APPROVAL_MODES.map((m) => (
+                    <MenuItem key={m.id} disabled={!onMode} onClick={() => onMode?.(m.id)}>
+                        {m.id === 'full' ? <ShieldAlertIcon className="!text-warning-foreground" /> : <ShieldIcon />}
+                        <span className="flex-1">
+                            <span className={cn(m.id === info.id && 'font-medium')}>
+                                {m.label}
+                                {m.id === info.id ? ' ✓' : ''}
+                            </span>
+                            <span className="block text-xs text-muted-foreground">{m.line}</span>
+                        </span>
+                    </MenuItem>
+                ))}
+                <div className="px-2 pt-1 pb-1.5 text-xs text-muted-foreground">
+                    Production writes, requests beyond the instance and this machine, installs and writes outside the
+                    project always ask.
+                </div>
+                <MenuSeparator />
+                <MenuLabel>Allowed in this chat</MenuLabel>
+                {value.grants.length === 0 ? (
+                    <div className="px-2 pb-1.5 text-xs text-muted-foreground">
+                        Nothing yet. “Allow for this chat” on an approval adds its rule here.
+                    </div>
+                ) : (
+                    <>
+                        {value.grants.map((g) => (
+                            <MenuItem
+                                key={g.key}
+                                disabled={!onRevoke}
+                                closeOnClick={false}
+                                onClick={() => onRevoke?.(g.key)}
+                                aria-label={`Remove: ${grantLabel(g.key)}`}
+                            >
+                                <span className="flex-1 truncate" title={g.key}>
+                                    {grantLabel(g.key)}
+                                </span>
+                                <XIcon className="opacity-60" />
+                            </MenuItem>
+                        ))}
+                        <MenuItem disabled={!onRevoke} onClick={() => onRevoke?.()}>
+                            <span className="flex-1 text-muted-foreground">Clear all</span>
+                        </MenuItem>
+                    </>
                 )}
             </MenuContent>
         </MenuRoot>
@@ -445,6 +532,9 @@ export function Composer({
     banner,
     safety,
     onSafety,
+    approval,
+    onApprovalMode,
+    onRevokeGrant,
     mode = 'build',
     onMode,
     followUp,
@@ -485,6 +575,10 @@ export function Composer({
     banner?: React.ReactNode;
     safety?: SafetyState;
     onSafety?: (s: SafetyState) => void;
+    /** The chat's approval mode and grants (the approval chip). */
+    approval?: ApprovalState;
+    onApprovalMode?: (m: ApprovalMode) => void;
+    onRevokeGrant?: (key?: string) => void;
     /** The chat's interaction mode (the Build / Plan chip and `/plan`). */
     mode?: InteractionMode;
     onMode?: (m: InteractionMode) => void;
@@ -927,7 +1021,7 @@ export function Composer({
                                     <MenuContent side="top" align="end">
                                         {pending.always && (
                                             <MenuItem onClick={() => onAnswer?.(true, true)}>
-                                                Always allow this session
+                                                Allow for this chat
                                             </MenuItem>
                                         )}
                                         <MenuItem onClick={() => onStop?.()}>Cancel (stop the turn)</MenuItem>
@@ -1045,6 +1139,9 @@ export function Composer({
                 onMode={onMode}
                 safety={safety}
                 onSafety={onSafety}
+                approval={approval}
+                onApprovalMode={onApprovalMode}
+                onRevokeGrant={onRevokeGrant}
                 context={context}
                 // An open approval belongs to the history: answer it before compacting.
                 onCompact={running || pending ? undefined : onCompact}
@@ -1066,6 +1163,9 @@ export function Composer({
  * @param props.onMode switches it (absent: the chat doesn't exist yet)
  * @param props.safety the chat's Safety switches
  * @param props.onSafety changes them (absent: the chat doesn't exist yet)
+ * @param props.approval the chat's approval mode and grants
+ * @param props.onApprovalMode switches the mode (absent: the chat doesn't exist yet)
+ * @param props.onRevokeGrant removes a grant, or all of them
  * @param props.context tokens of history the next run sends (no compact control without any)
  * @param props.onCompact compacts the history (absent: not now, a turn is running or waiting for an approval)
  * @param props.compacting a compaction is running
@@ -1077,6 +1177,9 @@ export function ComposerStrip({
     onMode,
     safety,
     onSafety,
+    approval,
+    onApprovalMode,
+    onRevokeGrant,
     context,
     onCompact,
     compacting,
@@ -1087,6 +1190,9 @@ export function ComposerStrip({
     onMode?: (m: InteractionMode) => void;
     safety?: SafetyState;
     onSafety?: (s: SafetyState) => void;
+    approval?: ApprovalState;
+    onApprovalMode?: (m: ApprovalMode) => void;
+    onRevokeGrant?: (key?: string) => void;
     context?: string;
     onCompact?: () => void;
     compacting?: boolean;
@@ -1105,6 +1211,11 @@ export function ComposerStrip({
         >
             <ModeChip value={mode} onChange={onMode} />
             <SafetyChip value={safety} onChange={onSafety} />
+            <ApprovalChip
+                value={approval || { mode: 'workspace', grants: [] }}
+                onMode={onApprovalMode}
+                onRevoke={onRevokeGrant}
+            />
             <span className="ml-auto" />
             {context && (
                 <Tip

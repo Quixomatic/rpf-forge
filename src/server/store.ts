@@ -5,6 +5,7 @@ import type { UIMessage } from 'ai';
 import type { ModelSelection } from './settings.ts';
 import { projectDir, projectId, projectsRoot, readJson, writeJson } from './paths.ts';
 import type { ToolFingerprint } from './claude/tool-fingerprint.ts';
+import type { ApprovalMode, ChatGrant } from '#src/shared/approval-modes.ts';
 
 /**
  * Projects and chats on disk (design §4), all under the rpf home. Nothing here writes into a project folder.
@@ -187,8 +188,10 @@ export interface ChatRecord {
     model: ModelSelection | null;
     /** The Safety chip's switches (absent = Safe: both off). */
     safety?: { remoteWrites: boolean; browserWrites: boolean };
-    /** Command prefixes the user chose "Always allow this session" for (never instance-reaching ones). */
-    allowPrefixes?: string[];
+    /** The approval mode (absent: the default, Workspace; shared/approval-modes.ts). */
+    approvalMode?: ApprovalMode;
+    /** "Allow for this chat" grants: rules, never command prefixes. */
+    grants?: ChatGrant[];
     /** Claude subscription: the Agent SDK's session id, so the next turn resumes the conversation. */
     sdkSessionId?: string;
     /**

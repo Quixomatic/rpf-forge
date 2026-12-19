@@ -343,14 +343,13 @@ try {
         root: PROJ,
         hosts: [],
         safety: { remoteWrites: false, browserWrites: false },
-        allowPrefixes: [],
         mcpReadOnly: (n) => !['ref_capture', 'ref_add'].includes(n),
         mcpPinned: () => true,
         ask: async (req) => {
             asks.push(req);
             return { approved: true, always: true };
         },
-        remember: () => asks.push('remembered'),
+        grant: () => asks.push('remembered'),
         readRoots: [attachmentsDir(HOME, pid)],
         planMode: true,
     });

@@ -119,6 +119,12 @@ export interface ForgeCore {
     };
     /** The rpf profile a workspace folder resolves to ('' when none). */
     profileFor?(dir: string): string;
+    /**
+     * Whether the workspace's instance is production, by the instance's own verdict (React Portal's `dev/status`).
+     * Resolves null when it can't say (no profile, an older React Portal, offline). The approval policy never lets a
+     * production write run without a card, and treats null as production.
+     */
+    instanceProduction?(dir: string): Promise<boolean | null>;
     /** Settings › Instances: rpf's profiles, credential store and sign-in (rpforge/src/commands/forge-profiles.ts). */
     profiles?: ProfilesApi;
     /** About and updates: rpf's update check and `rpf update` (forge-core/update, rpforge/src/commands/update.ts). */

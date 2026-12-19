@@ -11,8 +11,9 @@ import {
 } from '#src/server/store.ts';
 import { fileTools } from './file-tools.ts';
 import { askTool } from './ask.ts';
-import { shellApproval, shellTool } from './shell.ts';
-import { classifyCommand, prefixGrantable } from './commands.ts';
+import { shellTool } from './shell.ts';
+import { byokToolApproval, grantsFromAnswers, type ByokApprovalEnv } from './byok-approval.ts';
+import { addGrant, debugPorts } from './grants.ts';
 import { systemPrompt } from './prompt.ts';
 import { effectiveModel, languageModel, modelInfo, needsKey } from './providers.ts';
 import { existsSync, readFileSync } from 'node:fs';
@@ -306,16 +307,24 @@ export async function runChat(ctx: ForgeContext, body: ChatRequest): Promise<Res
         ctx.bus.emit({ type: 'chats', projectId: project.id });
         throw new RunError(409, 'approval_expired', APPROVAL_EXPIRED);
     }
-    // "Always allow this session" on a command approval: remember its prefix for this chat (never for commands that
-    // reach the instance; the rules decide that, not the browser).
-    for (const part of (chat.messages[chat.messages.length - 1]?.parts || []) as any[]) {
-        if (part.type !== 'tool-shell' || part.state !== 'approval-responded' || !part.approval?.approved) continue;
-        if (part.approval.reason !== 'always') continue;
-        const v = classifyCommand(String(part.input?.command || ''), project.path);
-        const cmd = String(part.input?.command || '');
-        if (v.kind === 'command' && prefixGrantable(cmd) && !(chat.allowPrefixes || []).includes(v.prefix))
-            chat.allowPrefixes = [...(chat.allowPrefixes || []), v.prefix];
-    }
+    // The approval policy (byok-approval.ts) for this run: the chat's mode and grants, the rpf tools' classes, the
+    // agent browser's debugging port.
+    // A sub-agent's chat follows its parent's mode and grants (as Claude sub-agents share the parent's gate).
+    const owner = (chat.lineage && ctx.store.chat(project.id, chat.lineage.parentChatId)) || chat;
+    const approvalEnv: ByokApprovalEnv = {
+        ctx,
+        project,
+        chat: owner,
+        hosts: instanceHosts(ctx.core.workspaceFacts(project.path)),
+        debugPorts: debugPorts(await ctx.browsers.endpoint(project.id).catch(() => '')),
+        mcpReadOnly: await mcpReadOnlyLookup(ctx, project.id),
+    };
+    // "Allow for this chat" on an approval: the grant is worked out again from the call (never taken from the browser).
+    for (const key of await grantsFromAnswers(approvalEnv, (chat.messages.at(-1)?.parts || []) as any[]))
+        if (owner === chat) {
+            if (!(chat.grants || []).some((g) => g.key === key))
+                chat.grants = [...(chat.grants || []), { key, at: new Date().toISOString() }];
+        } else addGrant(ctx, project.id, owner.id, key);
     chat.model = selection;
     ctx.store.saveChat(project.id, chat);
     ctx.bus.emit({ type: 'chats', projectId: project.id });
@@ -327,14 +336,6 @@ export async function runChat(ctx: ForgeContext, body: ChatRequest): Promise<Res
 
     const req = await modelRequest(ctx, project, chat, conn, selection);
     const { tools } = req;
-    const facts = ctx.core.workspaceFacts(project.path);
-    const hosts = (facts?.instances || []).map((u) => {
-        try {
-            return new URL(u).hostname;
-        } catch {
-            return u;
-        }
-    });
     const abort = new AbortController();
     ctx.runs.set(chat.id, abort);
     ctx.bus.emit({ type: 'run', projectId: project.id, chatId: chat.id, state: 'running' });
@@ -394,10 +395,9 @@ export async function runChat(ctx: ForgeContext, body: ChatRequest): Promise<Res
         // OpenAI caches stable prefixes automatically; a per-chat key keeps a chat's requests on the same cache.
         ...(conn.kind === 'openai' ? { providerOptions: { openai: { promptCacheKey: `forge-${chat.id}` } } } : {}),
         stopWhen: isStepCount(STEP_CAP),
-        // The command rules (design §5.3): read-only commands run, allowed prefixes run, rpf push is refused, the rest ask.
-        toolApproval: {
-            shell: shellApproval(project.path, hosts, chat.allowPrefixes || [], chat.interactionMode === 'plan'),
-        },
+        // The approval policy (agent/approval-policy.ts): the chat's mode and grants decide shell commands, deletes
+        // and rpf tools; rpf push is refused; the never-automatic list always asks.
+        toolApproval: byokToolApproval(approvalEnv) as any,
         abortSignal: abort.signal,
         // Approval requests are signed, so an approval replayed from the browser must be one this server issued.
         experimental_toolApprovalSecret: ctx.approvalSecret,
@@ -787,4 +787,29 @@ export async function modelRequest(
         activeTools,
         state: () => ({ cleared: [...cleared], tools: [...loaded] }),
     };
+}
+
+/**
+ * The instance host names of a workspace (commands and requests naming them reach the instance).
+ * @param facts the workspace facts (null: none)
+ */
+function instanceHosts(facts: { instances?: string[] } | null): string[] {
+    return (facts?.instances || []).map((u) => {
+        try {
+            return new URL(u).hostname;
+        } catch {
+            return u;
+        }
+    });
+}
+
+/**
+ * rpf tool name → its readOnlyHint, from the project's MCP listing (undefined for names that aren't rpf tools).
+ * @param ctx the server context
+ * @param projectId the project
+ */
+async function mcpReadOnlyLookup(ctx: ForgeContext, projectId: string): Promise<(name: string) => boolean | undefined> {
+    const defs = await ctx.mcp.definitions(projectId).catch(() => null);
+    const info = new Map((defs || []).map((d) => [d.name, d.readOnly] as const));
+    return (name) => info.get(name);
 }

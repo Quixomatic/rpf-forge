@@ -1,3 +1,4 @@
+import { parseReason } from '#src/shared/approval-modes';
 /**
  * What a pending approval will do, shown in its row (the reference app's TimelinePendingApprovalRow): the request
  * itself in a monospace box (the command, or the tool and its target), a plain sentence saying what it writes or runs
@@ -92,9 +93,8 @@ const MCP_SUMMARY: Record<string, (i: any) => string> = {
 export function approvalDetail(part: ApprovalPart): ApprovalDetail {
     const name = part.type.replace(/^tool-/, '');
     const i = part.input || {};
-    const raw = String(part.approval?.requestReason || '');
-    const kind = /^([a-z-]+):\s*/.exec(raw)?.[1] || '';
-    const why = raw.replace(/^[a-z-]+:\s*/, '').trim();
+    // The gate's reason: `[grant=<rule>] <kind>: <text>` (shared/approval-modes.ts).
+    const { kind, text: why } = parseReason(part.approval?.requestReason);
     let d: ApprovalDetail;
     switch (name) {
         case 'shell':
@@ -104,7 +104,9 @@ export function approvalDetail(part: ApprovalPart): ApprovalDetail {
                 summary:
                     kind === 'instance'
                         ? 'Runs this command in the project folder. It reaches the instance.'
-                        : 'Runs this command in the project folder (no rpf or model credentials in its environment).',
+                        : kind === 'credentials'
+                          ? 'Runs this command in the project folder. It reads or changes sign-ins or credentials.'
+                          : 'Runs this command in the project folder (no rpf or model credentials in its environment).',
             };
             break;
         case 'write_file':

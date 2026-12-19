@@ -1,4 +1,6 @@
-import { classifyCommand, commandPrefix, prefixAllows, prefixGrantable } from '#src/server/agent/commands.ts';
+import { PLAN_MODE_REFUSAL, decideMcp, decideShell, type Decision } from '#src/server/agent/approval-policy.ts';
+import { judgeLine } from '#src/server/agent/shell-rules.ts';
+import { DEFAULT_APPROVAL_MODE, encodeReason, type ApprovalMode } from '#src/shared/approval-modes.ts';
 import { REF_WRITE_TOOLS, classifyMcpTool, type McpEffect, type Safety } from '#src/server/agent/mcp.ts';
 import { resolveInRoot, resolveReadable, writeRefusal } from '#src/server/agent/sandbox.ts';
 import { declineMessage } from '#src/shared/decline.ts';
@@ -106,19 +108,28 @@ export interface GateContext {
     /** Instance host names (commands naming them reach the instance). */
     hosts: string[];
     safety: Safety;
+    /** The chat's approval mode, read on every call (a change applies to the next call). Default: Workspace. */
+    mode?: () => ApprovalMode;
     /**
-     * Command prefixes "always allowed" in this chat. A function is read on every call, so an "Always allow" given
-     * earlier in the same turn (or session) applies at once; a list is a fixed snapshot (tests).
+     * The chat's "Allow for this chat" grant keys, read on every call: a grant given earlier in the same turn (or
+     * session) applies to the next call at once.
      */
-    allowPrefixes: string[] | (() => string[]);
+    grants?: () => readonly string[];
+    /** Records a grant the user gave with "Allow for this chat". */
+    grant?: (key: string) => void;
+    /** The instance's own production verdict (null: unknown, treated as production). Default: unknown. */
+    production?: () => Promise<boolean | null>;
+    /** The agent browser's debugging port(s): requests to them are refused. */
+    debugPorts?: () => number[];
     /** rpf MCP tool name → its `readOnlyHint` (undefined: unknown tool). */
     mcpReadOnly: (name: string) => boolean | undefined;
     /** Whether an rpf MCP tool takes the `workspace` argument (only those get it pinned). */
     mcpPinned: (name: string) => boolean;
     /**
      * Parks the call until the user answers in the UI.
-     * @param kind 'command' offers "Always allow this session"; the others don't
-     * @returns the answer (always = remember the command prefix)
+     * @param reason the card's reason (shared/approval-modes.ts encodeReason: it names the grant "Allow for this
+     *   chat" gives, when one is offered)
+     * @returns the answer (always = "Allow for this chat")
      */
     ask(req: {
         toolUseID?: string;
@@ -132,8 +143,6 @@ export interface GateContext {
         /** What the person sent to decline and redirect (goes to Claude with the refusal). */
         feedback?: string;
     }>;
-    /** Called when the user chose "Always allow" for a command prefix. */
-    remember(prefix: string): void;
     /**
      * Plan mode (the reference app's interaction mode 'plan'): read-only. Writes, commands outside the read-only list
      * and every rpf tool that isn't a read are refused; Claude Code's own plan mode stops them first, this is the fence.
@@ -153,9 +162,8 @@ export interface GateContext {
     launch?: (input: Record<string, unknown>, toolUseID: string | undefined) => string;
 }
 
-/** The refusal a write gets in plan mode. */
-export const PLAN_MODE_REFUSAL =
-    'Plan mode is read-only: investigate, then present the plan with ExitPlanMode. Building starts after the user approves it.';
+/** The refusal a write gets in plan mode (defined with the approval policy, which refuses the same way). */
+export { PLAN_MODE_REFUSAL };
 
 /** The path argument of a built-in file tool. */
 function pathArg(input: Record<string, unknown>): string | undefined {
@@ -168,6 +176,29 @@ const allow = (input: Record<string, unknown>): PermissionResult => ({ behavior:
 
 /** Builds the `canUseTool` callback for one turn. */
 export function makeGate(g: GateContext) {
+    /**
+     * A policy decision as the SDK's answer: run, refuse, or a card (with "Allow for this chat" when the decision
+     * offers a grant; the grant is recorded when the user picks it).
+     */
+    const decided = async (
+        d: Decision,
+        input: Record<string, unknown>,
+        declined: string,
+        toolUseID: string | undefined,
+        toolName: string
+    ): Promise<PermissionResult> => {
+        if (d.action === 'run') return allow(input);
+        if (d.action === 'refuse') return deny(d.reason);
+        const a = await g.ask({
+            toolUseID,
+            toolName,
+            input,
+            kind: d.kind,
+            reason: encodeReason(d.kind, d.reason, d.grant),
+        });
+        if (a.approved && a.always && d.grant) g.grant?.(d.grant);
+        return a.approved ? allow(input) : deny(declineMessage(a.feedback, declined));
+    };
     return async (
         toolName: string,
         input: Record<string, unknown>,
@@ -229,24 +260,13 @@ export function makeGate(g: GateContext) {
             // Forge's commands are one-shot with a timeout (as BYOK runs' shell tool): a background shell would need
             // the task tools, which Forge doesn't offer.
             if (input.run_in_background) input = { ...input, run_in_background: false };
-            const v = classifyCommand(cmd, g.root, g.hosts);
-            if (v.kind === 'refused')
-                return deny(
-                    'Pushes run from the push dialog: plan one with workspace_push { dryRun: true } and ask the user to review it'
-                );
-            if (v.kind === 'read') return allow(input);
-            if (g.planMode) return deny(PLAN_MODE_REFUSAL);
-            const allowed = typeof g.allowPrefixes === 'function' ? g.allowPrefixes() : g.allowPrefixes;
-            if (v.kind === 'command' && prefixAllows(allowed, cmd)) return allow(input);
-            const a = await g.ask({
-                toolUseID: opts.toolUseID,
-                toolName,
-                input,
-                kind: v.kind,
-                reason: `${v.kind}: ${v.reason}`,
-            });
-            if (a.approved && a.always && v.kind === 'command' && prefixGrantable(cmd)) g.remember(commandPrefix(cmd));
-            return a.approved ? allow(input) : deny(declineMessage(a.feedback, 'The user declined this command'));
+            const judgments = await judgeLine(
+                cmd,
+                { root: g.root, hosts: g.hosts, debugPorts: g.debugPorts?.() },
+                toolName === 'PowerShell' ? 'powershell' : 'posix'
+            );
+            const d = decideShell(judgments, g.mode?.() ?? DEFAULT_APPROVAL_MODE, g.grants?.() ?? [], g.planMode);
+            return decided(d, input, 'The user declined this command', opts.toolUseID, toolName);
         }
 
         if (toolName.startsWith(`mcp__${FORGE_SERVER}__`)) return allow(input);
@@ -275,36 +295,26 @@ export function makeGate(g: GateContext) {
                     );
                 return allow({ ...pinned, dryRun: true });
             }
-            // A capture of an external URL is egress beyond Forge's list: the user approves each one (never "always");
-            // a page of the instance runs, like the agent browser.
-            if (effect === 'capture') {
-                if (input.instance) return allow(pinned);
-                const widths = Array.isArray(input.widths) ? input.widths.join(' and ') : '1440 and 390';
-                const a = await g.ask({
-                    toolUseID: opts.toolUseID,
-                    toolName,
-                    input: pinned,
-                    kind: 'capture',
-                    reason: `capture: ${String(input.url || '')} at ${widths}`,
-                });
-                return a.approved ? allow(pinned) : deny(declineMessage(a.feedback, 'The user declined this capture'));
-            }
-            // Local creates (scaffold_component) are like write_file: new files only, recorded in the ledger by the hook.
-            if (effect === 'read' || effect === 'local-write') return allow(pinned);
-            if (effect === 'remote-write' && !g.safety.remoteWrites)
+            // The policy (agent/approval-policy.ts): reads, local creates and dry runs run; workspace changes and
+            // dev-instance writes follow the chat's mode; production writes and captures of other sites always ask.
+            const production = effect === 'remote-write' && !input.dryRun ? await (g.production?.() ?? null) : null;
+            const d = decideMcp(
+                name,
+                effect,
+                pinned,
+                g.mode?.() ?? DEFAULT_APPROVAL_MODE,
+                g.grants?.() ?? [],
+                production
+            );
+            if (effect === 'remote-write' && !g.safety.remoteWrites && d.action !== 'refuse')
                 return deny('Remote write tools are off for this chat (Safety › Remote writes)');
-            // The approval row says where the change lands: workspace tools stay in the project's files.
-            const local = effect === 'workspace-write';
-            const a = await g.ask({
-                toolUseID: opts.toolUseID,
-                toolName,
-                input: pinned,
-                kind: local ? 'workspace' : 'instance',
-                reason: local
-                    ? 'workspace: Changes the local workspace; the instance is untouched until a push'
-                    : 'instance: Writes to the instance',
-            });
-            return a.approved ? allow(pinned) : deny(declineMessage(a.feedback, 'The user declined this change'));
+            return decided(
+                d,
+                pinned,
+                effect === 'capture' ? 'The user declined this capture' : 'The user declined this change',
+                opts.toolUseID,
+                toolName
+            );
         }
 
         return deny(`${toolName} isn't available in Forge`);

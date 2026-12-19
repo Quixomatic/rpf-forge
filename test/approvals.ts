@@ -89,6 +89,8 @@ async function chat(body: unknown): Promise<{ status: number; text: string; erro
 async function pendingDelete(pid: string, file: string) {
     writeFileSync(join(PROJ, file), 'x\n');
     const c = (await trpc('chats.create', { projectId: pid }, true)).data;
+    // Ask mode: a file delete asks (Workspace mode runs it, since Undo restores a file).
+    await trpc('chats.setApprovalMode', { projectId: pid, chatId: c.id, mode: 'ask' }, true);
     await chat({
         projectId: pid,
         chatId: c.id,
@@ -303,6 +305,7 @@ try {
 
         writeFileSync(join(PROJ, 'f.txt'), 'x\n');
         const c2 = (await trpc('chats.create', { projectId: pid }, true)).data;
+        await trpc('chats.setApprovalMode', { projectId: pid, chatId: c2.id, mode: 'ask' }, true);
         await chat({
             projectId: pid,
             chatId: c2.id,

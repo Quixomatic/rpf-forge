@@ -3,16 +3,16 @@ import { tool } from 'ai';
 import { z } from 'zod';
 import type { ForgeContext } from '#src/server/context.ts';
 import { userShell } from '#src/server/pty.ts';
-import { classifyCommand, cleanEnv, prefixAllows } from './commands.ts';
+import { cleanEnv } from './commands.ts';
 
 /**
  * The agent's `shell` tool (design §5.3): one command, non-interactive, in the project folder, with a cleaned
  * environment (no rpf, Forge or model credentials) and a timeout. Whether it may run is decided before it runs
- * (`shellApproval`, from the rules in commands.ts); while it runs, its output is mirrored into a read-only terminal
+ * (byok-approval.ts, by the shell rules and the chat's approval mode); while it runs, its output is mirrored into a read-only terminal
  * session the user can open. The model gets the exit code and the tail of the output.
  *
  * Honest limit (§5.3): a shell runs as the user and isn't confined to the project folder the way the file tools are,
- * so for everything outside the read-only list the approval is the protection.
+ * so for everything the mode doesn't run the approval is the protection.
  */
 
 const MAX_TAIL = 16_000;
@@ -34,7 +34,7 @@ export const ShellInput = z.object({
 export function shellTool(ctx: ForgeContext, projectId: string) {
     return tool({
         description:
-            'Run one shell command in the project folder and get its exit code and output. Read-only commands (git status/diff/log, rpf status/diff/check, listing and reading project files, the project’s check scripts) run directly; anything else waits for the user’s approval. Never use it to push to the instance: plan a push with workspace_push dryRun instead.',
+            'Run one shell command in the project folder and get its exit code and output. Reads run directly; what else runs without asking depends on the chat’s approval mode (file changes inside the project usually do); requests beyond the instance and this machine, installs, writes outside the project and anything the gate can’t read wait for the user’s approval. Never use it to push to the instance: plan a push with workspace_push dryRun instead.',
         inputSchema: ShellInput,
         // A generator: while the command runs, its output so far goes to the chat as preliminary tool results (the
         // command row streams it, as the reference app's command output panel does); the last value is the result
@@ -129,27 +129,4 @@ export function shellTool(ctx: ForgeContext, projectId: string) {
             yield done;
         },
     });
-}
-
-/**
- * The approval decision for one shell call (the AI SDK's `toolApproval` for `shell`): read-only commands run,
- * commands whose prefix the user allowed for this chat run, `rpf push` is refused, and everything else asks, with the
- * reason the UI needs ("instance" ones never offer "Always allow").
- * @param root the project folder
- * @param hosts instance hostnames of the project
- * @param allowed prefixes the user chose "Always allow this session" for
- * @param planMode plan mode: everything but the read-only commands is refused
- */
-export function shellApproval(root: string, hosts: string[], allowed: string[], planMode = false) {
-    return (input: { command?: string }) => {
-        const v = classifyCommand(String(input?.command || ''), root, hosts);
-        if (v.kind === 'read') return 'not-applicable' as const;
-        if (v.kind === 'refused') return { type: 'denied' as const, reason: v.reason };
-        // Plan mode is read-only: only the read-only commands run.
-        if (planMode)
-            return { type: 'denied' as const, reason: 'Plan mode is read-only: only read-only commands run.' };
-        if (v.kind === 'command' && prefixAllows(allowed, String(input?.command || '')))
-            return 'not-applicable' as const;
-        return { type: 'user-approval' as const, reason: `${v.kind}: ${v.reason}` };
-    };
 }

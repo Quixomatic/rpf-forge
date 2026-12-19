@@ -190,8 +190,10 @@ try {
         ok('ask: an answered question can’t be re-answered', dup.status === 409);
     }
 
-    // shell: read-only commands run, others ask (with the reason), "always allow" remembers the prefix, rpf push refused.
+    // shell: reads run; the project's scripts ask once per chat in Workspace mode (with the reason and the rule "Allow
+    // for this chat" grants); code the gate can't read asks every time; rpf push refused.
     {
+        writeFileSync(join(PROJ, 'exit.mjs'), 'process.exit(Number(process.argv[2]));\n');
         const cs = await trpc('chats.create', { projectId: pid }, true);
         const send = (text: string) =>
             chat({
@@ -209,15 +211,15 @@ try {
             'shell: read-only command runs without asking',
             !r1.some((x) => x.type === 'tool-approval-request') && /Exit code/.test(said(r1))
         );
-        const r2 = await send('run node -e "process.exit(3)"');
+        const r2 = await send('run node exit.mjs 3');
         const req = r2.find((x) => x.type === 'tool-approval-request');
         ok('shell: other commands ask', !!req);
         let rec = await trpc('chats.get', { projectId: pid, chatId: cs.id });
         const last = structuredClone(rec.messages[rec.messages.length - 1]);
         const sp = last.parts.find((p: any) => p.type === 'tool-shell' && p.state === 'approval-requested');
         ok(
-            'shell: approval says why (command)',
-            /^command:/.test(sp?.approval?.requestReason || ''),
+            'shell: approval says why (command) and offers the build-tools grant',
+            /^\[grant=shell:build\] command:/.test(sp?.approval?.requestReason || ''),
             sp?.approval?.requestReason
         );
         sp.state = 'approval-responded';
@@ -225,12 +227,33 @@ try {
         const r3 = await chat({ projectId: pid, chatId: cs.id, message: last });
         ok('shell: approved command ran', /Exit code 3/.test(said(r3)), said(r3));
         rec = await trpc('chats.get', { projectId: pid, chatId: cs.id });
-        const r4 = await send('run node -e "process.exit(0)"');
         ok(
-            'shell: "always allow" prefix runs without asking',
+            'shell: "Allow for this chat" saved the rule, not a prefix',
+            (rec.grants || []).map((g: any) => g.key).join() === 'shell:build',
+            rec.grants
+        );
+        const r4 = await send('run node exit.mjs 0');
+        ok(
+            'shell: the granted rule runs without asking',
             !r4.some((x) => x.type === 'tool-approval-request') && /Exit code 0/.test(said(r4)),
             said(r4)
         );
+        const r4b = await send('run node -e "process.exit(0)"');
+        const rq4b = r4b.find((x) => x.type === 'tool-approval-request');
+        ok('shell: code the gate can’t read still asks, with no grant', !!rq4b);
+        rec = await trpc('chats.get', { projectId: pid, chatId: cs.id });
+        const p4b = rec.messages[rec.messages.length - 1].parts.find(
+            (p: any) => p.type === 'tool-shell' && p.state === 'approval-requested'
+        );
+        ok(
+            'shell: …and its card offers no grant',
+            !/^\[grant=/.test(p4b?.approval?.requestReason || ''),
+            p4b?.approval
+        );
+        // Decline it, so the chat is free for the next message.
+        p4b.state = 'approval-responded';
+        p4b.approval = { ...p4b.approval, approved: false };
+        await chat({ projectId: pid, chatId: cs.id, message: rec.messages[rec.messages.length - 1] });
         const r5 = await send('run rpf push --yes');
         rec = await trpc('chats.get', { projectId: pid, chatId: cs.id });
         const p5 = rec.messages[rec.messages.length - 1].parts.find((p: any) => p.type === 'tool-shell');
@@ -436,8 +459,10 @@ try {
         );
     }
 
-    // Approval: delete asks, deny keeps the file, approve deletes
+    // Approval: in Ask mode a delete asks, deny keeps the file, approve deletes (Workspace mode runs a file delete:
+    // Undo restores it).
     const c3 = await trpc('chats.create', { projectId: pid }, true);
+    await trpc('chats.setApprovalMode', { projectId: pid, chatId: c3.id, mode: 'ask' }, true);
     const d1 = await chat({
         projectId: pid,
         chatId: c3.id,

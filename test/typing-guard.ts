@@ -73,11 +73,10 @@ const gate = makeGate({
     root: PROJ,
     hosts: [],
     safety: { remoteWrites: false, browserWrites: false },
-    allowPrefixes: [],
+    mode: () => 'ask',
     mcpReadOnly: () => false,
     mcpPinned: () => true,
     ask: async () => answer,
-    remember: () => {},
 });
 const shell: any = await gate('PowerShell', { command: 'Get-CimInstance Win32_Process' });
 ok(

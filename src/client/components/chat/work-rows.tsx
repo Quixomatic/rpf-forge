@@ -49,6 +49,7 @@ import { useTRPC, type PlanRow } from '@/lib/trpc';
 import { approvalDetail } from '@/lib/approval-detail';
 import { pushPlanWrites, type PushPlanWrites } from '@/lib/push-plan';
 import { MenuContent, MenuItem, MenuRoot, MenuTrigger } from '#src/client/components/ui/primitives';
+import { parseReason } from '#src/shared/approval-modes';
 
 const DiffView = React.lazy(() => import('#src/client/components/diff-view'));
 
@@ -985,8 +986,8 @@ export function ToolRow({
 }) {
     const [open, setOpen] = React.useState(false);
     const view = describe(part);
-    // "Always allow this session" is offered only for ordinary commands, never for instance-reaching ones.
-    const canAlways = toolName(part) === 'shell' && /^command:/.test(part.approval?.requestReason || '');
+    // "Allow for this chat" is offered when the gate named a grant (never for the never-automatic list).
+    const canAlways = !!parseReason(part.approval?.requestReason).grant;
     const live = isLive(part);
     const ed = useEdit(part);
     return (
@@ -1037,9 +1038,7 @@ export function ToolRow({
                                         More
                                     </MenuTrigger>
                                     <MenuContent align="start">
-                                        <MenuItem onClick={() => onApprove?.(true, true)}>
-                                            Always allow this session
-                                        </MenuItem>
+                                        <MenuItem onClick={() => onApprove?.(true, true)}>Allow for this chat</MenuItem>
                                     </MenuContent>
                                 </MenuRoot>
                             </>

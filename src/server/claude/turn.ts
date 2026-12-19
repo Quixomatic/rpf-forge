@@ -45,6 +45,9 @@ import { expandSkillsForClaude, listSkills } from '#src/server/skills.ts';
 import type { ChatSession } from './provider.ts';
 import { STEER_PART, type SteerData } from '#src/shared/steers.ts';
 import { TOOLS_CHANGED_PART } from '#src/shared/tools-changed.ts';
+import { DEFAULT_APPROVAL_MODE } from '#src/shared/approval-modes.ts';
+import { addGrant, debugPorts } from '#src/server/agent/grants.ts';
+import { instanceProduction } from '#src/server/agent/production.ts';
 import { conversationHandoff, planSession, toolFingerprint, toolsChangedNote } from './tool-fingerprint.ts';
 import { behindWarning } from '#src/server/sync.ts';
 import {
@@ -527,9 +530,13 @@ export function runClaudeTurn(
             root: project.path,
             hosts,
             safety,
-            // Read from the store on every call: the gate lives as long as the session, and an "Always allow" given
-            // mid-turn must apply to the next call, not the next session.
-            allowPrefixes: () => ctx.store.chat(project.id, chat.id)?.allowPrefixes || [],
+            // Mode and grants are read from the store on every call: the gate lives as long as the session, and a
+            // change (or an "Allow for this chat" given mid-turn) applies to the next call, not the next session.
+            mode: () => ctx.store.chat(project.id, chat.id)?.approvalMode ?? DEFAULT_APPROVAL_MODE,
+            grants: () => (ctx.store.chat(project.id, chat.id)?.grants || []).map((x) => x.key),
+            grant: (key) => addGrant(ctx, project.id, chat.id, key),
+            production: () => instanceProduction(ctx, project.path),
+            debugPorts: () => debugPorts(browser),
             mcpReadOnly: (name) => info.get(name)?.readOnly,
             mcpPinned: (name) => !!info.get(name)?.pinned,
             ask: (req) => askUser(cs, req),
@@ -537,13 +544,6 @@ export function runClaudeTurn(
             readRoots: [attachmentsDir(ctx.core.home, project.id)],
             child: (agentID, toolUseID) => childFor(reg, agentID, toolUseID),
             launch: (input, toolUseID) => checkLaunch(reg, input, toolUseID),
-            remember: (prefix) => {
-                const c = ctx.store.chat(project.id, chat.id);
-                if (c && !(c.allowPrefixes || []).includes(prefix)) {
-                    c.allowPrefixes = [...(c.allowPrefixes || []), prefix];
-                    ctx.store.saveChat(project.id, c);
-                }
-            },
         });
         const effort = compileEffort(selection.model, selection.effort);
         const mcp = rpfServer(browser);
