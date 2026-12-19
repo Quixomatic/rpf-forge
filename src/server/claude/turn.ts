@@ -435,7 +435,9 @@ export function runClaudeTurn(
             root: project.path,
             hosts,
             safety,
-            allowPrefixes: chat.allowPrefixes || [],
+            // Read from the store on every call: the gate lives as long as the session, and an "Always allow" given
+            // mid-turn must apply to the next call, not the next session.
+            allowPrefixes: () => ctx.store.chat(project.id, chat.id)?.allowPrefixes || [],
             mcpReadOnly: (name) => info.get(name)?.readOnly,
             mcpPinned: (name) => !!info.get(name)?.pinned,
             ask: (req) => askUser(cs, req),

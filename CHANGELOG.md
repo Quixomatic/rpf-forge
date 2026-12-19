@@ -3,6 +3,13 @@
 All notable changes to @quixomatic/rpf-forge. The public rpf packages are released in lockstep:
 every release round gives all of them the same version.
 
+## 1.0.16 (unreleased)
+
+- **Security: "Always allow this session" on a command is narrower and applies at once.** A remembered command now
+  covers only that one plain command, never a line that chains, pipes or redirects, and commands that start with a
+  variable, a script keyword or a delete are never remembered. In Claude subscription chats the choice now applies to
+  the next command right away, not only after the chat reopened.
+
 ## 1.0.15 (2026-12-15)
 
 - **Forge's page has a Content-Security-Policy**, in the desktop app and in a browser: only Forge's own scripts run and
@@ -12,6 +19,10 @@ every release round gives all of them the same version.
   your repository's hooks run on the commits you make. The background check never opens a sign-in window; a pull you
   start still can.
 - A workspace whose Prettier configuration is a script is formatted in React Portal's style, and the push dialog says so.
+- **Security: "Always allow this session" on a command is narrower and applies at once.** A remembered command now
+  covers only that one plain command, never a line that chains, pipes or redirects, and commands that start with a
+  variable, a script keyword or a delete are never remembered. In Claude subscription chats the choice now applies to
+  the next command right away, not only after the chat reopened.
 
 ## 1.0.14 (2026-12-15)
 

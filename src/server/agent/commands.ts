@@ -42,6 +42,80 @@ export function commandPrefix(cmd: string): string {
 /** Shell metacharacters that chain, pipe, redirect or substitute: a command using them is never on the read list. */
 const META = /[;&|<>`]|\$\(|\$\{|\r|\n/;
 
+/**
+ * First words a remembered prefix may never start with: variables and assignments, script keywords and call
+ * operators (what follows them is arbitrary code), and deletes (a prefix would cover any path).
+ */
+const UNGRANTABLE_WORDS = new Set([
+    '.',
+    '&',
+    'foreach',
+    'for',
+    'while',
+    'do',
+    'if',
+    'switch',
+    'function',
+    'filter',
+    'try',
+    'trap',
+    'param',
+    'invoke-expression',
+    'iex',
+    'invoke-command',
+    'icm',
+    'start-process',
+    'saps',
+    'start',
+    'remove-item',
+    'rm',
+    'rmdir',
+    'rd',
+    'ri',
+    'del',
+    'erase',
+    'clear-content',
+    'clc',
+    'unlink',
+    'shred',
+    'sudo',
+    'eval',
+    'exec',
+    'source',
+    'xargs',
+    'cmd',
+    'cmd.exe',
+    'powershell',
+    'powershell.exe',
+    'pwsh',
+    'pwsh.exe',
+    'bash',
+    'sh',
+]);
+
+/**
+ * Whether "Always allow" may remember a command's prefix at all.
+ * @param cmd the command line the user allowed
+ */
+export function prefixGrantable(cmd: string): boolean {
+    const first = (words(String(cmd || '').trim())[0] || '').toLowerCase();
+    if (!first || /^[$&@({.]/.test(first)) return false;
+    return !UNGRANTABLE_WORDS.has(first);
+}
+
+/**
+ * Whether one of the chat's remembered prefixes covers a command line. A prefix covers only a single plain command
+ * that starts with it: a line that chains, pipes, redirects or substitutes always asks, and so does a prefix that
+ * could never have been granted (older chats may hold one).
+ * @param allowed the chat's remembered prefixes
+ * @param cmd the command line
+ */
+export function prefixAllows(allowed: readonly string[], cmd: string): boolean {
+    const line = String(cmd || '').trim();
+    if (!line || META.test(line) || !prefixGrantable(line)) return false;
+    return allowed.includes(commandPrefix(line));
+}
+
 /** rpf as a command word: `rpf`, `rpf.cmd`, `node_modules/.bin/rpforge`, `@quixomatic/rpf@latest`. */
 const RPF_WORD = /^(?:.*[\\/])?rpf(?:orge)?(?:@[^\\/]*)?(?:\.(?:exe|cmd|ps1))?$/i;
 

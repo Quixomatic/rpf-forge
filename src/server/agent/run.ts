@@ -12,7 +12,7 @@ import {
 import { fileTools } from './file-tools.ts';
 import { askTool } from './ask.ts';
 import { shellApproval, shellTool } from './shell.ts';
-import { classifyCommand } from './commands.ts';
+import { classifyCommand, prefixGrantable } from './commands.ts';
 import { systemPrompt } from './prompt.ts';
 import { effectiveModel, languageModel, modelInfo, needsKey } from './providers.ts';
 import { existsSync, readFileSync } from 'node:fs';
@@ -312,7 +312,8 @@ export async function runChat(ctx: ForgeContext, body: ChatRequest): Promise<Res
         if (part.type !== 'tool-shell' || part.state !== 'approval-responded' || !part.approval?.approved) continue;
         if (part.approval.reason !== 'always') continue;
         const v = classifyCommand(String(part.input?.command || ''), project.path);
-        if (v.kind === 'command' && !(chat.allowPrefixes || []).includes(v.prefix))
+        const cmd = String(part.input?.command || '');
+        if (v.kind === 'command' && prefixGrantable(cmd) && !(chat.allowPrefixes || []).includes(v.prefix))
             chat.allowPrefixes = [...(chat.allowPrefixes || []), v.prefix];
     }
     chat.model = selection;

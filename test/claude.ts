@@ -117,6 +117,37 @@ const waitIdle = async (chatId: string) => {
 const pid = (await trpc('projects.list'))[0].id;
 
 try {
+    // "Always allow" applies to the very next call of the same session (the gate reads the chat's grants per call),
+    // and never covers a chained line.
+    {
+        const grants: string[] = [];
+        let asks = 0;
+        const g = makeGate({
+            root: PROJ,
+            hosts: [],
+            safety: { remoteWrites: false, browserWrites: false },
+            allowPrefixes: () => grants,
+            mcpReadOnly: () => true,
+            mcpPinned: () => false,
+            ask: async () => {
+                asks++;
+                return { approved: true, always: true };
+            },
+            remember: (p) => grants.push(p),
+        });
+        await g('PowerShell', { command: 'npm install left-pad' });
+        const second = await g('PowerShell', { command: 'npm install other' });
+        const chained = await g('PowerShell', { command: 'npm install x; Remove-Item -Recurse C:/tmp/x' });
+        await g('PowerShell', { command: 'Remove-Item -Recurse build' });
+        ok(
+            'gate: Always allow applies to the next call at once, chained lines still ask, deletes are never remembered',
+            second.behavior === 'allow' &&
+                chained.behavior === 'allow' &&
+                asks === 3 &&
+                [...new Set(grants)].join() === 'npm install',
+            JSON.stringify({ asks, grants })
+        );
+    }
     // Pure parts first: the gate, usage, limits, effort, the replay matcher.
     {
         const asked: string[] = [];

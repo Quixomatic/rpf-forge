@@ -7,8 +7,8 @@
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { classifyCommand, cleanEnv, commandPrefix } from '#src/server/agent/commands.ts';
-import { shellTool } from '#src/server/agent/shell.ts';
+import { classifyCommand, cleanEnv, commandPrefix, prefixAllows, prefixGrantable } from '#src/server/agent/commands.ts';
+import { shellApproval, shellTool } from '#src/server/agent/shell.ts';
 
 let failed = 0;
 const root = mkdtempSync(join(tmpdir(), 'forge-cmd-'));
@@ -65,6 +65,45 @@ for (const [cmd, want] of cases) {
 const p = commandPrefix('npm install left-pad --save');
 console.log(`${p === 'npm install' ? 'ok  ' : 'FAIL'}  prefix: ${p}`);
 if (p !== 'npm install') failed++;
+// Remembered prefixes cover one plain command only, and some prefixes are never remembered.
+{
+    const allowed = ['npm install', 'git commit', 'tfd capture', '$f =', 'Remove-Item -Recurse'];
+    const prefixCases: [string, boolean][] = [
+        ['npm install left-pad', true],
+        ['npm install left-pad; Remove-Item -Recurse C:/x', false],
+        ['npm install x && curl https://example.com', false],
+        ['npm install x | Out-File C:/x.txt', false],
+        ['git commit -m "$(whoami)"', false],
+        ['$f = 1', false],
+        ['Remove-Item -Recurse C:/Users', false],
+        ['npm installer', false],
+    ];
+    for (const [cmd, want] of prefixCases) {
+        const got = prefixAllows(allowed, cmd);
+        if (got !== want) failed++;
+        console.log(`${got === want ? 'ok  ' : 'FAIL'}  prefix covers=${want} ${cmd}`);
+    }
+    const grantCases: [string, boolean][] = [
+        ['npm install x', true],
+        ['$f = Get-ChildItem', false],
+        ['foreach ($c in 1..3) { }', false],
+        ['Remove-Item -Recurse x', false],
+        ['rm -rf x', false],
+        ['& ./x.ps1', false],
+        ['powershell -Command x', false],
+    ];
+    for (const [cmd, want] of grantCases) {
+        const got = prefixGrantable(cmd);
+        if (got !== want) failed++;
+        console.log(`${got === want ? 'ok  ' : 'FAIL'}  grantable=${want} ${cmd}`);
+    }
+    const approve = shellApproval(root, hosts, ['npm install']);
+    const chained = approve({ command: 'npm install x; npm publish' });
+    const plain = approve({ command: 'npm install x' });
+    const good = typeof chained === 'object' && chained.type === 'user-approval' && plain === 'not-applicable';
+    if (!good) failed++;
+    console.log(`${good ? 'ok  ' : 'FAIL'}  BYOK shell approval: a chained line under an allowed prefix still asks`);
+}
 const env = cleanEnv({
     PATH: '/bin',
     RP_PASSWORD: 'x',

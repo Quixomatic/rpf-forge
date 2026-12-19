@@ -3,7 +3,7 @@ import { tool } from 'ai';
 import { z } from 'zod';
 import type { ForgeContext } from '#src/server/context.ts';
 import { userShell } from '#src/server/pty.ts';
-import { classifyCommand, cleanEnv } from './commands.ts';
+import { classifyCommand, cleanEnv, prefixAllows } from './commands.ts';
 
 /**
  * The agent's `shell` tool (design §5.3): one command, non-interactive, in the project folder, with a cleaned
@@ -148,7 +148,8 @@ export function shellApproval(root: string, hosts: string[], allowed: string[], 
         // Plan mode is read-only: only the read-only commands run.
         if (planMode)
             return { type: 'denied' as const, reason: 'Plan mode is read-only: only read-only commands run.' };
-        if (v.kind === 'command' && allowed.includes(v.prefix)) return 'not-applicable' as const;
+        if (v.kind === 'command' && prefixAllows(allowed, String(input?.command || '')))
+            return 'not-applicable' as const;
         return { type: 'user-approval' as const, reason: `${v.kind}: ${v.reason}` };
     };
 }

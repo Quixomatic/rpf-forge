@@ -1,4 +1,4 @@
-import { classifyCommand, commandPrefix } from '#src/server/agent/commands.ts';
+import { classifyCommand, commandPrefix, prefixAllows, prefixGrantable } from '#src/server/agent/commands.ts';
 import { REF_WRITE_TOOLS, classifyMcpTool, type McpEffect, type Safety } from '#src/server/agent/mcp.ts';
 import { resolveInRoot, resolveReadable, writeRefusal } from '#src/server/agent/sandbox.ts';
 import type { PermissionResult } from '@anthropic-ai/claude-agent-sdk';
@@ -105,8 +105,11 @@ export interface GateContext {
     /** Instance host names (commands naming them reach the instance). */
     hosts: string[];
     safety: Safety;
-    /** Command prefixes "always allowed" in this chat. */
-    allowPrefixes: string[];
+    /**
+     * Command prefixes "always allowed" in this chat. A function is read on every call, so an "Always allow" given
+     * earlier in the same turn (or session) applies at once; a list is a fixed snapshot (tests).
+     */
+    allowPrefixes: string[] | (() => string[]);
     /** rpf MCP tool name → its `readOnlyHint` (undefined: unknown tool). */
     mcpReadOnly: (name: string) => boolean | undefined;
     /** Whether an rpf MCP tool takes the `workspace` argument (only those get it pinned). */
@@ -230,7 +233,8 @@ export function makeGate(g: GateContext) {
                 );
             if (v.kind === 'read') return allow(input);
             if (g.planMode) return deny(PLAN_MODE_REFUSAL);
-            if (v.kind === 'command' && g.allowPrefixes.includes(commandPrefix(cmd))) return allow(input);
+            const allowed = typeof g.allowPrefixes === 'function' ? g.allowPrefixes() : g.allowPrefixes;
+            if (v.kind === 'command' && prefixAllows(allowed, cmd)) return allow(input);
             const a = await g.ask({
                 toolUseID: opts.toolUseID,
                 toolName,
@@ -238,7 +242,7 @@ export function makeGate(g: GateContext) {
                 kind: v.kind,
                 reason: `${v.kind}: ${v.reason}`,
             });
-            if (a.approved && a.always && v.kind === 'command') g.remember(commandPrefix(cmd));
+            if (a.approved && a.always && v.kind === 'command' && prefixGrantable(cmd)) g.remember(commandPrefix(cmd));
             return a.approved ? allow(input) : deny('The user declined this command');
         }
 
