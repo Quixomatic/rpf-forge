@@ -169,6 +169,7 @@ try {
     ok('the file has phase 1 ticked', /- \[x\] P1\.1/.test(ticked) && /- \[x\] P1\.2/.test(ticked));
     p = (await trpc('plans.list', { projectId: pid, chatId: c.id }))[0];
     ok('checkbox-only edits are not a change since approval', p.changedSinceApproval === false, p);
+    ok('checkbox-only edits have no revision to show', p.revision === null, p.revision);
     let next = await trpc('plans.next', { projectId: pid, chatId: c.id }, true);
     ok(
         'auto-continue: phase 2 next',
@@ -182,6 +183,14 @@ try {
     chunks = await say(pid, c.id, 'revise plan replay');
     p = (await trpc('plans.list', { projectId: pid, chatId: c.id }))[0];
     ok('a real edit is a change since approval', p.changedSinceApproval === true);
+    ok(
+        'the revision names the changed phase and diffs the item against the approved copy',
+        p.revision?.label === 'changed phase 2' &&
+            p.revision.lines.some((l: any) => l.kind === '-' && l.text === '- [ ] P2.1 Cases list') &&
+            p.revision.lines.some((l: any) => l.kind === '+' && l.text === '- [ ] P2.1 Cases list with filters') &&
+            p.revision.lines.length === 2,
+        p.revision
+    );
     next = await trpc('plans.next', { projectId: pid, chatId: c.id }, true);
     ok('auto-continue does not follow an unrelated turn', next.action === 'none', next);
     chunks = await say(pid, c.id, next.text || 'PLEASE IMPLEMENT PHASE 2 OF THIS PLAN (.plans/replay.md):\n' + ticked);

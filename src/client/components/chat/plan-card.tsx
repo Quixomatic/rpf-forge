@@ -45,6 +45,9 @@ export type BuildRequest = { chatId: string; text: string };
  * @param p the plan
  */
 function statusLabel(p: PlanRow): { text: string; tone: string } {
+    // An approved plan edited beyond ticks and notes: the revision waits for the person.
+    if (p.revision && p.status !== 'superseded')
+        return { text: 'Revised, waiting for approval', tone: 'text-warning-foreground' };
     if (p.status === 'implementing') {
         const finished = !!p.phase && p.phases.some((ph) => ph.id === p.phase && ph.done);
         return p.stopped
@@ -102,7 +105,8 @@ export function ProposedPlanCard({
     const file = plan.path.split('/').pop() || 'plan.md';
     const draft = plan.status === 'draft';
     const approvedLike = plan.status === 'approved' || plan.status === 'implementing' || plan.status === 'completed';
-    const reapprove = plan.changedSinceApproval && approvedLike;
+    // A revision of a plan approved before (a finished plan written again reads as a draft with its approval kept).
+    const reapprove = plan.changedSinceApproval && (approvedLike || (draft && !!plan.approvedHash));
     const canApprove = draft || reapprove;
     const pending = approve.isPending || build.isPending;
 
@@ -205,7 +209,7 @@ export function ProposedPlanCard({
                 </button>
                 {plan.revisions > 0 && <span>· Revised {plan.revisions}×</span>}
                 <span className={cn('font-medium', status.tone)}>· {status.text}</span>
-                {reapprove && (
+                {reapprove && !plan.revision && (
                     <span className="inline-flex items-center gap-1 font-medium text-warning-foreground">
                         <TriangleAlertIcon className="size-3" /> Changed since approval
                     </span>
@@ -246,6 +250,7 @@ export function ProposedPlanCard({
                     )}
                 </div>
             )}
+            {plan.exists && plan.status !== 'superseded' && plan.revision && <RevisionDiff revision={plan.revision} />}
             {plan.exists && plan.status !== 'superseded' && plan.problems.length > 0 && (
                 <PlanProblems errors={errors} warnings={warnings} path={plan.path} />
             )}
@@ -403,5 +408,50 @@ function Switch({ on }: { on: boolean }) {
                 )}
             />
         </span>
+    );
+}
+
+/**
+ * What a revision changed against the approved plan: one line naming the phases, and the changed lines (added in
+ * green, removed in red) behind a toggle, open by default so the person sees what they are approving.
+ * @param revision the plan's revision
+ */
+function RevisionDiff({ revision }: { revision: NonNullable<PlanRow['revision']> }) {
+    const [open, setOpen] = React.useState(true);
+    return (
+        <div className="mt-3 rounded-md border border-warning/40 bg-warning/5 px-3 py-2 text-xs" data-plan-revision="">
+            <div className="flex items-center gap-1.5 text-warning-foreground">
+                <TriangleAlertIcon className="size-3.5 shrink-0" />
+                <span className="min-w-0 flex-1">
+                    Changed since approval: {revision.label}. The agent waits for Approve again.
+                </span>
+                <button
+                    type="button"
+                    className="shrink-0 text-muted-foreground underline-offset-4 hover:text-foreground hover:underline"
+                    onClick={() => setOpen(!open)}
+                    aria-expanded={open}
+                >
+                    {open ? 'Hide changes' : 'Show changes'}
+                </button>
+            </div>
+            {open && revision.lines.length > 0 && (
+                <div className="mt-2 max-h-64 overflow-auto font-mono text-[11px] leading-snug" data-plan-diff="">
+                    {revision.lines.map((l, i) => (
+                        <div
+                            key={i}
+                            data-diff-line={l.kind === '+' ? 'add' : 'del'}
+                            className={cn(
+                                'whitespace-pre-wrap px-1',
+                                l.kind === '+'
+                                    ? 'bg-success/10 text-success-foreground'
+                                    : 'bg-destructive/10 text-destructive line-through'
+                            )}
+                        >
+                            {l.kind} {l.text}
+                        </div>
+                    ))}
+                </div>
+            )}
+        </div>
     );
 }

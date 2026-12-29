@@ -52,6 +52,10 @@ every release round gives all of them the same version.
   files and folders (`.git`, `.forge`, `forge.workspace.json`) and credential files are matched however Windows lets
   them be spelled (case, trailing dots and spaces, streams), short names ask, and a path that can't be placed for sure
   asks instead of running. The file tools match protected names the same way.
+- **A revised plan shows what changed.** When an approved plan is edited beyond ticks and notes, its card reads
+  "Revised, waiting for approval" and names the revision ("new phase 3; changed phase 2"), with the added and removed
+  lines against the approved copy (Hide changes folds them) and Approve again. A finished plan that is written again
+  gets the same card.
 - **The terminal drawer no longer stays on its spinner.** With a file tab open on a file inside a folder, the file tree
   kept re-rendering the page, so the drawer's terminal never finished loading after a reload. The tree now renders
   only when its folders change, which also stops the busy page.

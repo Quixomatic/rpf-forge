@@ -19,10 +19,12 @@ import {
     parsePlan,
     phaseDone,
     planHash,
+    planRevision,
     planSlug,
     planTitle,
     progressOnly,
     queryKey,
+    revisionLabel,
     resumePhase,
     withPlanMarker,
     type ParityStatus,
@@ -270,6 +272,11 @@ export interface PlanView extends Omit<PlanRecord, 'approvedContent'> {
     /** Approved, and the file changed since in more than checkboxes and notes. */
     changedSinceApproval: boolean;
     /**
+     * What that change is against the approved copy, for the card's "Revised, waiting for approval": the phases in one
+     * line ("new phase 3; changed phase 1") and the added and removed lines. Null when nothing changed since approval.
+     */
+    revision: { label: string; lines: { kind: '+' | '-'; text: string }[] } | null;
+    /**
      * The phase "Build phase N" sends: the record's phase while it has open items, else the next unfinished one
      * (null when every phase is done).
      */
@@ -326,6 +333,9 @@ export async function viewPlan(
     const plan = parsePlan(content);
     const problems = exists ? await checkPlanText(ctx, project, chatId, content, rec.path) : [];
     const { approvedContent, ...rest } = rec;
+    const changed = changedSinceApproval(rec, content);
+    const r = changed && exists && approvedContent !== undefined ? planRevision(approvedContent, content) : null;
+    const revision = r ? { label: revisionLabel(r), lines: r.lines } : null;
     return {
         ...rest,
         chatId,
@@ -334,7 +344,8 @@ export async function viewPlan(
         exists,
         problems,
         errors: problems.filter((p) => p.severity === 'error').length,
-        changedSinceApproval: changedSinceApproval(rec, content),
+        changedSinceApproval: changed,
+        revision,
         nextPhase: resumePhase(plan, rec.phase)?.id ?? null,
         phases: plan.phases.map((p) => ({
             id: p.id,
