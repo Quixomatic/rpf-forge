@@ -3,7 +3,7 @@
 All notable changes to @quixomatic/rpf-forge. The public rpf packages are released in lockstep:
 every release round gives all of them the same version.
 
-## 1.0.16 (unreleased)
+## 1.0.16 (2026-12-29)
 
 - **Security: approvals no longer remember command prefixes.** "Always allow this session" used to remember the start
   of a command line, which could cover more than the command that was approved, and in Claude subscription chats it
