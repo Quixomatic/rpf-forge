@@ -10,6 +10,7 @@ import type {
 import { ChevronsDownUpIcon, ChevronsUpDownIcon, RefreshCwIcon } from 'lucide-react';
 import { toast } from 'sonner';
 import { useTRPC } from '@/lib/trpc';
+import { levelState } from '@/lib/file-tree-levels';
 import { cn } from '@/lib/utils';
 import { useIsDark } from '@/lib/ui-state';
 import { FILE_ICONS } from '@/lib/file-icons';
@@ -127,6 +128,7 @@ export function FileBrowser({
     const load = React.useCallback((dir: string) => setLoaded((cur) => (cur.includes(dir) ? cur : [...cur, dir])), []);
     const levels = useQueries({
         queries: loaded.map((dir) => trpc.files.tree.queryOptions({ projectId, path: dir })),
+        combine: levelState,
     });
     const [query, setQuery] = React.useState('');
     const [debounced, setDebounced] = React.useState('');
@@ -143,8 +145,8 @@ export function FileBrowser({
     // Every entry known: the listed folders, plus search hits and their parent folders while searching.
     const entries = React.useMemo(() => {
         const map = new Map<string, Entry>();
-        for (const level of levels)
-            for (const e of level.data || [])
+        for (const level of levels.data)
+            for (const e of level || [])
                 map.set(e.path, { path: e.path, kind: e.type === 'dir' ? 'directory' : 'file', git: e.git });
         if (debounced && search.data)
             for (const hit of search.data.entries) {
@@ -161,8 +163,8 @@ export function FileBrowser({
     const kindsRef = React.useRef(kinds);
     kindsRef.current = kinds;
     const directories = React.useMemo(() => entries.filter((e) => e.kind === 'directory').map(treeId), [entries]);
-    const ready = levels[0]?.isSuccess ?? false;
-    const error = levels.find((l) => l.error)?.error?.message || search.error?.message || '';
+    const ready = levels.ready;
+    const error = levels.error || search.error?.message || '';
 
     // Right-click menu: the tree reports the row; the pointer position comes from the captured contextmenu event.
     const pointer = React.useRef<{ x: number; y: number; at: number } | null>(null);
@@ -325,7 +327,7 @@ export function FileBrowser({
         if (debounced) search.refetch();
         onRefreshSelected?.();
     };
-    const refreshing = levels.some((l) => l.isFetching);
+    const refreshing = levels.refreshing;
     const noMatches = !!treeSearch.value.trim() && treeSearch.matchingPaths.length === 0;
 
     const menuItems: PointMenuItem[] = menu
