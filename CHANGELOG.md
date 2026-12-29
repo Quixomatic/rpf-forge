@@ -11,8 +11,8 @@ every release round gives all of them the same version.
   call at once.
 - **Approval modes per chat: Ask, Workspace (the default) and Full access**, in a chip next to Build / Plan and
   Safety. Workspace runs work inside the project without asking (reads, file changes, local git, workspace changes,
-  deleting a file Undo can restore); the project's scripts and build tools, folder deletes, reading outside the
-  project, other programs, requests to this machine and dev-instance writes ask once per chat. Full access runs those
+  deleting a file Undo can restore, the project's checks); the project's other scripts and build tools, folder deletes,
+  reading outside the project, other programs, requests to this machine and dev-instance writes ask once per chat. Full access runs those
   too; looking at other programs on this machine still asks once per chat. The chip lists what is "Allowed in this
   chat", each with a remove button and Clear all. Forks keep the mode and grants; sub-agents follow their parent.
 - **"Allow for this chat" grants a rule, not text**: file changes inside this project, the project's build tools, one
@@ -43,6 +43,15 @@ every release round gives all of them the same version.
 - **Finished plans send nothing; later builds send one phase.** Approve or Build on a plan whose phases are all
   ticked marks it completed and says "Every phase is done" instead of sending "phase 1" again. Auto-continue and
   Build phase N send the plan path and that phase's section, not the whole plan each time.
+- **Project scripts ask once per chat in Workspace mode; checks run.** npm scripts, `node`, `npx` and the project's
+  build tools ask once per chat (Allow for this chat covers the rest of it). Lint, test and typecheck run in every
+  mode, as scripts (`npm run lint`) or directly (`tsc --noEmit`, `eslint` without fixes). A script that reaches
+  beyond the project (publishing, deploying, installing) asks every time, whatever its name.
+- **The shell rules place paths by the line's shell, not the computer's.** A PowerShell path reads `\` and `/` as
+  separators on every OS, and a Windows drive path never counts as inside the project on Linux or macOS. Protected
+  files and folders (`.git`, `.forge`, `forge.workspace.json`) and credential files are matched however Windows lets
+  them be spelled (case, trailing dots and spaces, streams), short names ask, and a path that can't be placed for sure
+  asks instead of running. The file tools match protected names the same way.
 
 ## 1.0.15 (2026-12-15)
 

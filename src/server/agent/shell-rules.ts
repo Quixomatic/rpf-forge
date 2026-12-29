@@ -1,8 +1,8 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { isAbsolute, join, relative, resolve } from 'node:path';
+import { join, posix, win32 } from 'node:path';
 import { parsePowerShell, type PsNode } from './ps-parser.ts';
-import { writeRefusal } from './sandbox.ts';
+import { protectedKey, writeRefusal } from './sandbox.ts';
 
 /**
  * The shell rules: a command line is read as the commands it runs (PowerShell's own parser on Windows, a small POSIX
@@ -76,9 +76,16 @@ export interface ShellModel {
     unknown: string[];
 }
 
+/** The shell a line is written for: its paths follow that shell's rules, not the host's. */
+export type ShellDialect = 'powershell' | 'posix';
+
 /** What the rules need to know about the project. */
 export interface ShellEnv {
     root: string;
+    /** The shell the line is written for (judgeLine sets it). Default: PowerShell on Windows, POSIX elsewhere. */
+    shell?: ShellDialect;
+    /** The OS whose path rules apply (default: this host's), so tests check every host's answers on any host. */
+    platform?: NodeJS.Platform;
     /** Instance host names of the project (requests naming them reach the instance). */
     hosts: string[];
     /** Forge's and rpf's home (always a credential location). */
@@ -123,10 +130,14 @@ const VALUE_VARS = new Set(['null', 'true', 'false', '_', 'psitem', 'lastexitcod
  * @param root the project folder (the working directory)
  * @returns the model, or one whose `unknown` says why it couldn't be read
  */
-export async function modelFromPowerShell(source: string, root: string): Promise<ShellModel> {
+export async function modelFromPowerShell(
+    source: string,
+    root: string,
+    platform: NodeJS.Platform = process.platform
+): Promise<ShellModel> {
     const p = await parsePowerShell(source);
     if (!p.ok) return { commands: [], writes: [], unknown: [p.error] };
-    return modelFromPs(p.root, root);
+    return modelFromPs(p.root, root, platform);
 }
 
 /**
@@ -134,9 +145,11 @@ export async function modelFromPowerShell(source: string, root: string): Promise
  * redirections, and constructs that make the line unknown.
  * @param tree the parse tree's root
  * @param root the project folder
+ * @param platform the OS whose path rules apply (default: this host's)
  */
-export function modelFromPs(tree: PsNode, root: string): ShellModel {
+export function modelFromPs(tree: PsNode, root: string, platform: NodeJS.Platform = process.platform): ShellModel {
     const m: ShellModel = { commands: [], writes: [], unknown: [] };
+    const env: ShellEnv = { root, hosts: [], shell: 'powershell', platform };
     const vars = new Map<string, Val>();
     const at = (n: PsNode, i: number) => n.children[i];
 
@@ -210,7 +223,7 @@ export function modelFromPs(tree: PsNode, root: string): ShellModel {
         const name = canonical(c.name);
         if (['get-childitem', 'resolve-path', 'get-item', 'join-path'].includes(name)) {
             const paths = c.args.filter((a) => !a.param || a.val).map((a) => a.val);
-            const known = paths.every((v) => v && v.kind !== 'dyn' && valInside(v, root));
+            const known = paths.every((v) => v && v.kind !== 'dyn' && valInside(v, env));
             if (known)
                 return name === 'join-path' && paths.every((v) => v?.kind === 'lit')
                     ? joined(paths)
@@ -222,7 +235,8 @@ export function modelFromPs(tree: PsNode, root: string): ShellModel {
     /** Join-Path of known parts. */
     const joined = (parts: (Val | undefined)[]): Val => {
         const strs = parts.map((v) => (v as { values: string[] }).values[0] || '');
-        return { kind: 'lit', values: [join(...strs)] };
+        // Join-Path's own separator; place() reads `\` and `/` alike in a PowerShell path on every host.
+        return { kind: 'lit', values: [(platform === 'win32' ? win32 : posix).join(...strs)] };
     };
 
     /** One command's name and arguments (does not record it). */
@@ -763,21 +777,56 @@ const CREDENTIAL_PATH =
 /** Hosts that are this machine. */
 const LOCAL_HOSTS = new Set(['localhost', '127.0.0.1', '::1', '[::1]', '0.0.0.0']);
 
+/** Where a path lands, for the rules: a place they can judge, or one they can't place for sure. */
+export type Place = 'inside' | 'protected' | 'credentials' | 'outside' | 'unknown';
+
 /**
- * Where a path is: inside the project (and writable there), a credential location, or outside.
+ * A path as written, made absolute by the rules of the shell it was written for and the OS it runs on.
+ *
+ * PowerShell reads `\` and `/` alike as separators on every OS (pwsh on Linux and macOS too), so a PowerShell path
+ * is read with both even where the host's own rules wouldn't (on Linux `.git\config` would otherwise be one file of
+ * that name in the project, not a file in `.git/`). A POSIX shell on Linux or macOS keeps `\` in a name while
+ * Windows would read it as a separator, so such a path can't be placed for sure. A Windows drive path (`C:\x`) names
+ * no place on a host without drives: it is outside the project. A drive-relative one (`C:x`) can't be placed anywhere.
  * @param p the path as written
- * @param env the project
+ * @param env the project, the line's shell and the OS
+ * @returns the absolute path with the OS's path module, or where it is when it has no absolute form here
  */
-function place(p: string, env: ShellEnv): 'inside' | 'protected' | 'credentials' | 'outside' {
-    const expanded = p.replace(/^~(?=$|[\\/])/, homedir()).replace(/^\$HOME(?=$|[\\/])/i, homedir());
-    const abs = isAbsolute(expanded) ? resolve(expanded) : resolve(env.root, expanded);
-    if (CREDENTIAL_PATH.test(abs) || CREDENTIAL_PATH.test(p)) return 'credentials';
+function locate(p: string, env: ShellEnv): { abs: string; path: typeof win32 } | { at: 'outside' | 'unknown' } {
+    const win = (env.platform ?? process.platform) === 'win32';
+    const shell = env.shell ?? (win ? 'powershell' : 'posix');
+    const path = win ? win32 : posix;
+    let s = p.trim();
+    if (shell === 'powershell' && !win) s = s.replace(/\\/g, '/');
+    if (shell === 'posix' && !win && s.includes('\\')) return { at: 'unknown' };
+    s = s.replace(/^~(?=$|[\\/])/, homedir()).replace(/^\$HOME(?=$|[\\/])/i, homedir());
+    // `C:x` is relative to that drive's own current folder, which the rules don't know on any host.
+    if (/^[a-z]:(?![\\/])/i.test(s)) return { at: 'unknown' };
+    if (!win && /^[a-z]:/i.test(s)) return { at: 'outside' };
+    return { abs: path.isAbsolute(s) ? path.resolve(s) : path.resolve(env.root, s), path };
+}
+
+/**
+ * Where a path is: inside the project (and writable there), protected inside it, a credential location, outside, or
+ * a place the rules can't be sure of. Protected and credential paths are matched in any spelling Windows accepts
+ * for them (case, trailing dots and spaces, `:stream`); a part with an 8.3 short name (`FORGE~1.JSO`) could be
+ * another spelling of any of them, so it can't be placed.
+ * @param p the path as written
+ * @param env the project, the line's shell and the OS
+ */
+function place(p: string, env: ShellEnv): Place {
+    if (p.split(/[\\/]/).some((seg) => /~\d/.test(seg))) return 'unknown';
+    const loc = locate(p, env);
+    if (CREDENTIAL_PATH.test(protectedKey(p))) return 'credentials';
+    if ('at' in loc) return loc.at;
+    const { abs, path } = loc;
+    if (CREDENTIAL_PATH.test(protectedKey(abs))) return 'credentials';
     if (env.home) {
-        const h = relative(resolve(env.home), abs);
-        if (h === '' || (!h.startsWith('..') && !isAbsolute(h))) return 'credentials';
+        const h = path.relative(path.resolve(env.home), abs);
+        if (h === '' || (!h.startsWith('..') && !path.isAbsolute(h))) return 'credentials';
     }
-    const rel = relative(env.root, abs);
-    if (rel === '' || (!rel.startsWith('..') && !isAbsolute(rel))) {
+    const rel = path.relative(env.root, abs);
+    if (rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel))) {
         if (rel === '') return 'protected';
         return writeRefusal(rel.replace(/\\/g, '/')) ? 'protected' : 'inside';
     }
@@ -785,17 +834,17 @@ function place(p: string, env: ShellEnv): 'inside' | 'protected' | 'credentials'
 }
 
 /**
- * Whether a value names only places inside the project.
+ * Whether a value names only places inside the project (protected ones included; credential files and paths that
+ * can't be placed are not).
  * @param v the value
- * @param root the project folder
+ * @param env the project, the line's shell and the OS
  */
-function valInside(v: Val, root: string): boolean {
+function valInside(v: Val, env: ShellEnv): boolean {
     if (v.kind === 'inside') return true;
     if (v.kind === 'dyn') return false;
     return v.values.every((p) => {
-        const abs = isAbsolute(p) ? resolve(p) : resolve(root, p);
-        const rel = relative(root, abs);
-        return !rel.startsWith('..') && !isAbsolute(rel);
+        const at = place(p, env);
+        return at === 'inside' || at === 'protected';
     });
 }
 
@@ -859,6 +908,8 @@ function judgeReads(name: string, vals: Val[], env: ShellEnv): Judgment | null {
             const at = place(p, env);
             if (at === 'credentials')
                 return { rule: 'never-credentials', why: `${name} reads ${p}, where credentials are kept` };
+            if (at === 'unknown')
+                return { rule: 'never-unknown', why: `${name} reads ${p}, a path the gate can't place for sure` };
             if (at === 'outside')
                 return {
                     rule: 'outside-read',
@@ -883,6 +934,8 @@ function judgeWrites(name: string, vals: Val[], env: ShellEnv, verb: 'writes' | 
             const at = place(p, env);
             if (at === 'credentials')
                 return { rule: 'never-credentials', why: `${name} ${verb} ${p}, where credentials are kept` };
+            if (at === 'unknown')
+                return { rule: 'never-unknown', why: `${name} ${verb} ${p}, a path the gate can't place for sure` };
             if (at === 'protected')
                 return {
                     rule: 'never-outside-write',
@@ -899,6 +952,24 @@ function judgeWrites(name: string, vals: Val[], env: ShellEnv, verb: 'writes' | 
     return verb === 'deletes'
         ? { rule: 'delete', why: `${name} deletes ${shown || 'files'} inside this project`, grant: 'shell:delete' }
         : { rule: 'edit', why: `${name} changes ${shown || 'files'} inside this project`, grant: 'shell:edit' };
+}
+
+/**
+ * Whether a build tool's words make it a check that only reads and reports, like the project's lint and typecheck
+ * scripts: `tsc --noEmit` (no build mode, no watch, no build info) and `eslint` without fixes, caches or an output
+ * file. Anything else of theirs is build work.
+ * @param bin the tool's canonical name
+ * @param lw the command's words, lower case
+ */
+function checkOnly(bin: string, lw: string[]): boolean {
+    if (bin === 'tsc')
+        return (
+            lw.includes('--noemit') &&
+            !lw.some((x) => ['-b', '--build', '-w', '--watch', '--incremental', '-i', '--tsbuildinfofile'].includes(x))
+        );
+    if (bin === 'eslint')
+        return !lw.some((x) => x.startsWith('--fix') || x.startsWith('--cache') || x === '-o' || x === '--output-file');
+    return false;
 }
 
 /** The scripts of the project's package.json ([] when there is none). */
@@ -1013,7 +1084,7 @@ export function judgeCommand(c: Cmd, env: ShellEnv): Judgment {
         // `git -C <folder>` works on that folder: it must be inside the project.
         const cAt = c.args.findIndex((a) => a.param === 'c');
         const cDir = cAt >= 0 ? c.args[cAt]!.val || c.args[cAt + 1]?.val : undefined;
-        if (cDir && !valInside(cDir, env.root))
+        if (cDir && !valInside(cDir, env))
             return { rule: 'never-unknown', why: 'git works on a repository outside this project' };
         if (['push', 'pull', 'fetch', 'clone', 'remote', 'submodule', 'ls-remote', 'send-email'].includes(s))
             return { rule: 'never-network', why: `git ${s} reaches another repository` };
@@ -1036,9 +1107,12 @@ export function judgeCommand(c: Cmd, env: ShellEnv): Judgment {
         if (['ls', 'list', 'outdated', 'why', 'view', 'info', 'config'].includes(sub) && sub !== 'config')
             return { rule: 'read', why: `${display} ${sub} reads package information` };
         if (script && script in scripts) {
-            if (CHECK_SCRIPT.test(script)) return { rule: 'read', why: `runs the project’s ${script} script` };
+            // What a script does outranks its name: a `test` script that publishes still asks every time.
             if (OUTWARD_SCRIPT.test(script) || OUTWARD_SCRIPT.test(scripts[script] || ''))
                 return { rule: 'never-install', why: `the ${script} script reaches beyond this project` };
+            // Checks (lint, test, typecheck) read and report: they run in every mode. Any other project script runs
+            // the project's code, so it asks once per chat in Workspace mode.
+            if (CHECK_SCRIPT.test(script)) return { rule: 'read', why: `runs the project’s ${script} script` };
             return { rule: 'build', why: `runs the project’s ${script} script`, grant: 'shell:build' };
         }
         if (['test', 'start'].includes(sub)) return { rule: 'build', why: `${display} ${sub}`, grant: 'shell:build' };
@@ -1055,7 +1129,9 @@ export function judgeCommand(c: Cmd, env: ShellEnv): Judgment {
             !lw.includes('-y') &&
             !lw.includes('--yes')
         )
-            return { rule: 'build', why: `runs the project’s ${bin}`, grant: 'shell:build' };
+            return checkOnly(bin, lw)
+                ? { rule: 'read', why: `runs the project’s ${bin} as a check` }
+                : { rule: 'build', why: `runs the project’s ${bin}`, grant: 'shell:build' };
         return { rule: 'never-install', why: `${display} may download and run a package` };
     }
     if (name === 'prettier') {
@@ -1065,8 +1141,9 @@ export function judgeCommand(c: Cmd, env: ShellEnv): Judgment {
     }
     if (BUILD_TOOLS.has(name) || name === 'node' || name === 'deno') {
         const paths = pathArgs(c, false);
-        const outside = paths.some((v) => !valInside(v, env.root));
+        const outside = paths.some((v) => !valInside(v, env));
         if (outside) return { rule: 'never-unknown', why: `${display} runs a file outside this project` };
+        if (checkOnly(name, lw)) return { rule: 'read', why: `${display} checks this project without writing` };
         return { rule: 'build', why: `${display} runs inside this project`, grant: 'shell:build' };
     }
 
@@ -1096,9 +1173,10 @@ export function judgeCommand(c: Cmd, env: ShellEnv): Judgment {
     // A script or program named by path: it must be inside the project, and it is allowed by its path.
     if (/[\\/]/.test(c.name)) {
         const at = place(c.name, env);
-        if (at === 'outside' || at === 'credentials')
+        const loc = locate(c.name, env);
+        if (at === 'outside' || at === 'credentials' || at === 'unknown' || 'at' in loc)
             return { rule: 'never-unknown', why: `${display} runs a program outside this project` };
-        const rel = relative(env.root, resolve(env.root, c.name)).replace(/\\/g, '/');
+        const rel = loc.path.relative(env.root, loc.abs).replace(/\\/g, '/');
         return {
             rule: 'program',
             why: `${display} runs a script or program of this project`,
@@ -1139,11 +1217,15 @@ export function judgeModel(m: ShellModel, env: ShellEnv): Judgment[] {
  * Reads and judges a command line.
  * @param command the line
  * @param env the project
- * @param shell 'powershell' on Windows (the agent's shell there), else 'posix'
+ * @param shell the shell the line is written for (PowerShell's tool, or a POSIX shell): its paths follow its rules
  */
-export async function judgeLine(command: string, env: ShellEnv, shell: 'powershell' | 'posix'): Promise<Judgment[]> {
+export async function judgeLine(command: string, env: ShellEnv, shell: ShellDialect): Promise<Judgment[]> {
     const line = String(command || '').trim();
     if (!line) return [{ rule: 'read', why: 'Nothing runs' }];
-    const m = shell === 'powershell' ? await modelFromPowerShell(line, env.root) : modelFromPosix(line);
-    return judgeModel(m, env);
+    const lineEnv: ShellEnv = { ...env, shell };
+    const m =
+        shell === 'powershell'
+            ? await modelFromPowerShell(line, env.root, env.platform ?? process.platform)
+            : modelFromPosix(line);
+    return judgeModel(m, lineEnv);
 }

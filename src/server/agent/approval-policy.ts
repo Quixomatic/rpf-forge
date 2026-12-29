@@ -8,8 +8,9 @@ import type { Judgment, ShellRule } from './shell-rules.ts';
  *
  * - **Ask**: reads run; everything else asks, once per chat where a grant is offered.
  * - **Workspace** (the default): work inside the project runs (file changes, local git, workspace changes from the
- *   instance, deleting a file the ledger can restore). The project's scripts and build tools, folder deletes, reading
- *   outside the project, other programs, requests to this machine and dev-instance writes ask once per chat.
+ *   instance, deleting a file the ledger can restore, and the project's checks: lint, test and typecheck). The
+ *   project's other scripts and build tools (npm scripts, node, npx and the like), folder deletes, reading outside the
+ *   project, other programs, requests to this machine and dev-instance writes ask once per chat.
  * - **Full access**: all of that runs too. Looking at other programs on this machine still asks once per chat
  *   (command lines can hold tokens).
  * - **Never without a card, in any mode** (Approve and Decline only): instance writes on a production instance (or

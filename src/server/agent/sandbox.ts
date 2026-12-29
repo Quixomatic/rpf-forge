@@ -86,14 +86,31 @@ export function resolveReadable(root: string, p: string, extra: string[] = []): 
 }
 
 /**
+ * A root-relative path as the protected-path rules compare it: lower case (Windows and macOS folders ignore case),
+ * `\\` read as `/`, and each part without what Windows drops or reads as a stream (`.git.`, `.git `,
+ * `forge.workspace.json::$DATA`), so no spelling of a protected path is more permissive than the plain one. The same
+ * on every OS: stricter than Linux needs, never looser than Windows.
+ * @param rel the path inside the project
+ * @returns the comparison key, with `/`
+ */
+export function protectedKey(rel: string): string {
+    return rel
+        .toLowerCase()
+        .split(/[\\/]/)
+        .map((seg) => seg.replace(/:.*$/, '').replace(/[. ]+$/, '') || seg)
+        .join('/');
+}
+
+/**
  * Whether the agent may write a root-relative path. Returns the reason when it may not.
  * @param rel root-relative path (forward slashes)
  */
 export function writeRefusal(rel: string): string {
-    const parts = rel.split('/');
+    const parts = protectedKey(rel).split('/');
+    const key = parts.join('/');
     if (parts.includes('.git')) return 'Forge never writes inside .git/';
     if (parts[0] === '.forge') return '.forge/ is the workspace engine’s cache; Forge never writes it';
-    if (rel === 'forge.workspace.json')
+    if (key === 'forge.workspace.json')
         return 'forge.workspace.json is owned by the workspace engine (pull and push update it)';
     if (rel === '.') return 'refusing to write the project folder itself';
     return '';

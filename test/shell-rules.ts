@@ -8,9 +8,10 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { judgeLine, type ShellRule } from '#src/server/agent/shell-rules.ts';
+import { judgeLine, type ShellEnv, type ShellRule } from '#src/server/agent/shell-rules.ts';
 import { decideShell, decideMcp, decideDelete } from '#src/server/agent/approval-policy.ts';
-import { stopPsParser } from '#src/server/agent/ps-parser.ts';
+import { parsePowerShell, stopPsParser } from '#src/server/agent/ps-parser.ts';
+import { writeRefusal } from '#src/server/agent/sandbox.ts';
 
 let failed = 0;
 /**
@@ -32,15 +33,25 @@ mkdirSync(join(root, 'node_modules', '.bin'), { recursive: true });
 writeFileSync(join(root, 'node_modules', '.bin', 'tsc'), '');
 writeFileSync(
     join(root, 'package.json'),
-    JSON.stringify({ scripts: { lint: 'eslint .', build: 'vite build', deploy: 'x', release: 'y' } })
+    JSON.stringify({
+        scripts: {
+            lint: 'eslint .',
+            typecheck: 'tsc --noEmit',
+            build: 'vite build',
+            gen: 'node scripts/gen.mjs',
+            deploy: 'x',
+            release: 'y',
+            test: 'vitest run && npm publish',
+        },
+    })
 );
 const env = { root, hosts: ['acme-dev.service-now.com'], home: join(homedir(), '.rpforge'), debugPorts: [51703] };
 const shell = process.platform === 'win32' ? ('powershell' as const) : ('posix' as const);
 
 /** The strictest rule of a line (what decides it). */
 const RANK: Record<string, number> = { refuse: 5, never: 4, grant: 2, run: 0 };
-async function strictest(cmd: string, sh = shell): Promise<ShellRule> {
-    const js = await judgeLine(cmd, env, sh);
+async function strictest(cmd: string, sh = shell, e: ShellEnv = env): Promise<ShellRule> {
+    const js = await judgeLine(cmd, e, sh);
     const order = (r: ShellRule) =>
         r.startsWith('refuse') ? 5 : r.startsWith('never') ? 4 : r === 'read' ? 0 : r === 'edit' ? 1 : 2;
     return js.reduce((a, b) => (order(b.rule) > order(a.rule) ? b : a)).rule;
@@ -65,7 +76,9 @@ const common: [string, ShellRule][] = [
     ['npm run build', 'build'],
     ['npm run deploy', 'never-install'],
     ['npm install left-pad', 'never-install'],
-    ['npx tsc --noEmit', 'build'],
+    ['npx tsc --noEmit', 'read'],
+    ['npx tsc', 'build'],
+    ['npx tsc --noEmit --watch', 'build'],
     ['npx -y cowsay', 'never-install'],
     ['node scripts/x.mjs', 'build'],
     ['node -e "1"', 'never-unknown'],
@@ -131,6 +144,22 @@ const posixOnly: [string, ShellRule][] = [
     ['sed -i s/a/b/ README.md', 'edit'],
 ];
 
+// Project scripts (James, 2026-12-29): checks run in every mode; other scripts, node and npx ask once per chat in
+// Workspace mode (`build`); a script whose body reaches outward asks every time, whatever its name.
+const scripts: [string, ShellRule][] = [
+    ['npm run lint', 'read'],
+    ['npm run typecheck', 'read'],
+    ['pnpm typecheck', 'read'],
+    ['npm run build', 'build'],
+    ['npm run gen', 'build'],
+    ['pnpm gen', 'build'],
+    ['node scripts/x.mjs', 'build'],
+    ['npx tsc --noEmit', 'read'],
+    ['npx tsc -b', 'build'],
+    ['npm test', 'never-install'],
+    ['npm run deploy', 'never-install'],
+];
+
 try {
     for (const [cmd, want] of [...common, ...(shell === 'powershell' ? psOnly : [])]) {
         const got = await strictest(cmd);
@@ -140,6 +169,90 @@ try {
         const got = await strictest(cmd, 'posix');
         ok(`posix: ${want.padEnd(20)} ${cmd}`, got === want, got);
     }
+
+    for (const [cmd, want] of scripts)
+        for (const sh of [shell, 'posix' as const]) {
+            const got = await strictest(cmd, sh);
+            ok(`scripts ${sh}: ${want.padEnd(16)} ${cmd}`, got === want, got);
+        }
+    const ws = (cmd: string) =>
+        judgeLine(cmd, env, shell).then((js) => decideShell(js, 'workspace', []) as { action: string; grant?: string });
+    const build = await ws('npm run gen');
+    ok(
+        'scripts: a project script asks once per chat in Workspace (grant shell:build), a check runs',
+        build.action === 'ask' && build.grant === 'shell:build' && (await ws('npm run lint')).action === 'run',
+        build
+    );
+    ok(
+        'scripts: after Allow for this chat the script runs',
+        decideShell(await judgeLine('npm run gen', env, shell), 'workspace', ['shell:build']).action === 'run'
+    );
+
+    // Paths by the line's shell, the same answers on Windows and on Linux or macOS (CI runs on one of them; the
+    // platform is injected so both are checked here). Protected paths in any spelling Windows accepts, 8.3 short
+    // names, drive paths on a host without drives, and `\` in a POSIX line.
+    const hostEnv = (platform: NodeJS.Platform): ShellEnv => ({
+        root: platform === 'win32' ? 'C:\\work\\proj' : '/work/proj',
+        hosts: [],
+        platform,
+    });
+    const psPaths: [string, ShellRule][] = [
+        ["'x' > .Git\\config", 'never-outside-write'],
+        ["'x' > .git/config", 'never-outside-write'],
+        ["Set-Content FORGE.WORKSPACE.JSON '{}'", 'never-outside-write'],
+        ["Set-Content 'forge.workspace.json.' '{}'", 'never-outside-write'],
+        ["Set-Content 'forge.workspace.json ' '{}'", 'never-outside-write'],
+        ["Set-Content 'forge.workspace.json::$DATA' '{}'", 'never-outside-write'],
+        ["Set-Content '.Forge.\\cache.json' 'x'", 'never-outside-write'],
+        ["Set-Content FORGE~1.JSO '{}'", 'never-unknown'],
+        ['Get-Content COMPON~1\\x\\a.tsx', 'never-unknown'],
+        ["Set-Content components\\x\\a.txt 'hi'", 'edit'],
+        ['Remove-Item -Recurse components\\x', 'delete'],
+        ['Remove-Item -Recurse components\\..\\..\\other', 'never-outside-write'],
+        ['Remove-Item ..\\other\\x.txt', 'never-outside-write'],
+        ['Get-Content C:\\Users\\someone\\notes.txt', 'outside-read'],
+        ["Set-Content C:notes.txt 'x'", 'never-unknown'],
+        ["Set-Content C:\\notes.txt 'x'", 'never-outside-write'],
+        ['Get-Content .ENV.', 'never-credentials'],
+        ["Get-Content (Join-Path 'C:\\Users\\someone' 'notes.txt')", 'never-unknown'],
+        ['.\\scripts\\build.ps1', 'program'],
+        ['git -C ..\\other status', 'never-unknown'],
+    ];
+    const posixPaths: [string, ShellRule][] = [
+        ['echo x > .GIT/config', 'never-outside-write'],
+        ["rm 'forge.workspace.json.'", 'never-outside-write'],
+        ['cat ../other/x.txt', 'outside-read'],
+        ['echo x > components/x/out.txt', 'edit'],
+    ];
+    const psReady = (await parsePowerShell('1')).ok;
+    for (const platform of ['win32', 'linux', 'darwin'] as const) {
+        const e = hostEnv(platform);
+        if (psReady)
+            for (const [cmd, want] of psPaths) {
+                const got = await strictest(cmd, 'powershell', e);
+                ok(`paths ${platform} powershell: ${want.padEnd(20)} ${cmd}`, got === want, got);
+            }
+        for (const [cmd, want] of posixPaths) {
+            const got = await strictest(cmd, 'posix', e);
+            ok(`paths ${platform} posix: ${want.padEnd(20)} ${cmd}`, got === want, got);
+        }
+        // `\` is a separator on Windows and part of a name elsewhere: a protected target never runs either way.
+        const bs = await strictest("echo x > '.git\\config'", 'posix', e);
+        ok(`paths ${platform} posix: a backslash path into .git never runs`, bs.startsWith('never-'), bs);
+        const inside = await strictest("echo x > 'components\\a.txt'", 'posix', e);
+        ok(
+            `paths ${platform} posix: a backslash path ${platform === 'win32' ? 'is placed' : 'asks'}`,
+            inside === (platform === 'win32' ? 'edit' : 'never-unknown'),
+            inside
+        );
+    }
+    if (!psReady) console.log('skip  PowerShell path cases: no PowerShell parser on this host');
+    ok(
+        'file tools: protected names in any spelling are refused',
+        ['.GIT/config', '.git./config', 'Forge.Workspace.JSON', 'forge.workspace.json::$DATA', '.forge /x'].every(
+            (p) => !!writeRefusal(p)
+        ) && !writeRefusal('components/x/a.tsx')
+    );
 
     // The policy: the mode decides grantable rules; never-auto rules ask with no grant; refusals refuse.
     const d = (rules: ShellRule[], mode: 'ask' | 'workspace' | 'full', grants: string[] = []) =>
